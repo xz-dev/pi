@@ -199,6 +199,8 @@ export class ModelRuntime implements Models {
 	private readonly credentialOperations = new Map<string, Promise<unknown>>();
 	/** Aborted by dispose(), so a replaced runtime starts no new OAuth refresh. */
 	private readonly lifetime = new AbortController();
+	/** Rejection-neutral tail of registration-triggered refresh convergence. */
+	private registrationConvergence: Promise<void> = Promise.resolve();
 
 	private constructor(
 		credentials: RuntimeCredentials,
@@ -957,6 +959,25 @@ export class ModelRuntime implements Models {
 		return { aborted: result.aborted || signal.aborted, errors };
 	}
 
+	/**
+	 * Startup barrier: wait for registration-triggered refresh convergence, then run a normal refresh.
+	 * Caller-local cancellation only abandons the wait/refresh request; registration work continues.
+	 */
+	async refreshAfterRegistrationConvergence(options: ModelsRefreshOptions = {}): Promise<ModelsRefreshResult> {
+		await raceWithAbortSignal(this.registrationConvergence, options.signal);
+		return this.refresh(options);
+	}
+
+	/** Queue a full offline refresh after a registration mutation; keep the tail rejection-neutral. */
+	private queueRegistrationConvergence(): void {
+		const previous = this.registrationConvergence;
+		const operation = (async () => {
+			await previous.catch(() => {});
+			await this.refresh({ allowNetwork: false });
+		})();
+		this.registrationConvergence = operation.catch(() => {});
+	}
+
 	registerNativeProvider(provider: Provider): void {
 		if (!provider.id.trim()) throw new Error("Provider id must not be empty.");
 		this.extensionProviders.delete(provider.id);
@@ -968,7 +989,7 @@ export class ModelRuntime implements Models {
 			configuredRequestAuthStatus(this.config.getProvider(provider.id), undefined),
 			provider.auth.oauth && !provider.auth.apiKey ? "oauth" : "api_key",
 		);
-		void this.refresh({ allowNetwork: false });
+		this.queueRegistrationConvergence();
 	}
 
 	/**
@@ -1014,7 +1035,7 @@ export class ModelRuntime implements Models {
 			configuredRequestAuthStatus(this.config.getProvider(providerId), effective),
 			effective.oauth && !effective.apiKey ? "oauth" : "api_key",
 		);
-		void this.refresh({ allowNetwork: false });
+		this.queueRegistrationConvergence();
 	}
 
 	unregisterProvider(providerId: string): void {
@@ -1022,7 +1043,7 @@ export class ModelRuntime implements Models {
 		this.nativeExtensionProviders.delete(providerId);
 		this.recomposeProvider(providerId);
 		this.updateModelSnapshot();
-		void this.refresh({ allowNetwork: false });
+		this.queueRegistrationConvergence();
 	}
 
 	/**
@@ -1048,7 +1069,7 @@ export class ModelRuntime implements Models {
 			this.snapshot = { ...this.snapshot, auth, configuredProviders };
 		}
 		this.updateModelSnapshot();
-		void this.refresh({ allowNetwork: false });
+		this.queueRegistrationConvergence();
 	}
 
 	unregisterVirtualModel(providerId: string, id: string): void {
@@ -1057,7 +1078,7 @@ export class ModelRuntime implements Models {
 		if (models.size === 0) this.virtualModels.delete(providerId);
 		this.recomposeProvider(providerId);
 		this.updateModelSnapshot();
-		void this.refresh({ allowNetwork: false });
+		this.queueRegistrationConvergence();
 	}
 
 	/**
