@@ -3571,6 +3571,11 @@ export class InteractiveMode {
 				await this.handleClearCommand();
 				return;
 			}
+			if (text === "/retry") {
+				this.editor.setText("");
+				await this.handleRetryCommand();
+				return;
+			}
 			if (text === "/compact" || text.startsWith("/compact ")) {
 				const customInstructions = text.startsWith("/compact ") ? text.slice(9).trim() : undefined;
 				this.editor.setText("");
@@ -4294,6 +4299,10 @@ export class InteractiveMode {
 			}
 			case "toolResult": {
 				// Tool results are rendered inline with tool calls, handled separately
+				break;
+			}
+			case "manualRetryRecovery": {
+				// Provider-only recovery cue is never rendered or persisted.
 				break;
 			}
 			default: {
@@ -7515,6 +7524,15 @@ export class InteractiveMode {
 
 		this.bashComponent = undefined;
 		this.ui.requestRender();
+	}
+
+	private async handleRetryCommand(): Promise<void> {
+		this.clearStatusIndicator();
+		try {
+			await this.session.retry();
+		} catch (error) {
+			this.showError(error instanceof Error ? error.message : String(error));
+		}
 	}
 
 	private async handleCompactCommand(customInstructions?: string): Promise<void> {
