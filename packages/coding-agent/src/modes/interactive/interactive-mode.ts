@@ -4666,6 +4666,10 @@ export class InteractiveMode {
 		if (this.isShuttingDown) return;
 		this.isShuttingDown = true;
 		this.recordCrash("terminal_lost", error);
+		this.unregisterSignalHandlers();
+		try {
+			this.agent.managedExecutions.dispose();
+		} catch {}
 		killTrackedDetachedChildren();
 		void this.runtimeHost.dispose().finally(exit);
 	}
@@ -4688,11 +4692,17 @@ export class InteractiveMode {
 	 */
 	private uncaughtCrash(error: Error): never {
 		if (this.isShuttingDown) {
+			try {
+				this.agent.managedExecutions.dispose();
+			} catch {}
 			process.exit(1);
 		}
 		this.isShuttingDown = true;
 		try {
 			this.unregisterSignalHandlers();
+		} catch {}
+		try {
+			this.agent.managedExecutions.dispose();
 		} catch {}
 		try {
 			killTrackedDetachedChildren();
