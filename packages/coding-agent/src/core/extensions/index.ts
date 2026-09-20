@@ -176,6 +176,7 @@ export type {
 	SetLabelHandler,
 	SetModelHandler,
 	SetThinkingLevelHandler,
+	SlowExtensionHookEntry,
 	SystemPromptModel,
 	TerminalInputHandler,
 	ThinkingLevelSelectEvent,
