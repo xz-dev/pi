@@ -1275,7 +1275,6 @@ export class InteractiveMode {
 
 		// Enable the remaining input handlers only after managed-tool setup completes.
 		this.setupKeyHandlers();
-		this.setupEditorSubmitHandler();
 		this.ui.requestRender();
 
 		// Initialize extensions first so resources are shown before messages
@@ -1298,6 +1297,7 @@ export class InteractiveMode {
 		if (RADIUS_INTRO_ENABLED && !this.settingsManager.getRadiusIntroShown() && this.playRadius()) {
 			this.settingsManager.setRadiusIntroShown();
 		}
+		this.setupEditorSubmitHandler();
 		void loadAllHighlightLanguages().then(() => {
 			if (!this.isInitialized) return;
 			this.ui.invalidate();
@@ -3735,6 +3735,9 @@ export class InteractiveMode {
 			}
 			this.editor.addToHistory?.(text);
 		};
+		if (this.editor !== this.defaultEditor) {
+			this.editor.onSubmit = this.defaultEditor.onSubmit;
+		}
 	}
 
 	private subscribeToAgent(): void {
