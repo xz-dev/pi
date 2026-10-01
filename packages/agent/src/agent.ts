@@ -34,6 +34,7 @@ import type {
 	BeforeToolCallContext,
 	BeforeToolCallResult,
 	FinishTurn,
+	PrepareInput,
 	PrepareNextTurnContext,
 	PrepareRequest,
 	QueueMode,
@@ -132,6 +133,7 @@ export interface AgentOptions {
 	afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
 	missingToolError?: AgentLoopConfig["missingToolError"];
 	finishTurn?: FinishTurn;
+	prepareInput?: PrepareInput;
 	prepareRequest?: PrepareRequest;
 	prepareNextTurn?: (
 		signal?: AbortSignal,
@@ -244,6 +246,7 @@ export class Agent {
 	/** The error text of a call naming a tool the agent does not have (`AgentLoopConfig.missingToolError`). */
 	public missingToolError?: AgentLoopConfig["missingToolError"];
 	public finishTurn?: FinishTurn;
+	public prepareInput?: PrepareInput;
 	public prepareRequest?: PrepareRequest;
 	public prepareNextTurn?: (
 		signal?: AbortSignal,
@@ -287,6 +290,7 @@ export class Agent {
 		this.afterToolCall = runtimeOptions.afterToolCall;
 		this.missingToolError = runtimeOptions.missingToolError;
 		this.finishTurn = runtimeOptions.finishTurn;
+		this.prepareInput = runtimeOptions.prepareInput;
 		this.prepareRequest = runtimeOptions.prepareRequest;
 		this.prepareNextTurn = runtimeOptions.prepareNextTurn;
 		this.prepareNextTurnWithContext = runtimeOptions.prepareNextTurnWithContext;
@@ -534,6 +538,7 @@ export class Agent {
 			afterToolCall: this.afterToolCall,
 			missingToolError: this.missingToolError,
 			finishTurn: this.finishTurn,
+			prepareInput: this.prepareInput,
 			prepareRequest: this.prepareRequest,
 			prepareNextTurn:
 				this.prepareNextTurnWithContext || this.prepareNextTurn
