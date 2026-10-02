@@ -8,6 +8,10 @@ export interface ScrollViewOptions {
 	follow?: "none" | "end";
 	/** Resume end-following when layout changes place the viewport at the end. Defaults to true. */
 	resumeFollowOnLayout?: boolean;
+	/** Called synchronously when end-following changes, including between rendered frames. */
+	onFollowChange?: (following: boolean) => void;
+	/** Optional left-hand action beside the fullscreen jump-to-end indicator. */
+	scrollbackAction?: () => { label: string; onClick: () => void } | undefined;
 	primary?: boolean;
 	overscroll?: "chain" | "contain";
 	scrollbar?: ScrollViewScrollbar;
@@ -25,6 +29,8 @@ export class ScrollView extends Container {
 	private readonly child: Component;
 	readonly followEnd: boolean;
 	private readonly resumeFollowOnLayout: boolean;
+	private readonly onFollowChange: ScrollViewOptions["onFollowChange"];
+	readonly scrollbackAction: ScrollViewOptions["scrollbackAction"];
 	readonly primary: boolean;
 	readonly overscroll: "chain" | "contain";
 	readonly scrollbarTrackStyle: (text: string) => string;
@@ -64,6 +70,8 @@ export class ScrollView extends Container {
 		this.followEnd = (options.follow ?? "none") === "end";
 		this.resumeFollowOnLayout = options.resumeFollowOnLayout ?? true;
 		this.followingEnd = this.followEnd;
+		this.onFollowChange = options.onFollowChange;
+		this.scrollbackAction = options.scrollbackAction;
 		this.primary = options.primary ?? false;
 		this.overscroll = options.overscroll ?? "chain";
 		this.currentScrollbar = options.scrollbar ?? "hidden";
@@ -141,6 +149,12 @@ export class ScrollView extends Container {
 		this.requestRenderCallback?.();
 	}
 
+	private setFollowingEnd(following: boolean): void {
+		if (following === this.followingEnd) return;
+		this.followingEnd = following;
+		this.onFollowChange?.(following);
+	}
+
 	scrollTo(scrollTop: number, options: ScrollViewScrollToOptions = {}): void {
 		const requested = Number.isFinite(scrollTop) ? Math.trunc(scrollTop) : this.currentScrollTop;
 		const maxScrollTop = Math.max(0, this.contentHeight - this.currentViewportHeight);
@@ -157,7 +171,7 @@ export class ScrollView extends Container {
 		const moved = next !== this.currentScrollTop;
 		if (moved) this.resizeAnchor = undefined;
 		this.currentScrollTop = next;
-		this.followingEnd = nextFollowingEnd;
+		this.setFollowingEnd(nextFollowingEnd);
 		this.followSuppressedAtEnd = nextFollowSuppressedAtEnd;
 		if (moved) this.markScrollbarActivity();
 		this.requestRenderCallback?.();
@@ -175,7 +189,7 @@ export class ScrollView extends Container {
 		const wasFollowingEnd = this.followingEnd;
 		if (moved !== 0) this.resizeAnchor = undefined;
 		this.currentScrollTop = next;
-		this.followingEnd = this.followEnd && next === maxScrollTop;
+		this.setFollowingEnd(this.followEnd && next === maxScrollTop);
 		this.followSuppressedAtEnd = false;
 		if (moved !== 0) this.markScrollbarActivity();
 		if (moved !== 0 || this.followingEnd !== wasFollowingEnd) this.requestRenderCallback?.();
@@ -188,7 +202,7 @@ export class ScrollView extends Container {
 			this.currentScrollTop !== 0 ||
 			this.followingEnd !== (this.followEnd && this.contentHeight <= this.currentViewportHeight);
 		this.currentScrollTop = 0;
-		this.followingEnd = this.followEnd && this.contentHeight <= this.currentViewportHeight;
+		this.setFollowingEnd(this.followEnd && this.contentHeight <= this.currentViewportHeight);
 		this.followSuppressedAtEnd = false;
 		if (changed) {
 			this.resizeAnchor = undefined;
@@ -201,7 +215,7 @@ export class ScrollView extends Container {
 		const next = Math.max(0, this.contentHeight - this.currentViewportHeight);
 		const changed = this.currentScrollTop !== next || this.followingEnd !== this.followEnd;
 		this.currentScrollTop = next;
-		this.followingEnd = this.followEnd;
+		this.setFollowingEnd(this.followEnd);
 		this.followSuppressedAtEnd = false;
 		if (changed) {
 			this.resizeAnchor = undefined;
@@ -246,7 +260,7 @@ export class ScrollView extends Container {
 			this.currentScrollTop === maxScrollTop &&
 			!this.followSuppressedAtEnd
 		) {
-			this.followingEnd = true;
+			this.setFollowingEnd(true);
 		}
 		// Old output is dropped once it cannot be used: when following the end, and when the content changed without a
 		// width change (the kept anchor's place may have moved).
