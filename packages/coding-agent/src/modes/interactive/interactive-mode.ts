@@ -4110,6 +4110,7 @@ export class InteractiveMode {
 						this.streamingComponent.setExpanded(this.thinkingBulkExpanded);
 					}
 					this.streamingMessage = event.message;
+					this.streamingComponent.setFailureText(null);
 					this.chatContainer.addChild(this.streamingComponent);
 					this.streamingComponent.updateContent(this.streamingMessage, true);
 					this.ui.requestRender();
