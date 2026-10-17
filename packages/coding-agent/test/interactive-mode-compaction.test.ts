@@ -2,6 +2,7 @@ import type { Usage } from "@earendil-works/pi-ai";
 import { Container, Text } from "@earendil-works/pi-tui";
 import { describe, expect, test, vi } from "vitest";
 import type { SessionEntry } from "../src/core/session-manager.ts";
+import { CompactionSummaryMessageComponent } from "../src/modes/interactive/components/compaction-summary-message.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
@@ -113,7 +114,7 @@ describe("InteractiveMode compaction events", () => {
 		expect(messageMeta.get(items[2])).toEqual({ id: "previous", timestamp: "2025-01-01T00:00:00Z" });
 	});
 
-	test("renders retained entries and appends the latest summary cost at the bottom", async () => {
+	test("renders the latest summary before its retained entries, as on reload", async () => {
 		const usage: Usage = {
 			input: 10,
 			output: 20,
@@ -152,7 +153,10 @@ describe("InteractiveMode compaction events", () => {
 			statusContainer: { clear: vi.fn() },
 			chatContainer: { clear: vi.fn() },
 			sessionManager: { buildContextEntries: vi.fn().mockReturnValue([latestCompaction, previousCompaction]) },
-			renderKeptEntriesBelowNotice: vi.fn(),
+			renderSessionEntries: Reflect.get(InteractiveMode.prototype, "renderSessionEntries") as (
+				entries: SessionEntry[],
+			) => void,
+			renderSessionItems: vi.fn(),
 			addMessageToChat: vi.fn(),
 			addCompactionCostNotice: vi.fn(),
 			showError: vi.fn(),
@@ -188,75 +192,71 @@ describe("InteractiveMode compaction events", () => {
 		});
 
 		expect(fakeThis.chatContainer.clear).toHaveBeenCalledTimes(1);
-		expect(fakeThis.renderKeptEntriesBelowNotice).toHaveBeenCalledWith([previousCompaction], 123);
-		expect(fakeThis.addMessageToChat).toHaveBeenCalledTimes(1);
-		expect(fakeThis.addMessageToChat).toHaveBeenCalledWith(
-			expect.objectContaining({
-				role: "compactionSummary",
-				tokensBefore: 123,
-				summary: "summary",
-			}),
+		expect(fakeThis.renderSessionItems).toHaveBeenCalledTimes(1);
+		expect(fakeThis.renderSessionItems).toHaveBeenCalledWith(
+			[
+				expect.objectContaining({ role: "compactionSummary", tokensBefore: 123, summary: "summary" }),
+				{ type: "compaction_cost", kind: "compaction", usage },
+				expect.objectContaining({ role: "compactionSummary", tokensBefore: 100, summary: "previous summary" }),
+				{ type: "compaction_cost", kind: "compaction", usage },
+			],
+			expect.any(Map),
+			{},
 		);
-		expect(fakeThis.addCompactionCostNotice).toHaveBeenCalledWith({
-			type: "compaction_cost",
-			kind: "compaction",
-			usage,
-		});
+		expect(fakeThis.addMessageToChat).not.toHaveBeenCalled();
+		expect(fakeThis.addCompactionCostNotice).not.toHaveBeenCalled();
 		expect(fakeThis.flushCompactionQueue).toHaveBeenCalledWith({ willRetry: false });
 	});
 
-	test("puts a notice above the kept messages only when some are drawn", () => {
+	test.each([true, false])("the summary marks the top once, kept messages: %s", (withKept) => {
+		initTheme("dark");
+		const chat = new Container();
+		const summary: SessionEntry = {
+			type: "compaction",
+			id: "summary",
+			parentId: null,
+			timestamp: "2025-01-02T00:00:00Z",
+			summary: "summary",
+			firstKeptEntryId: "kept",
+			tokensBefore: 987_637,
+		};
 		const kept: SessionEntry = {
 			type: "message",
 			id: "kept",
-			parentId: null,
+			parentId: summary.id,
 			timestamp: "2025-01-01T00:00:00Z",
 			message: { role: "user", content: "kept", timestamp: 0 },
 		};
-		const renderKeptEntriesBelowNotice = Reflect.get(InteractiveMode.prototype, "renderKeptEntriesBelowNotice") as (
-			this: { chatContainer: Container; outputPad: number; renderSessionEntries(entries: SessionEntry[]): void },
+		const fakeThis = { renderSessionItems: vi.fn() };
+		const render = Reflect.get(InteractiveMode.prototype, "renderSessionEntries") as (
+			this: typeof fakeThis,
 			entries: SessionEntry[],
-			tokensBefore: number,
 		) => void;
-		const createFakeThis = () => {
-			const chatContainer = new Container();
-			return {
-				chatContainer,
-				outputPad: 1,
-				renderSessionEntries: (entries: SessionEntry[]) => {
-					for (const entry of entries) chatContainer.addChild(new Text(`entry ${entry.id}`, 0, 0));
-				},
-			};
-		};
-
-		initTheme("dark");
-		const withKept = createFakeThis();
-		renderKeptEntriesBelowNotice.call(withKept, [kept], 987_637);
-		const output = stripAnsi(withKept.chatContainer.render(200).join("\n"));
-		expect(output).toContain("[earlier messages compacted]");
-		expect(output).toContain(
-			`Messages before this point (${(987_637).toLocaleString()} tokens) were compacted into the summary below. /tree shows the full history.`,
-		);
-		expect(output.indexOf("[earlier messages compacted]")).toBeLessThan(output.indexOf("entry kept"));
-
-		// Nothing kept: the summary drawn next is the top of the chat, so the notice would repeat it.
-		const nothingKept = createFakeThis();
-		renderKeptEntriesBelowNotice.call(nothingKept, [], 987_637);
-		expect(nothingKept.chatContainer.children).toHaveLength(0);
+		render.call(fakeThis, withKept ? [summary, kept] : [summary]);
+		const [items] = fakeThis.renderSessionItems.mock.calls[0];
+		expect(items).toHaveLength(withKept ? 2 : 1);
+		expect(items[0]).toMatchObject({ role: "compactionSummary", tokensBefore: 987_637 });
+		chat.addChild(new CompactionSummaryMessageComponent(items[0]));
+		if (withKept) chat.addChild(new Text(items[1].content, 0, 0));
+		const output = stripAnsi(chat.render(200).join("\n")).trim();
+		expect(output.startsWith("[compaction]")).toBe(true);
+		expect(output).toContain(`Compacted from ${(987_637).toLocaleString()} tokens`);
+		expect(output).not.toContain("[earlier messages compacted]");
+		if (withKept) expect(output.indexOf("kept")).toBeGreaterThan(output.indexOf("[compaction]"));
 	});
 
 	test("marks the top of the chat when a compaction entry is appended at a turn boundary", async () => {
 		const kept: SessionEntry = {
 			type: "message",
 			id: "kept",
-			parentId: null,
+			parentId: "compaction",
 			timestamp: "2025-01-01T00:00:00Z",
 			message: { role: "user", content: "kept", timestamp: 0 },
 		};
 		const compaction: SessionEntry = {
 			type: "compaction",
 			id: "compaction",
-			parentId: "kept",
+			parentId: null,
 			timestamp: "2025-01-02T00:00:00Z",
 			summary: "summary",
 			firstKeptEntryId: "kept",
@@ -270,9 +270,8 @@ describe("InteractiveMode compaction events", () => {
 			chatContainer: { clear: vi.fn() },
 			sessionManager: {
 				buildContextEntries: vi.fn().mockReturnValue([compaction, kept]),
-				getBranch: vi.fn().mockReturnValue([kept, compaction]),
+				getBranch: vi.fn().mockReturnValue([compaction, kept]),
 			},
-			renderKeptEntriesBelowNotice: vi.fn(),
 			renderSessionEntries: vi.fn(),
 			addMessageToChat: vi.fn(),
 			addCompactionCostNotice: vi.fn(),
@@ -286,10 +285,10 @@ describe("InteractiveMode compaction events", () => {
 		await handleEvent.call(fakeThis, { type: "entry_appended", entry: compaction });
 
 		expect(fakeThis.chatContainer.clear).toHaveBeenCalledTimes(1);
-		expect(fakeThis.renderKeptEntriesBelowNotice).toHaveBeenCalledWith([kept], 456);
-		expect(fakeThis.addMessageToChat).toHaveBeenCalledWith(
-			expect.objectContaining({ role: "compactionSummary", tokensBefore: 456 }),
-		);
+		expect(fakeThis.renderSessionEntries).toHaveBeenCalledExactlyOnceWith([compaction, kept]);
+		expect(fakeThis.entriesRenderedByBoundaryCompaction.size).toBe(0);
+		expect(fakeThis.addMessageToChat).not.toHaveBeenCalled();
+		expect(fakeThis.addCompactionCostNotice).not.toHaveBeenCalled();
 	});
 
 	test("updates the working state when the same agent run resumes after compaction", async () => {
