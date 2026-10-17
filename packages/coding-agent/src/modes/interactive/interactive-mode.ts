@@ -107,7 +107,7 @@ import { formatSlowExtensionHook } from "../../core/extensions/runner.ts";
 import { FooterDataProvider, type ReadonlyFooterDataProvider } from "../../core/footer-data-provider.ts";
 import { configureHttpDispatcher, formatHttpIdleTimeoutMs } from "../../core/http-dispatcher.ts";
 import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.ts";
-import { createCompactionSummaryMessage, createCustomMessage } from "../../core/messages.ts";
+import { createCustomMessage } from "../../core/messages.ts";
 import {
 	defaultModelPerProvider,
 	findExactModelReferenceMatch,
@@ -128,6 +128,7 @@ import {
 	MissingSessionCwdError,
 } from "../../core/session-cwd.ts";
 import {
+	getEntriesAfterLatestCompaction,
 	type SessionEntry,
 	SessionManager,
 	sessionEntryToContextMessages,
@@ -161,7 +162,6 @@ import { ArminComponent } from "./components/armin.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
 import { BashExecutionComponent } from "./components/bash-execution.ts";
 import { BranchSummaryMessageComponent } from "./components/branch-summary-message.ts";
-import { CompactedHistoryNoticeComponent } from "./components/compacted-history-notice.ts";
 import { CompactionSummaryMessageComponent } from "./components/compaction-summary-message.ts";
 import { CustomEditor } from "./components/custom-editor.ts";
 import { CustomEntryComponent } from "./components/custom-entry.ts";
@@ -3969,27 +3969,13 @@ export class InteractiveMode {
 				} else if (event.entry.type === "compaction") {
 					const entries = this.sessionManager.buildContextEntries();
 					if (entries[0]?.id !== event.entry.id) break;
+					// The summary precedes the entries it keeps, as on reload.
 					this.chatContainer.clear();
-					const branch = this.sessionManager.getBranch();
-					const compactionIndex = branch.findIndex((entry) => entry.id === event.entry.id);
-					const entriesAfterCompaction = new Set(branch.slice(compactionIndex + 1).map((entry) => entry.id));
-					const retainedEntries = entries.slice(1);
-					this.renderKeptEntriesBelowNotice(
-						retainedEntries.filter((entry) => !entriesAfterCompaction.has(entry.id)),
-						event.entry.tokensBefore,
-					);
-					this.addMessageToChat(
-						createCompactionSummaryMessage(event.entry.summary, event.entry.tokensBefore, event.entry.timestamp),
-					);
-					if (event.entry.usage) {
-						this.addCompactionCostNotice({
-							type: "compaction_cost",
-							kind: "compaction",
-							usage: event.entry.usage,
-						});
+					this.renderSessionEntries(entries);
+					// Entries recorded after the summary in the same boundary batch arrive as later events.
+					for (const entry of getEntriesAfterLatestCompaction(this.sessionManager.getBranch()) ?? []) {
+						this.entriesRenderedByBoundaryCompaction.add(entry.id);
 					}
-					this.renderSessionEntries(retainedEntries.filter((entry) => entriesAfterCompaction.has(entry.id)));
-					for (const entryId of entriesAfterCompaction) this.entriesRenderedByBoundaryCompaction.add(entryId);
 					this.footer.invalidate();
 					this.ui.requestRender();
 				}
@@ -4245,23 +4231,9 @@ export class InteractiveMode {
 					if (entries[0]?.type !== "compaction") {
 						throw new Error("Completed compaction is missing from the session context");
 					}
+					// The summary precedes the entries it keeps, as on reload.
 					this.chatContainer.clear();
-					// The latest compaction is prepended for model context; append it below at its chronological position.
-					this.renderKeptEntriesBelowNotice(entries.slice(1), event.result.tokensBefore);
-					this.addMessageToChat(
-						createCompactionSummaryMessage(
-							event.result.summary,
-							event.result.tokensBefore,
-							new Date().toISOString(),
-						),
-					);
-					if (event.result.usage) {
-						this.addCompactionCostNotice({
-							type: "compaction_cost",
-							kind: "compaction",
-							usage: event.result.usage,
-						});
-					}
+					this.renderSessionEntries(entries);
 					this.footer.invalidate();
 				} else if (event.errorMessage) {
 					if (event.reason === "manual") {
@@ -4710,25 +4682,6 @@ export class InteractiveMode {
 		this.cacheWarmingNotice = { component, total, note: entry.note };
 		this.chatContainer.addChild(new Spacer(1));
 		this.chatContainer.addChild(component);
-	}
-
-	/**
-	 * Render the entries a live compaction kept, under a notice that earlier messages are gone.
-	 * The caller draws the summary below them, so without the notice the top of the chat would
-	 * not say history is missing. A full render needs no notice: the summary itself comes first.
-	 */
-	private renderKeptEntriesBelowNotice(entries: SessionEntry[], tokensBefore: number): void {
-		const spacer = new Spacer(1);
-		const notice = new CompactedHistoryNoticeComponent(tokensBefore, this.outputPad);
-		this.chatContainer.addChild(spacer);
-		this.chatContainer.addChild(notice);
-		this.renderSessionEntries(entries);
-		// Kept entries can render nothing (none kept, or only context edits): the summary then
-		// comes right after, and the notice would only repeat it.
-		if (this.chatContainer.children.at(-1) === notice) {
-			this.chatContainer.removeChild(spacer);
-			this.chatContainer.removeChild(notice);
-		}
 	}
 
 	/**
