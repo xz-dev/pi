@@ -1,6 +1,6 @@
 import { constants, copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { basename, join, parse } from "node:path";
-import { pathsEqual, resolvePath } from "../utils/paths.ts";
+import { getFileRevision, pathsEqual, resolvePath } from "../utils/paths.ts";
 import type { AgentSession } from "./agent-session.ts";
 import type { AgentSessionRuntimeDiagnostic, AgentSessionServices } from "./agent-session-services.ts";
 import type {
@@ -183,7 +183,9 @@ export class AgentSessionRuntime {
 		return { cancelled: result?.cancel === true };
 	}
 
-	private async teardownCurrent(reason: SessionShutdownEvent["reason"], targetSessionFile?: string): Promise<void> {
+	private async teardownCurrent(reason: SessionShutdownEvent["reason"], target: SessionManager): Promise<void> {
+		const targetSessionFile = target.getSessionFile();
+		const revision = targetSessionFile ? getFileRevision(targetSessionFile) : undefined;
 		this.session.prepareForShutdown();
 		try {
 			// Persist the aborted turn before replacing the outgoing session.
@@ -196,6 +198,10 @@ export class AgentSessionRuntime {
 			this.beforeSessionInvalidate?.();
 		} finally {
 			await this.session.dispose();
+		}
+		// Disposal can consolidate a file already loaded by the incoming manager, including aliases.
+		if (targetSessionFile && revision !== getFileRevision(targetSessionFile)) {
+			target.setSessionFile(targetSessionFile);
 		}
 	}
 
@@ -235,7 +241,7 @@ export class AgentSessionRuntime {
 			options?.cwdOverride,
 		);
 		assertSessionCwdExists(sessionManager, this.cwd);
-		await this.teardownCurrent("resume", sessionManager.getSessionFile());
+		await this.teardownCurrent("resume", sessionManager);
 		this.apply(
 			await this.createRuntime({
 				cwd: sessionManager.getCwd(),
@@ -268,7 +274,7 @@ export class AgentSessionRuntime {
 			sessionManager.newSession({ parentSession: options.parentSession });
 		}
 
-		await this.teardownCurrent("new", sessionManager.getSessionFile());
+		await this.teardownCurrent("new", sessionManager);
 		this.apply(
 			await this.createRuntime({
 				cwd: this.cwd,
@@ -322,7 +328,7 @@ export class AgentSessionRuntime {
 			if (!targetLeafId) {
 				const sessionManager = SessionManager.create(this.cwd, sessionDir);
 				sessionManager.newSession({ parentSession: currentSessionFile });
-				await this.teardownCurrent("fork", sessionManager.getSessionFile());
+				await this.teardownCurrent("fork", sessionManager);
 				this.apply(
 					await this.createRuntime({
 						cwd: this.cwd,
@@ -338,13 +344,14 @@ export class AgentSessionRuntime {
 			if (!existsSync(currentSessionFile)) {
 				throw new Error("This session has not been saved yet. Send a message before cloning or forking it.");
 			}
-			// Keep the cwd the session runs in; it differs from the header's after "continue in current cwd".
+// Keep the cwd the session runs in; it differs from the header's after "continue in current cwd".
 			const sessionManager = SessionManager.open(currentSessionFile, sessionDir, this.cwd);
+			sessionManager.setCompressionEnabledForNewSessions(this.services.settingsManager.getEnableCompressSessions());
 			const forkedSessionPath = sessionManager.createBranchedSession(targetLeafId);
 			if (!forkedSessionPath) {
 				throw new Error("Failed to create forked session");
 			}
-			await this.teardownCurrent("fork", sessionManager.getSessionFile());
+			await this.teardownCurrent("fork", sessionManager);
 			this.apply(
 				await this.createRuntime({
 					cwd: sessionManager.getCwd(),
@@ -358,7 +365,7 @@ export class AgentSessionRuntime {
 		}
 
 		const sessionManager = this.session.sessionManager;
-		await this.teardownCurrent("fork", sessionManager.getSessionFile());
+		await this.teardownCurrent("fork", sessionManager);
 		if (!targetLeafId) {
 			sessionManager.newSession({ parentSession: previousSessionFile });
 		} else {
@@ -425,7 +432,7 @@ export class AgentSessionRuntime {
 			if (!sourceAlreadyStored) rmSync(destinationPath, { force: true });
 			throw error;
 		}
-		await this.teardownCurrent("resume", sessionManager.getSessionFile());
+		await this.teardownCurrent("resume", sessionManager);
 		this.apply(
 			await this.createRuntime({
 				cwd: sessionManager.getCwd(),
