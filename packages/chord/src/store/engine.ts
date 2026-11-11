@@ -532,6 +532,23 @@ export async function listHostRecords(
 	return rows.map(recordOf);
 }
 
+/** Up to `limit` live records belonging to the host with address key `host`, with ids above `after`, by id. */
+export async function listHostRecords(
+	executor: Pick<SqliteExecutor, "all">,
+	host: string,
+	after: number,
+	limit: number,
+): Promise<DocumentRecord[]> {
+	const rows = await executor.all<RecordRow>(
+		`SELECT ${RECORD_COLUMNS} FROM ${TABLES.documents} WHERE host = ? AND id > ? AND retired_at IS NULL
+			ORDER BY id LIMIT ?`,
+		host,
+		after,
+		limit,
+	);
+	return rows.map(recordOf);
+}
+
 /** Up to `limit` stored revisions of document `id` after seq `after`, in seq order (an export's page). */
 export async function listRevisions(
 	executor: SqliteExecutor,
