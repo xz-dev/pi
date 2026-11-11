@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-11-09
+
 ### Breaking Changes
 
 - A contract's schemas are checked at their first read, not at their declaration: a schema outside Chord's vocabulary (or an open object in a method's arguments, a `listOf` outside state) throws when the version is fingerprinted, bound or a value is checked against it, naming the path of its first declaration, at every read; one in a contract nothing reads is never reported. A snapshot holds the app's schema object itself instead of a copy (schemas are plain data, immutable by convention). Declaration policies that read a schema's `bytes()` mark (admissions, events, query arguments) still check at declaration.
