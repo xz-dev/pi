@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed Anthropic OAuth requests reporting an outdated Claude Code version.
+
+## [1.5.1] - 2026-11-09
+
+### Breaking Changes
+
+- `openai-completions` no longer sends `"tools": []` when a request has no tools but the conversation contains tool calls or tool results; the field is omitted. This fixes 400 errors (`tools must not be an empty array`) from vLLM 0.20+, also behind LiteLLM. Proxies that require `tools` once the history has tool calls, such as older LiteLLM versions in front of Anthropic, now reject these requests; set `compat.requiresToolsWithToolHistory: true` on those models to send the empty array again ([#11843](https://github.com/earendil-works/pi/issues/11843))
+
 ### Added
 
 - Added Grok 5 Beta (`grok-5-beta`) to the `xai` provider through the Responses API, with text and image input, a 576K context window, reasoning levels `low`, `medium`, `high`, and `max`, and promotional long-context pricing. Requires enterprise beta access; Grok 4.7 remains the default xAI model.
