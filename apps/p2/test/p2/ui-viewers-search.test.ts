@@ -173,6 +173,53 @@ describe("search, viewers, artifacts and cost parity", { skip: !browserTests }, 
 		await browser.wait("!document.querySelector('#side-dock [data-testid=artifact-panel]')");
 		await browser.evaluate("localStorage.removeItem('p2-side-panel-width')");
 	});
+	it("docks the artifact list on the right on wide screens, under its viewer, and toggles it from the top bar", async () => {
+		const button = 'button[aria-label="Artifacts (2)"]';
+		const docked = "document.querySelectorAll('#side-dock [data-testid=artifact-panel] .artifact-row').length===2";
+		await browser.metrics(1280, 900);
+		await browser.open(`http://127.0.0.1:${fixture.server.port}/s/${id}`);
+		await browser.wait(`document.querySelector('${button}')`);
+		await browser.click(button);
+		await browser.wait(docked);
+		assert.equal(await browser.evaluate<number>(`document.querySelectorAll('.sheet-layer').length`), 0);
+		assert.equal(await browser.evaluate<string>(`document.querySelector('${button}').ariaPressed`), "true");
+		// Its left edge drags to resize it; the width is kept for every side panel.
+		await browser.evaluate("localStorage.removeItem('p2-side-panel-width')");
+		const width = () =>
+			browser.evaluate<number>("document.querySelector('#side-dock .side-panel').getBoundingClientRect().width");
+		assert.equal(await width(), 460);
+		const point = await browser.evaluate<{ x: number; y: number }>(
+			`(()=>{const r=document.querySelector('.side-panel-resize').getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()`,
+		);
+		await browser.call("Input.dispatchMouseEvent", { type: "mousePressed", ...point, button: "left", clickCount: 1 });
+		const to = { x: point.x - 100, y: point.y };
+		await browser.call("Input.dispatchMouseEvent", { type: "mouseMoved", ...to, button: "left", buttons: 1 });
+		await browser.call("Input.dispatchMouseEvent", { type: "mouseReleased", ...to, button: "left", clickCount: 1 });
+		// The pointer sets the edge: about 100px wider, as grabbed within the 6px handle.
+		await browser.wait(`Math.abs(Number(localStorage.getItem('p2-side-panel-width'))-560)<=3`);
+		const dragged = await width();
+		assert.equal(String(dragged), await browser.evaluate<string>("localStorage.getItem('p2-side-panel-width')"));
+		// A version opens its viewer above the list; Back returns to the list, still docked.
+		await browser.click("#side-dock .artifact-row");
+		await browser.wait(`document.querySelector('.viewer-panel iframe') && ${docked}`);
+		await browser.evaluate("history.back()");
+		await browser.wait(`!document.querySelector('.viewer-panel') && ${docked}`);
+		await browser.click(button);
+		await browser.wait("!document.querySelector('#side-dock [data-testid=artifact-panel]')");
+		await browser.click(button);
+		await browser.wait(docked);
+		// One thing at a time: a run's activity replaces the list, the list replaces the activity.
+		await browser.click("[data-testid=activity]");
+		await browser.wait(
+			"document.querySelector('#side-dock .activity-panel') && !document.querySelector('[data-testid=artifact-panel]')",
+		);
+		assert.equal(await width(), dragged);
+		await browser.click(button);
+		await browser.wait(`${docked} && !document.querySelector('.activity-panel')`);
+		await browser.evaluate("window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))");
+		await browser.wait("!document.querySelector('#side-dock [data-testid=artifact-panel]')");
+		await browser.evaluate("localStorage.removeItem('p2-side-panel-width')");
+	});
 	it("opens a sent-file card as a conservative viewer and explicitly downloads the same snapshot", async () => {
 		const chat = await holdWith(fixture.browser(), Chat, { session: id, conversation: 1 }, ...CHAT_PARTICIPANT);
 		await chat.send({ text: "send-file", requestId: "snapshot" }, BACKGROUND_CONTEXT);
