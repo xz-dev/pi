@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed Anthropic OAuth requests reporting an outdated Claude Code version.
+
+## [1.5.1] - 2026-11-09
+
+### Breaking Changes
+
+- `openai-completions` no longer sends `"tools": []` when a request has no tools but the conversation contains tool calls or tool results; the field is omitted. This fixes 400 errors (`tools must not be an empty array`) from vLLM 0.20+, also behind LiteLLM. Proxies that require `tools` once the history has tool calls, such as older LiteLLM versions in front of Anthropic, now reject these requests; set `compat.requiresToolsWithToolHistory: true` on those models to send the empty array again ([#11843](https://github.com/earendil-works/pi/issues/11843))
+
 ### Added
 
 - Added `@earendil-works/pi-ai/providers/preferred` with `PREFERRED_PROVIDER_IDS`, `isPreferredProvider()` and `compareProviders()` to show preferred providers first, then the rest by name, without loading the model catalog.

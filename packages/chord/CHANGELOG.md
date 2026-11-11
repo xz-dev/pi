@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-11-09
+
 ### Breaking Changes
 
 - `@earendil-works/chord/workers/child` is now `@earendil-works/chord/workers`: `processLock`, `processLockState`, the crossing of errors and reload reports, and the comparison of what a worker runs. Import them from there.
