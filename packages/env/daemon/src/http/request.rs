@@ -198,7 +198,9 @@ pub fn run(
             json!({ "kind": "body" }),
             buffer[..read].to_vec(),
         );
-        gate.pass(&cancel.flag, || {
+        // A response has no process exit, so this never spends the post-exit allowance.
+        // `read` is the body chunk just handed to the link; the gate still waits for room.
+        gate.pass(&cancel.flag, read, || {
             output.bulk(event, None);
             true
         });
