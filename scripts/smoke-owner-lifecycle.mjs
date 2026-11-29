@@ -206,23 +206,32 @@ export function assertOwnerLifecycle(evidence, os) {
 			throw new Error(`owner lifecycle containment failed: ${row.name}`);
 		if (row.name.endsWith("installed-task")) {
 			const proof = row.pi?.installed;
+			const positive = (value) => Number.isSafeInteger(value) && value > 0;
+			const tasks = [proof?.ordinary, proof?.unrelated, proof?.lifetime];
+			const validOwnedWork = (task) =>
+				positive(task?.taskId) &&
+				positive(task.procwardPid) &&
+				positive(task.leafPid) &&
+				task.provenance?.toolName === "bash" &&
+				typeof task.provenance.toolCallId === "string" &&
+				task.provenance.toolCallId.length > 0;
+			const cancellation = proof?.unrelated?.cancellation;
 			if (
-				JSON.stringify(proof?.foreground) !== "[23,23]" ||
-				!Number.isSafeInteger(proof.selfOwnerPid) ||
-				proof.selfOwnerPid <= 0 ||
-				proof.taskIds?.length !== 2 ||
-				proof.taskIds.some((id) => !Number.isSafeInteger(id) || id <= 0) ||
-				proof.taskIds[0] === proof.taskIds[1] ||
-				proof.cancellation?.[0]?.status !== "not-cancellable" ||
-				proof.cancellation?.[1]?.id !== proof.taskIds[0] ||
-				proof.cancellation[1].status !== "confirmed" ||
-				proof.cancellation[1].unconfirmed !== false ||
-				proof.cancellation[1].scope !== "kernel" ||
-				proof.cancellation[1].exitCode !== 23 ||
-				!/^[0-9a-f]{32}$/.test(proof.survivorAfterCancellation ?? "") ||
-				proof.survivorAfterCancellation === proof.causalAfter1600ms?.[1] ||
+				JSON.stringify(proof?.ordinaryExitCodes) !== "[23]" ||
+				!positive(proof?.selfOwnerPid) ||
+				proof.sessionCancellation?.status !== "not-cancellable" ||
+				!tasks.every(validOwnedWork) ||
+				new Set(tasks.map((task) => task.taskId)).size !== 3 ||
+				proof.ordinary.procwardPid === proof.unrelated.procwardPid ||
+				proof.ordinary.leafPid === proof.unrelated.leafPid ||
+				cancellation?.id !== proof.unrelated.taskId ||
+				cancellation.status !== "confirmed" ||
+				cancellation.unconfirmed !== false ||
+				cancellation.scope !== "kernel" ||
+				!Number.isSafeInteger(cancellation.exitCode) ||
+				!/^[0-9a-f]{32}$/.test(proof.unrelated.causalAfterReap ?? "") ||
 				proof.timeout?.cleaned !== true ||
-				!Number.isSafeInteger(proof.timeout.leafPid)
+				!positive(proof.timeout.leafPid)
 			)
 				throw new Error(`installed ownership tool chain unconfirmed: ${row.name}`);
 		}
