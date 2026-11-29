@@ -26,14 +26,52 @@ async function exitedPid() {
 	return child.pid;
 }
 
-async function contract({ unconfirmed = false, self = true, timeoutLeafSurvives = false } = {}) {
+async function sleeper() {
+	const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+	await once(child, "spawn");
+	assert(Number.isSafeInteger(child.pid) && child.pid > 0);
+	const closed = once(child, "close");
+	return {
+		pid: child.pid,
+		async stop() {
+			child.kill("SIGKILL");
+			await closed;
+		},
+	};
+}
+
+async function contract({
+	unconfirmed = false,
+	self = true,
+	timeoutLeafSurvives = false,
+	reapedLeafSurvives = false,
+	reapedOwnerSurvives = false,
+	unrelatedLeafSurvives = false,
+} = {}) {
 	const timeoutLeaf = timeoutLeafSurvives ? process.pid : await exitedPid();
 	const directory = mkdtempSync(join(tmpdir(), "pi-installed-contract-"));
 	const tasks = new Map();
+	const roles = new Map();
+	const pendingBash = new Map();
+	const pendingReaped = [];
 	const calls = [];
 	let counter = 0;
+	const [reapedLeaf, reapedOwner, unrelatedLeaf, unrelatedOwner, lifetimeLeaf, lifetimeOwner] = await Promise.all([
+		sleeper(),
+		sleeper(),
+		sleeper(),
+		sleeper(),
+		sleeper(),
+		sleeper(),
+	]);
+	const owned = {
+		reaped: { leaf: reapedLeaf, owner: reapedOwner },
+		unrelated: { leaf: unrelatedLeaf, owner: unrelatedOwner },
+		lifetime: { leaf: lifetimeLeaf, owner: lifetimeOwner },
+	};
+	const sleepers = [reapedLeaf, reapedOwner, unrelatedLeaf, unrelatedOwner, lifetimeLeaf, lifetimeOwner];
 	const timer = setInterval(() => {
-		for (const name of ["first", "survivor"]) {
+		for (const name of Object.keys(owned)) {
 			const dir = join(directory, name);
 			if (existsSync(join(dir, "probe"))) writeFileSync(join(dir, "ack"), readFileSync(join(dir, "probe")));
 		}
@@ -48,20 +86,39 @@ async function contract({ unconfirmed = false, self = true, timeoutLeafSurvives 
 					return { isError: true, result: { content: [{ type: "text", text: "Command timed out after 3 seconds" }] } };
 				}
 				if (name === "bash") {
-					const id = ++counter;
-					const dir = join(directory, id === 1 ? "first" : "survivor");
+					const normalized = directory.replaceAll("\\", "/");
+					const role = Object.keys(owned).find((entry) => args.command.includes(`${normalized}/${entry}`));
+					assert(role, `unexpected bash command: ${args.command}`);
+					const dir = join(directory, role);
+					const processes = owned[role];
 					writeFileSync(join(dir, "ready"), "ready");
-					// The survivor must be a live process: timeout cleanup may not kill unrelated owned work.
-					writeFileSync(join(dir, "leaf.pid"), String(id === 1 ? 101 : process.pid));
+					writeFileSync(join(dir, "leaf.pid"), String(processes.leaf.pid));
+					const id = ++counter;
 					tasks.set(id, {
 						id,
 						kind: "task",
 						command: args.command,
-						status: "background",
-						procwardPid: 200 + id,
+						status: "running",
+						procwardPid: processes.owner.pid,
 						provenance: { toolName: "bash", toolCallId: `installed-owner/${id}` },
 					});
-					return { isError: true, result: { structuredContent: { exit_code: 23 } } };
+					roles.set(id, role);
+					if (role === "reaped") {
+						return new Promise((resolve) => {
+							const releaseTimer = setInterval(() => {
+								if (!existsSync(join(dir, "primary-release"))) return;
+								clearInterval(releaseTimer);
+								void (async () => {
+									if (!reapedLeafSurvives) await processes.leaf.stop();
+									if (!reapedOwnerSurvives) await processes.owner.stop();
+									tasks.delete(id);
+									resolve({ isError: true, result: { structuredContent: { exit_code: 23 } } });
+								})();
+							}, 2);
+							pendingReaped.push({ releaseTimer, resolve });
+						});
+					}
+					return new Promise((resolve) => pendingBash.set(id, resolve));
 				}
 				if (name === "process_list")
 					return {
@@ -73,22 +130,27 @@ async function contract({ unconfirmed = false, self = true, timeoutLeafSurvives 
 						},
 					};
 				assert.equal(name, "process_kill");
-				assert.deepEqual(args.ids, [0, 1]);
-				tasks.delete(1);
+				assert.deepEqual(args.ids, [0, 2]);
+				const id = args.ids[1];
+				assert.equal(roles.get(id), "unrelated");
+				const cancellation = {
+					id,
+					status: unconfirmed ? "unconfirmed" : "confirmed",
+					exitCode: 143,
+					scope: "kernel",
+					unconfirmed,
+				};
+				if (!unconfirmed) {
+					if (!unrelatedLeafSurvives) await unrelatedLeaf.stop();
+					await unrelatedOwner.stop();
+					tasks.delete(id);
+					pendingBash.get(id)?.({ isError: true, result: { content: [{ type: "text", text: "Command aborted" }] } });
+				}
 				return {
 					isError: false,
 					result: {
 						structuredContent: {
-							results: [
-								{ id: 0, status: "not-cancellable" },
-								{
-									id: 1,
-									status: unconfirmed ? "unconfirmed" : "confirmed",
-									exitCode: 23,
-									scope: "kernel",
-									unconfirmed,
-								},
-							],
+							results: [{ id: 0, status: "not-cancellable" }, cancellation],
 						},
 					},
 				};
@@ -100,28 +162,50 @@ async function contract({ unconfirmed = false, self = true, timeoutLeafSurvives 
 			directory,
 			toolCallId: "installed-owner",
 		});
-		assert.deepEqual(result.foreground, [23, 23]);
-		assert.equal(result.survivorPid, process.pid);
+		assert.deepEqual(result.ordinaryExitCodes, [23]);
+		assert.equal(result.ordinary.leafPid, reapedLeaf.pid);
+		assert.equal(result.unrelated.leafPid, unrelatedLeaf.pid);
+		assert.equal(result.lifetime.leafPid, lifetimeLeaf.pid);
+		assert.equal(result.unrelated.cancellation.status, "confirmed");
+		assert.match(result.unrelated.causalAfterReap, /^[0-9a-f]{32}$/);
 		assert.deepEqual(result.timeout, { leafPid: timeoutLeaf, cleaned: true });
-		assert.notEqual(result.causalAfter1600ms[1], result.survivorAfterCancellation);
-		assert.deepEqual(
-			calls.map((call) => call.name),
-			["bash", "bash", "process_list", "process_kill", "process_list", "bash", "process_list"],
-		);
+		const names = calls.map((call) => call.name);
+		assert.equal(names.filter((entry) => entry === "bash").length, 4);
+		assert.equal(names.filter((entry) => entry === "process_kill").length, 1);
+		assert(names.every((entry) => ["bash", "process_list", "process_kill"].includes(entry)));
 		return result;
 	} finally {
 		clearInterval(timer);
+		for (const pending of pendingReaped) {
+			clearInterval(pending.releaseTimer);
+			pending.resolve({ isError: true, result: { structuredContent: { exit_code: 23 } } });
+		}
+		for (const resolve of pendingBash.values())
+			resolve({ isError: true, result: { content: [{ type: "text", text: "test cleanup" }] } });
+		await Promise.all(sleepers.map((entry) => entry.stop()));
 		rmSync(directory, { recursive: true, force: true });
 	}
 }
 
-test("installed contract exercises real public-tool shape, read-only self and causal survivor checks", () =>
+test("installed contract exercises public-tool shape, ordinary reap, unrelated cancellation and explicit lifetime", () =>
 	contract());
 test("installed contract never credits unconfirmed cleanup", async () => {
 	await assert.rejects(contract({ unconfirmed: true }));
 });
 test("installed contract rejects missing default-on session ownership before claiming success", async () => {
 	await assert.rejects(contract({ self: false }), /session owner missing/);
+});
+
+test("installed contract rejects an ordinary detached descendant that survives return", async () => {
+	await assert.rejects(contract({ reapedLeafSurvives: true }), /ordinary command left its detached descendant/);
+});
+
+test("installed contract rejects an ordinary procward owner that survives return", async () => {
+	await assert.rejects(contract({ reapedOwnerSurvives: true }), /ordinary command left its procward owner/);
+});
+
+test("installed contract rejects confirmed cancellation whose detached descendant survives", async () => {
+	await assert.rejects(contract({ unrelatedLeafSurvives: true }), /cancelled unrelated task left its detached descendant/);
 });
 
 test("installed contract rejects a bash timeout whose detached descendant survives", { timeout: 20000 }, async () => {
@@ -145,19 +229,23 @@ test("timeout workload keeps its primary running with a live detached leaf until
 	}
 });
 
-test("retained Node workload returns23 before its detached worker completes and accepts causal work", async () => {
+test("gated Node workload returns 23 after release while its direct detached worker accepts causal work", async () => {
 	const directory = mkdtempSync(join(tmpdir(), "pi-installed-workload-"));
-	const child = spawn(process.execPath, [join(fixtures, "descendant.mjs"), "retained-primary", directory], {
+	const child = spawn(process.execPath, [join(fixtures, "descendant.mjs"), "gated-primary", directory], {
 		stdio: "ignore",
 	});
 	try {
+		await waitFor(() => existsSync(join(directory, "ready")));
+		assert.equal(child.exitCode, null);
+		writeFileSync(join(directory, "primary-release"), "release");
 		const [code] = await once(child, "close");
 		assert.equal(code, 23);
-		assert(existsSync(join(directory, "ready")) && !existsSync(join(directory, "finished")));
 		writeFileSync(join(directory, "probe"), "causal-after-primary-return");
 		await waitFor(() => existsSync(join(directory, "ack")));
 		assert.equal(readFileSync(join(directory, "ack"), "utf8"), "causal-after-primary-return");
 	} finally {
+		if (child.exitCode === null) child.kill("SIGKILL");
+		writeFileSync(join(directory, "primary-release"), "release");
 		writeFileSync(join(directory, "release"), "release");
 		await waitFor(() => existsSync(join(directory, "finished")));
 		rmSync(directory, { recursive: true, force: true });
