@@ -65,7 +65,7 @@ export default function (pi) {
 				directory: process.env.PI_OWNER_TASK_DIR,
 				toolCallId,
 			});
-			writeFileSync(process.env.PI_OWNER_PID_FILE, String(installed.survivorPid));
+			writeFileSync(process.env.PI_OWNER_PID_FILE, String(installed.lifetime.leafPid));
 			writeFileSync(
 				`${process.env.PI_OWNER_READY}.tmp`,
 				JSON.stringify({
