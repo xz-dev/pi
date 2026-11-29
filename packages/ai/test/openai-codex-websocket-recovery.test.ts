@@ -35,7 +35,12 @@ afterEach(() => {
 });
 
 function mockTransport() {
-	const sent: Array<{ connection: number; input: unknown[]; previous_response_id?: string }> = [];
+	const sent: Array<{
+		connection: number;
+		input: unknown[];
+		previous_response_id?: string;
+		max_output_tokens?: number;
+	}> = [];
 	const sockets: MockWebSocket[] = [];
 	const onSend = vi.fn((socket: MockWebSocket) => socket.complete());
 	const sseItem = {
@@ -275,6 +280,22 @@ describe("Codex transport recovery", () => {
 		expect(sent[1].connection).not.toBe(sent[0].connection);
 		expect(sent[1].previous_response_id).toBeUndefined();
 		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it("keeps continuation when only max output tokens change", async () => {
+		const { run, sent, sockets } = mockTransport();
+		const first = await run({ transport: "websocket-cached", maxTokens: 64 });
+		const secondContext = normalizeContext({
+			messages: [...context.messages, first, { role: "user", content: "Second", timestamp: 2 }],
+		});
+		const second = await run({ transport: "websocket-cached", maxTokens: 128 }, secondContext);
+		expect(second.stopReason).toBe("stop");
+		expect(sent).toHaveLength(2);
+		expect(sockets).toHaveLength(1);
+		expect(sent[1].connection).toBe(sent[0].connection);
+		expect(sent[1].previous_response_id).toBe(first.responseId);
+		expect(sent[1].input).toEqual([{ role: "user", content: [{ type: "input_text", text: "Second" }] }]);
+		expect(sent[1].max_output_tokens).toBe(128);
 	});
 
 	it("steps failed probes through two, three, four, five minutes and resets only after WS success", async () => {
