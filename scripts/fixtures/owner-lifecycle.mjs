@@ -1,16 +1,31 @@
 // Canonical passing owner-lifecycle rows for aggregator/assertion unit tests.
+const provenance = (id) => ({ toolName: "bash", toolCallId: `installed-owner/${id}` });
+
 export const INSTALLED_TASK_PROOF = {
-	foreground: [23, 23],
+	ordinaryExitCodes: [23],
 	selfOwnerPid: 20,
-	taskIds: [1, 2],
-	taskOwnerPids: [21, 22],
-	causalAfter1600ms: ["1".repeat(32), "2".repeat(32)],
-	cancellation: [
-		{ id: 0, status: "not-cancellable" },
-		{ id: 1, status: "confirmed", exitCode: 23, scope: "kernel", unconfirmed: false },
-	],
-	survivorAfterCancellation: "3".repeat(32),
-	timeout: { leafPid: 30, cleaned: true },
+	sessionCancellation: { id: 0, status: "not-cancellable", reason: "session owner" },
+	ordinary: {
+		taskId: 1,
+		procwardPid: 21,
+		leafPid: 31,
+		provenance: provenance(1),
+	},
+	unrelated: {
+		taskId: 2,
+		procwardPid: 22,
+		leafPid: 32,
+		provenance: provenance(2),
+		causalAfterReap: "3".repeat(32),
+		cancellation: { id: 2, status: "confirmed", exitCode: 143, scope: "kernel", unconfirmed: false },
+	},
+	lifetime: {
+		taskId: 3,
+		procwardPid: 23,
+		leafPid: 33,
+		provenance: provenance(3),
+	},
+	timeout: { leafPid: 34, cleaned: true },
 };
 
 export function passedOwnerRows(os, bun = "1.3.14") {
