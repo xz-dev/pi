@@ -13,110 +13,187 @@ function alive(pid) {
 		throw error;
 	}
 }
+
 const quote = (value) => `'${value.replaceAll("\\", "/").replaceAll("'", "'\\''")}'`;
+const commandPath = (value) => value.replaceAll("\\", "/");
+
 async function challenge(directory) {
 	const nonce = randomBytes(16).toString("hex");
 	writeFileSync(join(directory, "probe"), nonce);
 	const deadline = performance.now() + 10000;
 	while (!existsSync(join(directory, "ack")) || readFileSync(join(directory, "ack"), "utf8") !== nonce) {
-		assert(performance.now() < deadline, "owned background worker did not causally acknowledge work");
+		assert(performance.now() < deadline, "unrelated owned worker did not causally acknowledge work");
 		await delay(2);
 	}
 	return nonce;
 }
 
+async function listProcesses(context) {
+	const listed = await context.executeTool("process_list", {});
+	assert.equal(listed.isError, false, JSON.stringify(listed));
+	return listed.result.structuredContent.processes;
+}
+
+function findTask(processes, directory) {
+	return processes.find((entry) => entry.kind === "task" && entry.command.includes(commandPath(directory)));
+}
+
+async function waitForTasks(context, directories) {
+	const deadline = performance.now() + 10000;
+	for (;;) {
+		const processes = await listProcesses(context);
+		const tasks = directories.map((directory) => findTask(processes, directory));
+		if (tasks.every(Boolean)) return { processes, tasks };
+		assert(performance.now() < deadline, "owned bash tasks did not register");
+		await delay(10);
+	}
+}
+
+function assertTaskShape(task, toolCallId) {
+	assert(task && task.id > 0 && task.status === "running" && task.procwardPid > 0, "running owned task missing");
+	assert.equal(task.provenance?.toolName, "bash");
+	assert(
+		task.provenance.toolCallId.startsWith(`${toolCallId}/`),
+		"nested bash provenance does not identify the actual triggering call",
+	);
+}
+
+async function leafPid(directory) {
+	const file = join(directory, "leaf.pid");
+	const deadline = performance.now() + 10000;
+	while (!existsSync(file)) {
+		assert(performance.now() < deadline, "owned workload did not write its leaf PID");
+		await delay(2);
+	}
+	const pid = Number(readFileSync(file, "utf8"));
+	assert(Number.isSafeInteger(pid) && pid > 0, "owned workload wrote an invalid leaf PID");
+	return pid;
+}
+
+async function waitForGone(pid, message) {
+	// A confirmed owner has already proved the tree empty; this only absorbs OS reaping noise.
+	const deadline = performance.now() + 1000;
+	while (alive(pid)) {
+		assert(performance.now() < deadline, message);
+		await delay(10);
+	}
+}
+
 /** Runs actual registered tools from an installed extension tool context; no copied transport. */
 export async function runInstalledOwnerContract(context, { runtime, fixtures, directory, toolCallId }) {
 	mkdirSync(directory, { recursive: true });
-	const directories = [join(directory, "first"), join(directory, "survivor")];
-	for (const dir of directories) mkdirSync(dir);
-	const foreground = [];
-	for (const dir of directories) {
-		const command = `${quote(runtime)} ${quote(join(fixtures, "descendant.mjs"))} retained-primary ${quote(dir)}`;
-		const outcome = await context.executeTool("bash", { command });
-		const result = outcome.result.structuredContent;
-		assert.equal(result?.exit_code, 23, JSON.stringify(outcome));
-		assert(existsSync(join(dir, "ready")) && !existsSync(join(dir, "finished")));
-		foreground.push(result.exit_code);
-	}
-	const listed = await context.executeTool("process_list", {});
-	assert.equal(listed.isError, false, JSON.stringify(listed));
-	const processes = listed.result.structuredContent.processes;
-	const self = processes.find((entry) => entry.id === 0);
+	const directories = {
+		reaped: join(directory, "reaped"),
+		unrelated: join(directory, "unrelated"),
+		lifetime: join(directory, "lifetime"),
+		timeout: join(directory, "timeout"),
+	};
+	for (const dir of Object.values(directories)) mkdirSync(dir);
+	const descendant = join(fixtures, "descendant.mjs");
+	const gatedCommand = (dir) => `${quote(runtime)} ${quote(descendant)} gated-primary ${quote(dir)}`;
+	const timeoutCommand = (dir) => `${quote(runtime)} ${quote(descendant)} timeout-primary ${quote(dir)}`;
+
+	// A gated primary keeps its task observable, then exits 23 and leaves a detached leaf behind.
+	const reapedOutcome = context.executeTool("bash", { command: gatedCommand(directories.reaped) });
+	const unrelatedOutcome = context.executeTool("bash", { command: gatedCommand(directories.unrelated) });
+	const initial = await waitForTasks(context, [directories.reaped, directories.unrelated]);
+	const [reapedTask, unrelatedTask] = initial.tasks;
+	assertTaskShape(reapedTask, toolCallId);
+	assertTaskShape(unrelatedTask, toolCallId);
+	assert.notEqual(reapedTask.id, unrelatedTask.id);
+	const self = initial.processes.find((entry) => entry.id === 0);
 	assert(
 		self?.kind === "session" && Number.isSafeInteger(self.procwardPid) && self.procwardPid > 0,
 		"default-on installed session owner missing",
 	);
-	const tasks = directories.map((dir) =>
-		processes.find((entry) => entry.kind === "task" && entry.command.includes(dir.replaceAll("\\", "/"))),
-	);
-	for (const task of tasks) {
-		assert(
-			task && task.id > 0 && task.status === "background" && task.procwardPid > 0,
-			"returned command lost its owned background scope",
-		);
-		assert.equal(task.provenance?.toolName, "bash");
-		assert(
-			task.provenance.toolCallId.startsWith(`${toolCallId}/`),
-			"nested bash provenance does not identify the actual triggering call",
-		);
-	}
-	assert.notEqual(tasks[0].id, tasks[1].id);
-	await delay(1600);
-	const acknowledged = await Promise.all(directories.map(challenge));
-	const killed = await context.executeTool("process_kill", { ids: [0, tasks[0].id] });
+	const [reapedLeafPid, unrelatedLeafPid] = await Promise.all([leafPid(directories.reaped), leafPid(directories.unrelated)]);
+
+	writeFileSync(join(directories.reaped, "primary-release"), "release");
+	const completed = await reapedOutcome;
+	const exitCode = completed.result.structuredContent?.exit_code;
+	assert.equal(exitCode, 23, JSON.stringify(completed));
+	await waitForGone(reapedLeafPid, "ordinary command left its detached descendant alive");
+	await waitForGone(reapedTask.procwardPid, "ordinary command left its procward owner alive");
+	assert(!existsSync(join(directories.reaped, "finished")), "reaped worker exited through its natural-release gate");
+	const afterReap = await listProcesses(context);
+	assert(!afterReap.some((entry) => entry.id === reapedTask.id), "reaped ordinary command remained in process_list");
+	const unrelatedAfterReap = findTask(afterReap, directories.unrelated);
+	assert(unrelatedAfterReap?.status === "running", "ordinary cleanup stopped unrelated owned work");
+	assert(alive(unrelatedLeafPid), "ordinary cleanup killed the unrelated task's descendant");
+	assert(alive(unrelatedTask.procwardPid), "ordinary cleanup killed the unrelated task's procward owner");
+	const causalAfterReap = await challenge(directories.unrelated);
+
+	// Explicit management still cancels the unrelated running task without touching the session owner.
+	const killed = await context.executeTool("process_kill", { ids: [0, unrelatedTask.id] });
 	assert.equal(killed.isError, false, JSON.stringify(killed));
 	const results = killed.result.structuredContent.results;
 	assert.equal(results[0].status, "not-cancellable");
-	assert.deepEqual(results[1], {
-		id: tasks[0].id,
-		status: "confirmed",
-		exitCode: 23,
-		scope: "kernel",
-		unconfirmed: false,
-	});
-	const after = await context.executeTool("process_list", {});
-	assert.equal(after.isError, false);
-	assert(!after.result.structuredContent.processes.some((entry) => entry.id === tasks[0].id));
-	assert(
-		after.result.structuredContent.processes.some((entry) => entry.id === tasks[1].id && entry.status === "background"),
+	const cancellation = results[1];
+	assert.equal(cancellation.id, unrelatedTask.id);
+	assert.equal(cancellation.status, "confirmed", JSON.stringify(cancellation));
+	assert.equal(cancellation.scope, "kernel", JSON.stringify(cancellation));
+	assert.equal(cancellation.unconfirmed, false, JSON.stringify(cancellation));
+	assert(Number.isSafeInteger(cancellation.exitCode), "confirmed cancellation did not preserve a primary exit status");
+	const cancelled = await unrelatedOutcome;
+	assert.equal(cancelled.isError, true, JSON.stringify(cancelled));
+	await waitForGone(unrelatedLeafPid, "cancelled unrelated task left its detached descendant alive");
+	await waitForGone(unrelatedTask.procwardPid, "cancelled unrelated task left its procward owner alive");
+	assert(!existsSync(join(directories.unrelated, "finished")), "cancelled worker exited through its natural-release gate");
+	const afterCancellation = await listProcesses(context);
+	assert(!afterCancellation.some((entry) => entry.id === unrelatedTask.id), "cancelled task remained in process_list");
+
+	// Keep one ordinary foreground execution owned past the end of this probe. The outer lifecycle row
+	// watches this leaf and proves normal or forced Pi exit reaps a task whose lifetime was still explicit.
+	const lifetimeOutcome = context.executeTool("bash", { command: timeoutCommand(directories.lifetime) });
+	void lifetimeOutcome.then(
+		() => {},
+		() => {},
 	);
-	const survivorAfterCancellation = await challenge(directories[1]);
-	assert.notEqual(survivorAfterCancellation, acknowledged[1]);
-	assert(!existsSync(join(directories[0], "finished")), "cancelled worker exited through its natural-release gate");
+	const lifetimeWait = await waitForTasks(context, [directories.lifetime]);
+	const [lifetimeTask] = lifetimeWait.tasks;
+	assertTaskShape(lifetimeTask, toolCallId);
+	const lifetimeLeafPid = await leafPid(directories.lifetime);
+	assert(alive(lifetimeLeafPid), "lifetime task descendant expired before the lifecycle handoff");
+	assert(alive(lifetimeTask.procwardPid), "lifetime task procward owner expired before the lifecycle handoff");
+
 	// Bash tool timeout cancels through the same owned scope, including detached descendants.
-	const timeoutDirectory = join(directory, "timeout");
-	mkdirSync(timeoutDirectory);
-	const timeoutCommand = `${quote(runtime)} ${quote(join(fixtures, "descendant.mjs"))} timeout-primary ${quote(timeoutDirectory)}`;
-	const timedOut = await context.executeTool("bash", { command: timeoutCommand, timeout: 3 });
+	const timedOut = await context.executeTool("bash", { command: timeoutCommand(directories.timeout), timeout: 3 });
 	assert.equal(timedOut.isError, true, JSON.stringify(timedOut));
 	assert.match(JSON.stringify(timedOut.result), /Command timed out after 3 seconds/);
-	const timeoutLeaf = Number(readFileSync(join(timeoutDirectory, "leaf.pid"), "utf8"));
-	assert(Number.isSafeInteger(timeoutLeaf) && timeoutLeaf > 0);
-	const cleanupDeadline = performance.now() + 7000;
-	for (;;) {
-		const listing = await context.executeTool("process_list", {});
-		const stillListed = listing.result.structuredContent.processes.some(
-			(entry) => entry.kind === "task" && entry.command.includes(timeoutDirectory.replaceAll("\\", "/")),
-		);
-		if (!stillListed && !alive(timeoutLeaf)) break;
-		assert(performance.now() < cleanupDeadline, "timed-out owned scope kept its task or detached descendant");
-		await delay(20);
-	}
+	const timeoutLeafPid = await leafPid(directories.timeout);
+	await waitForGone(timeoutLeafPid, "timed-out owned scope kept its detached descendant");
+	const afterTimeout = await listProcesses(context);
 	assert(
-		alive(Number(readFileSync(join(directories[1], "leaf.pid"), "utf8"))),
-		"timeout cleanup killed an unrelated owned task",
+		!afterTimeout.some((entry) => entry.kind === "task" && entry.command.includes(commandPath(directories.timeout))),
+		"timed-out owned scope kept its task",
 	);
+	assert(alive(lifetimeLeafPid), "timeout cleanup killed unrelated explicit-lifetime work");
+	assert(findTask(afterTimeout, directories.lifetime)?.status === "running", "timeout cleanup removed the lifetime task");
+
 	return {
-		foreground,
+		ordinaryExitCodes: [exitCode],
 		selfOwnerPid: self.procwardPid,
-		taskIds: tasks.map((task) => task.id),
-		taskOwnerPids: tasks.map((task) => task.procwardPid),
-		actualProvenance: tasks.map((task) => task.provenance),
-		causalAfter1600ms: acknowledged,
-		cancellation: results,
-		survivorAfterCancellation,
-		timeout: { leafPid: timeoutLeaf, cleaned: true },
-		survivorPid: Number(readFileSync(join(directories[1], "leaf.pid"), "utf8")),
+		sessionCancellation: results[0],
+		ordinary: {
+			taskId: reapedTask.id,
+			procwardPid: reapedTask.procwardPid,
+			leafPid: reapedLeafPid,
+			provenance: reapedTask.provenance,
+		},
+		unrelated: {
+			taskId: unrelatedTask.id,
+			procwardPid: unrelatedTask.procwardPid,
+			leafPid: unrelatedLeafPid,
+			provenance: unrelatedTask.provenance,
+			causalAfterReap,
+			cancellation,
+		},
+		lifetime: {
+			taskId: lifetimeTask.id,
+			procwardPid: lifetimeTask.procwardPid,
+			leafPid: lifetimeLeafPid,
+			provenance: lifetimeTask.provenance,
+		},
+		timeout: { leafPid: timeoutLeafPid, cleaned: true },
 	};
 }
