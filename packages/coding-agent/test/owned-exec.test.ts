@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { executeBashWithOperations } from "../src/core/bash-executor.ts";
@@ -179,11 +179,13 @@ if (mode === "cancel-confirm" || mode === "cancel-unconfirmed") {
   const primary = "PROCWARD/1 X 143\\n";
   control.end(mode === "cancel-confirm" ? primary + "PROCWARD/1 C kernel\\n" : primary);
  });
-} else if (mode === "slow-c-0") {
- process.stdout.write("peer stdout\\n");
- process.stderr.write("peer stderr\\n");
+} else if (mode === "hold-cleanup") {
+ const watcher = require("node:fs").watch(__dirname, (_event, name) => {
+  if (name !== "release") return;
+  watcher.close();
+  control.end("PROCWARD/1 C kernel\\n");
+ });
  control.write(started + "PROCWARD/1 X 0\\n");
- setTimeout(() => control.end("PROCWARD/1 C kernel\\n"), 80);
 } else {
  const match = /^(confirm|missing-c)-(\\d+)$/.exec(mode);
  if (!match) process.exit(2);
@@ -250,10 +252,23 @@ describe.skipIf(process.platform === "win32")("owned command completion", () => 
 	});
 
 	test("primary exit stops the foreground timeout while cleanup evidence completes", async () => {
-		const { ops, registry } = bashOperations(writeProtocolPeer());
-		const result = await ops.exec("slow-c-0", process.cwd(), { onData: () => {}, timeout: 0.04 });
-		expect(result.exitCode).toBe(0);
-		expect(registry.list()).toEqual([]);
+		const helper = writeProtocolPeer();
+		const { ops, registry } = bashOperations(helper);
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			const execution = ops.exec("hold-cleanup", process.cwd(), { onData: () => {}, timeout: 1 });
+			try {
+				// Advance the foreground clock only after Pi has observed X, with C still withheld.
+				await expect.poll(() => registry.list()[0]?.status).toBe("reaping");
+				await vi.advanceTimersByTimeAsync(1001);
+			} finally {
+				writeFileSync(join(dirname(helper), "release"), "");
+			}
+			expect((await execution).exitCode).toBe(0);
+			expect(registry.list()).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	test("pi.exec preserves killed state when abort cleanup is unconfirmed", async () => {
