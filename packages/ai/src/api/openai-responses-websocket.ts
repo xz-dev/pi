@@ -1107,19 +1107,32 @@ function requestBodyWithoutInput(body: WebSocketRequestBody): WebSocketRequestBo
 	return rest;
 }
 
+// max_output_tokens limits only the new response: Codex context-window clamping changes it as the input grows,
+// and OpenAI applies a changed limit to a continued response (#12444). Ordinary Responses comparisons stay strict.
+function codexRequestBodyWithoutInput(body: WebSocketRequestBody): WebSocketRequestBody {
+	const { max_output_tokens: _maxOutputTokens, ...rest } = requestBodyWithoutInput(body);
+	return rest;
+}
+
 function responseInputsEqual(a: ResponseInput | undefined, b: ResponseInput | undefined): boolean {
 	return JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
 }
 
-function requestBodiesMatchExceptInput(a: WebSocketRequestBody, b: WebSocketRequestBody): boolean {
-	return JSON.stringify(requestBodyWithoutInput(a)) === JSON.stringify(requestBodyWithoutInput(b));
+function requestBodiesMatchExceptInput(
+	a: WebSocketRequestBody,
+	b: WebSocketRequestBody,
+	ignoreMaxOutputTokens: boolean,
+): boolean {
+	const normalize = ignoreMaxOutputTokens ? codexRequestBodyWithoutInput : requestBodyWithoutInput;
+	return JSON.stringify(normalize(a)) === JSON.stringify(normalize(b));
 }
 
 function getCachedWebSocketInputDelta(
 	body: WebSocketRequestBody,
 	continuation: CachedWebSocketContinuationState,
+	ignoreMaxOutputTokens: boolean,
 ): ResponseInput | undefined {
-	if (!requestBodiesMatchExceptInput(body, continuation.lastRequestBody)) {
+	if (!requestBodiesMatchExceptInput(body, continuation.lastRequestBody, ignoreMaxOutputTokens)) {
 		return undefined;
 	}
 
@@ -1140,13 +1153,14 @@ function getCachedWebSocketInputDelta(
 function buildCachedWebSocketRequestBody(
 	entry: CachedWebSocketConnection,
 	body: WebSocketRequestBody,
+	ignoreMaxOutputTokens: boolean,
 ): WebSocketRequestBody {
 	const continuation = entry.continuation;
 	if (!continuation) {
 		return body;
 	}
 
-	const delta = getCachedWebSocketInputDelta(body, continuation);
+	const delta = getCachedWebSocketInputDelta(body, continuation, ignoreMaxOutputTokens);
 	if (!delta || delta.length === 0 || !continuation.lastResponseId) {
 		entry.continuation = undefined;
 		return body;
@@ -1296,6 +1310,7 @@ export async function processResponsesWebSocket<TApi extends Api>(
 		while (pool.continuations.size > MEMORY_CONTINUATION_LIMIT)
 			pool.continuations.delete(pool.continuations.keys().next().value!);
 	}
+	const ignoreMaxOutputTokens = model.api === "openai-codex-responses";
 	const deltaFor = (continuation: CachedWebSocketContinuationState | undefined): ResponseInput | undefined => {
 		if (
 			memory?.rejected ||
@@ -1303,11 +1318,15 @@ export async function processResponsesWebSocket<TApi extends Api>(
 			(config.responseAncestry !== undefined && continuation.lastResponseId !== config.lastResponseId)
 		)
 			return undefined;
-		if (!dependent) return getCachedWebSocketInputDelta(fullBody, continuation);
+		if (!dependent) return getCachedWebSocketInputDelta(fullBody, continuation, ignoreMaxOutputTokens);
 		// A cooldown/probe changes only storage policy, never caller-owned ancestry.
 		const { store: _store, ...unstored } = fullBody;
 		const { store: _lastStore, ...lastUnstored } = continuation.lastRequestBody;
-		return getCachedWebSocketInputDelta(unstored, { ...continuation, lastRequestBody: lastUnstored });
+		return getCachedWebSocketInputDelta(
+			unstored,
+			{ ...continuation, lastRequestBody: lastUnstored },
+			ignoreMaxOutputTokens,
+		);
 	};
 	let requestBody = fullBody;
 	let fullHistory = !callerOwned && !dependent;
@@ -1358,7 +1377,7 @@ export async function processResponsesWebSocket<TApi extends Api>(
 			requestBody = { ...fullBody, previous_response_id: continuation.lastResponseId, input: delta };
 			fullHistory = !dependent && continuation.fullHistory;
 		} else if (config.responseAncestry === undefined && !config.forceFullContext) {
-			requestBody = buildCachedWebSocketRequestBody(entry, fullBody);
+			requestBody = buildCachedWebSocketRequestBody(entry, fullBody, ignoreMaxOutputTokens);
 			fullHistory = requestBody === fullBody || entry.continuation?.fullHistory === true;
 		}
 	}
