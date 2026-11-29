@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const mode = process.argv[2];
-if (mode === "retained-leaf") {
+if (mode === "worker-leaf") {
 	const directory = process.argv[3];
 	writeFileSync(join(directory, "leaf.pid"), String(process.pid));
 	writeFileSync(join(directory, "ready"), "ready");
@@ -20,9 +20,9 @@ if (mode === "retained-leaf") {
 		await delay(2);
 	}
 	writeFileSync(join(directory, "finished"), "natural exit");
-} else if (mode === "retained-primary") {
+} else if (mode === "gated-primary") {
 	const directory = process.argv[3];
-	const leaf = spawn(process.execPath, [process.argv[1], "retained-leaf", directory], {
+	const leaf = spawn(process.execPath, [process.argv[1], "worker-leaf", directory], {
 		detached: true,
 		stdio: "ignore",
 	});
@@ -30,16 +30,22 @@ if (mode === "retained-leaf") {
 		throw error;
 	});
 	leaf.unref();
-	const deadline = Date.now() + 10000;
+	const readyDeadline = Date.now() + 10000;
 	while (!existsSync(join(directory, "ready"))) {
-		if (Date.now() >= deadline) throw new Error("retained worker did not become ready");
+		if (Date.now() >= readyDeadline) throw new Error("gated worker did not become ready");
+		await delay(2);
+	}
+	// Keep the owned task observable until the acceptance fixture explicitly releases the primary.
+	const releaseDeadline = Date.now() + 600_000;
+	while (!existsSync(join(directory, "primary-release"))) {
+		if (Date.now() >= releaseDeadline) process.exit(98);
 		await delay(2);
 	}
 	process.exit(23);
 } else if (mode === "timeout-primary") {
 	// A primary that never returns; its detached leaf must die with the timed-out owned scope.
 	const directory = process.argv[3];
-	const leaf = spawn(process.execPath, [process.argv[1], "retained-leaf", directory], {
+	const leaf = spawn(process.execPath, [process.argv[1], "worker-leaf", directory], {
 		detached: true,
 		stdio: "ignore",
 	});

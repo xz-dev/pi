@@ -128,9 +128,9 @@ Pi stores sessions as plain JSONL, exactly as upstream writes them, and does not
 
 ## Process ownership
 
-Pi owns every subprocess it starts and stops the whole tree, including `cmd &`, double forks and `setsid` descendants, when a task is cancelled or times out or when Pi exits. Command output, exit status, interaction, timeouts and the moment a command returns are unchanged.
+Pi owns every subprocess it starts and stops the whole tree, including `cmd &`, double forks and `setsid` descendants, when an ordinary command finishes, is cancelled or times out, or when Pi exits. Command output, exit status, interaction and timeouts are unchanged; an ordinary command that left background work returns only after confirmed tree cleanup or an explicit unconfirmed result.
 
-- Use case: background jobs and MCP servers no longer outlive the session; the model can see running tasks with `process_list` and stop them with `process_kill`.
+- Use case: shell background jobs no longer outlive their command, and MCP servers no longer outlive the session; the model can see running or explicitly detached tasks with `process_list` and stop them with `process_kill`.
 - Default on. Opt out per invocation with `--no-process-ownership`, or for nested invocations with `PI_NO_PROCESS_OWNERSHIP=1`; both skip the helper entirely. An enabled build with a missing helper fails instead of silently opting out.
 - Build control: `PROCWARD=0` builds without the helper (Gentoo `USE=procward`). It is a build capability, not a runtime switch.
 - Work that must outlive Pi: the built-in `persistent-background-tasks` skill hands it to an external service manager or an existing tmux server.
