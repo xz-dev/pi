@@ -29,7 +29,7 @@ describe("process tool schemas", () => {
 		expect(schema).toMatchInlineSnapshot(`
 			[
 			  {
-			    "description": "List owned process trees, including background work after its tool returns. Shows command, tool call/message provenance, procward PID, status and age. Session entry 0 identifies the current owner and cannot be cancelled; use process_kill for positive task IDs. Unconfirmed entries have not proved tree cleanup.",
+			    "description": "List owned process trees. Ordinary commands remain listed only while running or while cleanup is being confirmed; explicitly detached work and connection-owned servers follow their own lifetimes. Shows command, tool call/message provenance, procward PID, status and age. Session entry 0 identifies the current owner and cannot be cancelled; use process_kill for positive task IDs. Unconfirmed entries have not proved tree cleanup.",
 			    "name": "process_list",
 			    "parameters": {
 			      "properties": {},
@@ -63,7 +63,7 @@ describe("process tool schemas", () => {
 });
 
 describe("process_list", () => {
-	test("lists the session owner first, then running and background tasks by start time", async () => {
+	test("lists the session owner first, then reaping and running tasks by start time", async () => {
 		vi.useFakeTimers({ now: 10_000 });
 		try {
 			const registry = createProcessRegistry(4242);
@@ -75,7 +75,7 @@ describe("process_list", () => {
 				procwardPid: 101,
 				cancel: vi.fn(),
 			});
-			registry.settle(service.id, { descendantsAlive: true, unconfirmed: false });
+			service.status = "reaping";
 			vi.setSystemTime(12_000);
 			const tests = registry.register({
 				command: "npm test",
@@ -97,7 +97,7 @@ describe("process_list", () => {
 				processes.map((entry) => [entry.id, entry.kind, entry.status, entry.procwardPid, entry.ageSeconds]),
 			).toEqual([
 				[0, "session", "running", 4242, 4],
-				[service.id, "task", "background", 101, 3],
+				[service.id, "task", "reaping", 101, 3],
 				[tests.id, "task", "running", 102, 2],
 			]);
 			expect(processes[1]).toMatchObject({
@@ -136,7 +136,7 @@ describe("process_kill status transitions", () => {
 			{ id: task.id, status: "confirmed", exitCode: 143, scope: "kernel", unconfirmed: false },
 		]);
 		expect(registry.get(task.id)?.status).toBe("reaping");
-		registry.settle(task.id, { descendantsAlive: false, unconfirmed: false });
+		registry.settle(task.id, { unconfirmed: false });
 		expect(registry.get(task.id)).toBeUndefined();
 	});
 

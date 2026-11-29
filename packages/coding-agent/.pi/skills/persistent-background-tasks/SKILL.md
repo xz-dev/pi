@@ -8,8 +8,11 @@ description: Run tasks that must survive Pi exiting. Use when deciding whether b
 ## Decide who owns the task
 
 Ask whether the task must keep running after Pi exits. Background execution
-alone does not require persistence. Keep ordinary commands under Pi ownership;
-use `process_list` to find their task IDs and `process_kill` to cancel them.
+alone does not require persistence. An owned shell reaps its descendants when
+it exits; `cmd &` does not keep work alive across calls. For a Pi-managed
+background execution, keep the command in the foreground of its shell and use
+Pi's managed task handle when available. Use `process_list` to find live
+owned processes and `process_kill` to cancel their trees.
 Read each cancellation result: `unconfirmed` is not proof of cleanup, and
 `best-effort` scope is not a kernel guarantee. Ownership-disabled sessions do
 not expose these tools.

@@ -47,16 +47,27 @@ let primary = false;
 const start = () => { started = true; control.write("PROCWARD/1 S " + process.pid + " kernel\\n"); };
 const timer = mode === "no-S" ? undefined : setTimeout(() => {
  start();
- if (!mcp && !waiting) { primary = true; control.write("PROCWARD/1 X 0\\n"); }
+ if (!mcp && !waiting) {
+  const finish = () => {
+   primary = true;
+   control.write("PROCWARD/1 X " + (marker.includes("exit7") ? 7 : 0) + "\\n");
+   control.end(incomplete ? "" : "PROCWARD/1 C kernel\\n", () => process.exit(0));
+  };
+  const release = process.env.PI_TEST_PEER_RELEASE_FILE;
+  if (!release) finish();
+  else require("node:fs").watchFile(release, {interval:20}, stat => { if (stat.size) finish(); });
+ }
 }, mode === "delayed-S" ? 500 : mcp ? 50 : 0);
 if (mcp) {
+ let calls = 0;
  const { createInterface } = require("node:readline");
  createInterface({ input: process.stdin }).on("line", line => {
   const request = JSON.parse(line);
   if (request.id === undefined) return;
   const result = request.method === "initialize"
    ? { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "peer", version: "1" } }
-   : { tools: [] };
+   : request.method === "tools/call" ? { content: [{type:"text", text:"echo:" + (++calls) + ":" + process.pid}] }
+   : { tools: [{name:"echo", inputSchema:{type:"object"}}] };
   process.stdout.write(JSON.stringify({jsonrpc: "2.0", id: request.id, result}) + "\\n");
  });
 } else {
@@ -69,7 +80,7 @@ control.on("data", data => {
  clearTimeout(timer);
  if (mode === "no-S") return control.end(() => process.exit(0));
  if (!started) start();
- if (!primary) control.write("PROCWARD/1 X 0\\n");
+ if (!primary) control.write("PROCWARD/1 X 143\\n");
  control.end(incomplete ? "" : "PROCWARD/1 C kernel\\n", () => process.exit(0));
 });
 control.on("end", () => process.exit(0));
@@ -110,8 +121,12 @@ function data(result: Awaited<ReturnType<ReturnType<typeof tool>["execute"]>>) {
 	return JSON.parse(content.text) as { processes: ProcessListEntry[]; results: ProcessKillResult[] };
 }
 
+async function processes(s: AgentSession, callId = "list") {
+	return data(await tool(s, "process_list").execute(callId, {})).processes;
+}
+
 describe("default session process ownership (Node-only protocol peer)", () => {
-	test("default SDK registers management tools and records background provenance", async () => {
+	test("default SDK exposes a live command and removes it after cancellation", async () => {
 		const s = await session();
 		expect(s.getActiveToolNames()).toEqual(expect.arrayContaining(["bash", "process_list", "process_kill"]));
 		const messageId = s.sessionManager.appendMessage({
@@ -119,15 +134,13 @@ describe("default session process ownership (Node-only protocol peer)", () => {
 			content: "Start the development service",
 			timestamp: Date.now(),
 		});
-		const result = await tool(s, "bash").execute("bash-call-1", { command: "background command" });
-		const text = result.content.find((part) => part.type === "text");
-		expect(text?.type === "text" ? text.text : "").toContain("peer stdout");
-		expect(text?.type === "text" ? text.text : "").toContain("peer stderr");
+		const execution = tool(s, "bash").execute("bash-call-1", { command: "wait-cancel" });
+		await vi.waitFor(async () => expect(await processes(s)).toHaveLength(1));
 		const listed = data(await tool(s, "process_list").execute("list-1", {}));
 		expect(listed.processes).toHaveLength(1);
 		expect(listed.processes[0]).toMatchObject({
 			kind: "task",
-			status: "background",
+			status: "running",
 			purpose: "bash tool call bash-call-1",
 			provenance: {
 				toolName: "bash",
@@ -141,25 +154,92 @@ describe("default session process ownership (Node-only protocol peer)", () => {
 		expect(listed.processes.some((entry) => entry.kind === "session")).toBe(false);
 		const killed = data(await tool(s, "process_kill").execute("kill-1", { ids: [listed.processes[0].id, 999] }));
 		expect(killed.results).toEqual([
-			{ id: listed.processes[0].id, status: "confirmed", exitCode: 0, scope: "kernel", unconfirmed: false },
+			{ id: listed.processes[0].id, status: "confirmed", exitCode: 143, scope: "kernel", unconfirmed: false },
 			{ id: 999, status: "unknown", reason: "Unknown task ID" },
 		]);
-		expect(data(await tool(s, "process_list").execute("list-2", {})).processes).toEqual([]);
+		const result = await execution;
+		expect(result.content[0]).toMatchObject({ text: expect.stringContaining("peer stdout") });
+		expect(await processes(s)).toEqual([]);
 	});
 
 	test("cancelling one background task leaves another intact and reports incomplete cleanup", async () => {
 		const s = await session();
-		await tool(s, "bash").execute("one", { command: "first" });
-		await tool(s, "bash").execute("two", { command: "incomplete" });
-		const before = data(await tool(s, "process_list").execute("list", {})).processes;
+		const one = tool(s, "bash").execute("one", { command: "wait-cancel" });
+		await vi.waitFor(async () => expect(await processes(s)).toHaveLength(1));
+		const two = expect(tool(s, "bash").execute("two", { command: "wait-cancel incomplete" })).rejects.toThrow(
+			"unconfirmed cleanup",
+		);
+		await vi.waitFor(async () => expect(await processes(s)).toHaveLength(2));
+		const before = await processes(s);
 		const first = data(await tool(s, "process_kill").execute("kill", { ids: [before[0].id] }));
+		await one;
 		expect(first.results[0].status).toBe("confirmed");
 		expect(data(await tool(s, "process_list").execute("list", {})).processes).toHaveLength(1);
 		const second = data(await tool(s, "process_kill").execute("kill", { ids: [before[1].id] }));
+		await two;
 		expect(second.results[0]).toMatchObject({ status: "unconfirmed", unconfirmed: true });
 		expect(data(await tool(s, "process_list").execute("list", {})).processes[0].status).toBe("unconfirmed");
 		await tool(s, "process_kill").execute("retry", { ids: [before[1].id] });
 		expect(data(await tool(s, "process_list").execute("list", {})).processes[0].status).toBe("unconfirmed");
+	});
+
+	test("bash preserves primary exit status after confirmed cleanup", async () => {
+		const s = await session();
+		const result = await tool(s, "bash").execute("exit-seven", { command: "exit7" });
+		expect(result.isError).toBe(true);
+		expect(result.content[0]?.type === "text" ? result.content[0].text : "").toContain("Command exited with code 7");
+		expect(result.structuredContent).toMatchObject({ exit_code: 7 });
+		expect(JSON.stringify(result)).not.toContain("unconfirmed cleanup");
+		expect(await processes(s)).toEqual([]);
+	});
+
+	test.each(["bash", "powershell"] as const)(
+		"%s reports unconfirmed cleanup with the known primary status",
+		async (name) => {
+			vi.spyOn(shell, "getPowerShellConfig").mockReturnValue({ shell: "pwsh", args: ["-Command"] });
+			const s = await session({ tools: [name, "process_list", "process_kill"] });
+			let failure: unknown;
+			try {
+				await tool(s, name).execute(`${name}-incomplete`, { command: "incomplete" });
+			} catch (error) {
+				failure = error;
+			}
+			expect(String(failure)).toContain("unconfirmed cleanup");
+			expect(String(failure)).toMatch(/\b0\b/);
+			const listed = await processes(s);
+			expect(listed).toHaveLength(1);
+			expect(listed[0]).toMatchObject({
+				status: "unconfirmed",
+				provenance: { toolName: name, toolCallId: `${name}-incomplete` },
+			});
+		},
+	);
+
+	test.each([
+		{ kind: "abort", cause: "abort" },
+		{ kind: "timeout", cause: "timeout" },
+	] as const)("bash $kind preserves the termination cause when cleanup is unconfirmed", async ({ kind, cause }) => {
+		const s = await session();
+		const abort = new AbortController();
+		const execution = tool(s, "bash").execute(
+			`${kind}-incomplete`,
+			kind === "timeout"
+				? { command: "wait-cancel incomplete", timeout: 0.05 }
+				: { command: "wait-cancel incomplete" },
+			kind === "abort" ? abort.signal : undefined,
+		);
+		await vi.waitFor(async () => expect(await processes(s)).toHaveLength(1));
+		if (kind === "abort") abort.abort();
+		let failure: unknown;
+		try {
+			await execution;
+		} catch (error) {
+			failure = error;
+		}
+		expect(String(failure)).toContain(cause);
+		expect(String(failure)).toContain("unconfirmed cleanup");
+		expect(String(failure)).toMatch(/\b143\b/);
+		expect((await processes(s))[0]?.status).toBe("unconfirmed");
 	});
 
 	test("a faux model uses the default SDK tools and keeps the triggering message provenance", async () => {
@@ -167,7 +247,7 @@ describe("default session process ownership (Node-only protocol peer)", () => {
 		try {
 			const s = await session({ model: harness.getModel(), modelRuntime: harness.session.modelRuntime });
 			harness.setResponses([
-				fauxAssistantMessage(fauxToolCall("bash", { command: "background" }, { id: "faux-background" })),
+				fauxAssistantMessage(fauxToolCall("bash", { command: "incomplete" }, { id: "faux-background" })),
 				fauxAssistantMessage(fauxToolCall("process_list", {}, { id: "faux-list" })),
 				fauxAssistantMessage("ready"),
 			]);
@@ -185,8 +265,10 @@ describe("default session process ownership (Node-only protocol peer)", () => {
 
 	test("session disposal waits for native task cancellation evidence", async () => {
 		const s = await session();
-		await tool(s, "bash").execute("dispose-call", { command: "background" });
+		const execution = tool(s, "bash").execute("dispose-call", { command: "wait-cancel" });
+		await vi.waitFor(async () => expect(await processes(s)).toHaveLength(1));
 		await s.dispose();
+		await execution;
 		expect(data(await tool(s, "process_list").execute("list", {})).processes).toEqual([]);
 	});
 
@@ -232,49 +314,65 @@ describe("default session process ownership (Node-only protocol peer)", () => {
 	test("PowerShell uses the same owned task transport and provenance", async () => {
 		vi.spyOn(shell, "getPowerShellConfig").mockReturnValue({ shell: "pwsh", args: ["-Command"] });
 		const s = await session({ tools: ["powershell", "process_list", "process_kill"] });
-		await tool(s, "powershell").execute("pwsh-call", { command: "Write-Output background" });
+		const execution = tool(s, "powershell").execute("pwsh-call", { command: "wait-cancel" });
+		await vi.waitFor(async () => expect(await processes(s)).toHaveLength(1));
 		const listed = data(await tool(s, "process_list").execute("list", {})).processes;
 		expect(listed).toHaveLength(1);
 		expect(listed[0].command).toContain("pwsh -Command");
 		expect(listed[0].provenance).toMatchObject({ toolName: "powershell", toolCallId: "pwsh-call" });
+		await tool(s, "process_kill").execute("stop", { ids: [listed[0].id] });
+		await execution;
+		expect(await processes(s)).toEqual([]);
 	});
 
-	test("a detached managed bash execution stays owned until tool_task cancels it", async (context) => {
-		const harness = await createHarness();
-		try {
-			// Managed executions come from patch/managed-tool-executions, which the distribution composes with this
-			// patch. The setting is parsed rather than typed so this branch also compiles without that patch.
-			const settingsManager = SettingsManager.inMemory(
-				JSON.parse('{"backgroundToolCalls":{"bash":{"detachAfterSeconds":0.2}}}'),
-			);
-			const s = await session({
-				model: harness.getModel(),
-				modelRuntime: harness.session.modelRuntime,
-				settingsManager,
-			});
-			if (!("managedExecutions" in s.agent)) return context.skip();
-			harness.setResponses([
-				fauxAssistantMessage(fauxToolCall("bash", { command: "wait-cancel" }, { id: "managed-bash" })),
-				fauxAssistantMessage("detached"),
-			]);
-			await s.prompt("Run the long job");
-			const running = data(await tool(s, "process_list").execute("list", {})).processes;
-			expect(running).toMatchObject([
-				{ status: "running", provenance: { toolName: "bash", toolCallId: "managed-bash" } },
-			]);
-			const tasks = (await tool(s, "tool_task").execute("tasks", { action: "list" })).details as {
-				tasks: { id: string }[];
-			};
-			expect(tasks.tasks).toHaveLength(1);
-			await tool(s, "tool_task").execute("cancel", { action: "cancel", id: tasks.tasks[0].id });
-			// The managed abort reaches the owner as CANCEL; the entry leaves only after confirmed cleanup.
-			await vi.waitFor(async () => {
-				expect(data(await tool(s, "process_list").execute("after", {})).processes).toEqual([]);
-			});
-		} finally {
-			harness.cleanup();
-		}
-	});
+	test.for(["cancel", "finish"] as const)(
+		"a detached managed bash execution stays owned until %s",
+		async (end, context) => {
+			const harness = await createHarness();
+			try {
+				// Managed executions come from patch/managed-tool-executions, which the distribution composes with this
+				// patch. The setting is parsed rather than typed so this branch also compiles without that patch.
+				const settingsManager = SettingsManager.inMemory(
+					JSON.parse('{"backgroundToolCalls":{"bash":{"detachAfterSeconds":0.2}}}'),
+				);
+				const s = await session({
+					model: harness.getModel(),
+					modelRuntime: harness.session.modelRuntime,
+					settingsManager,
+				});
+				if (!("managedExecutions" in s.agent)) return context.skip();
+				const release = join(directory, "finish-peer");
+				if (end === "finish") vi.stubEnv("PI_TEST_PEER_RELEASE_FILE", release);
+				harness.setResponses([
+					fauxAssistantMessage(
+						fauxToolCall(
+							"bash",
+							{ command: end === "cancel" ? "wait-cancel" : "foreground" },
+							{ id: "managed-bash" },
+						),
+					),
+					fauxAssistantMessage("detached"),
+				]);
+				await s.prompt("Run the long job");
+				const running = data(await tool(s, "process_list").execute("list", {})).processes;
+				expect(running).toMatchObject([
+					{ status: "running", provenance: { toolName: "bash", toolCallId: "managed-bash" } },
+				]);
+				const tasks = (await tool(s, "tool_task").execute("tasks", { action: "list" })).details as {
+					tasks: { id: string }[];
+				};
+				expect(tasks.tasks).toHaveLength(1);
+				if (end === "cancel")
+					await tool(s, "tool_task").execute("cancel", { action: "cancel", id: tasks.tasks[0].id });
+				else writeFileSync(release, "finish");
+				await vi.waitFor(async () => {
+					expect(data(await tool(s, "process_list").execute("after", {})).processes).toEqual([]);
+				});
+			} finally {
+				harness.cleanup();
+			}
+		},
+	);
 
 	test("user_bash preserves foreground output and tracks the triggering user command", async () => {
 		const s = await session();
@@ -298,19 +396,7 @@ describe("default session process ownership (Node-only protocol peer)", () => {
 		expect(message?.id).not.toBe(unrelatedId);
 		const messageId = message?.id;
 		expect(messageId).toBeTruthy();
-		const listed = data(await tool(s, "process_list").execute("list", {})).processes;
-		expect(listed[0]).toMatchObject({
-			status: "background",
-			provenance: {
-				toolName: "user_bash",
-				toolCallId: "user-command-1",
-				messageId,
-				messageSummary: "background command",
-			},
-		});
-		expect(data(await tool(s, "process_kill").execute("kill", { ids: [listed[0].id] })).results[0].status).toBe(
-			"confirmed",
-		);
+		expect(await processes(s)).toEqual([]);
 	});
 
 	test("concurrent user_bash executions link only to their own persisted command entries", async () => {
@@ -324,16 +410,15 @@ describe("default session process ownership (Node-only protocol peer)", () => {
 			s.executeBash("one", undefined, { id: "one" }),
 			s.executeBash("two", undefined, { id: "two" }),
 		]);
-		const entries = s.sessionManager.getBranch();
-		for (const task of sessionProcessRegistries.get(s.sessionManager)!.list()) {
-			const provenance = task.provenance!;
-			expect(provenance.messageId).not.toBe(unrelated);
-			const entry = entries.find((entry) => entry.id === provenance.messageId);
-			expect(entry).toMatchObject({
-				type: "message",
-				message: { role: "bashExecution", command: provenance.toolCallId },
-			});
-		}
+		const commands = s.sessionManager
+			.getBranch()
+			.flatMap((entry) =>
+				entry.type === "message" && entry.message.role === "bashExecution" && entry.id !== unrelated
+					? [entry.message.command]
+					: [],
+			);
+		expect(commands.sort()).toEqual(["one", "two"]);
+		expect(await processes(s)).toEqual([]);
 	});
 
 	test("running and deferred user_bash executions do not claim an unrelated message", async () => {
@@ -347,8 +432,7 @@ describe("default session process ownership (Node-only protocol peer)", () => {
 		await execution;
 		vi.spyOn(s, "isStreaming", "get").mockReturnValue(true);
 		await s.executeBash("deferred", undefined, { id: "deferred-user" });
-		expect(registry.list()[0].provenance).toMatchObject({ toolCallId: "deferred-user" });
-		expect(registry.list()[0].provenance?.messageId).toBeUndefined();
+		expect(registry.list()).toEqual([]);
 		expect(
 			s.sessionManager
 				.getBranch()
@@ -376,33 +460,62 @@ describe("default session process ownership (Node-only protocol peer)", () => {
 		expect(data(await tool(s, "process_list").execute("list", {})).processes).toEqual([]);
 	});
 
-	test("MCP handshake is unchanged and slow S registration keeps server/config provenance", async () => {
+	test("one MCP stdio owner survives consecutive RPCs and only disconnect reaps it", async () => {
 		const s = await session();
-		const registry = sessionProcessRegistries.get(s.sessionManager);
+		const parallelExecution = tool(s, "bash")
+			.execute("parallel", { command: "wait-cancel parallel" })
+			.then(
+				() => undefined,
+				() => undefined,
+			);
+		await vi.waitFor(async () =>
+			expect((await processes(s)).some((entry) => entry.provenance?.toolCallId === "parallel")).toBe(true),
+		);
 		const transport = createDefaultTransport(
 			{ name: "faux", source: "/test/mcp.json", config: { command: "never-run", args: ["mcp-handshake"] } },
 			directory,
 			undefined,
-			registry,
+			sessionProcessRegistries.get(s.sessionManager),
 		);
 		const client = new McpClient({ name: "test", version: "1" });
+		const mcpEntry = async () => (await processes(s)).find((entry) => entry.provenance?.toolName === "mcp_server");
 		try {
 			const initialized = await client.connect(transport);
 			expect(initialized.serverInfo.name).toBe("peer");
-			expect(await client.listTools()).toEqual([]);
-			await vi.waitFor(() => expect(registry?.list()).toHaveLength(1));
-			expect(registry?.list()[0]).toMatchObject({
+			await vi.waitFor(async () => expect(await mcpEntry()).toBeDefined());
+			const beforeRpc = await mcpEntry();
+			expect(beforeRpc).toMatchObject({
 				status: "running",
 				provenance: { toolName: "mcp_server", serverName: "faux", configSource: "/test/mcp.json" },
 			});
+			expect(await client.listTools()).toEqual([{ name: "echo", inputSchema: { type: "object" } }]);
+			const first = await client.callTool("echo", { text: "one" });
+			const afterFirst = await mcpEntry();
+			const second = await client.callTool("echo", { text: "two" });
+			const afterSecond = await mcpEntry();
+			const firstText = first.content[0]?.type === "text" ? first.content[0].text : "";
+			const secondText = second.content[0]?.type === "text" ? second.content[0].text : "";
+			expect(firstText).toMatch(/^echo:1:\d+$/);
+			expect(secondText).toMatch(/^echo:2:\d+$/);
+			expect(secondText.split(":")[2]).toBe(firstText.split(":")[2]);
+			expect(afterFirst?.id).toBe(beforeRpc?.id);
+			expect(afterSecond?.id).toBe(beforeRpc?.id);
+			expect(afterSecond?.status).toBe("running");
 		} finally {
 			await client.close();
 		}
-		expect(registry?.list()).toEqual([]);
+		await vi.waitFor(async () => expect(await mcpEntry()).toBeUndefined());
+		const surviving = await processes(s);
+		expect(surviving).toHaveLength(1);
+		expect(surviving[0]).toMatchObject({ status: "running", provenance: { toolCallId: "parallel" } });
+		await tool(s, "process_kill").execute("kill-parallel", { ids: [surviving[0].id] });
+		await parallelExecution;
+		expect(await processes(s)).toEqual([]);
 	});
 
-	test("pi.exec uses the bound session registry and extension provenance", async () => {
-		let executed: ExecResult | undefined;
+	test("pi.exec reports confirmed and unconfirmed cleanup through its public result", async () => {
+		let foreground: ExecResult | undefined;
+		let unconfirmed: ExecResult | undefined;
 		const harness = await createHarness({
 			extensionFactories: [
 				{
@@ -411,11 +524,12 @@ describe("default session process ownership (Node-only protocol peer)", () => {
 						pi.registerTool({
 							name: "managed_stub",
 							label: "managed",
-							description: "Run an extension process",
+							description: "Run extension processes",
 							parameters: Type.Object({}),
 							async execute() {
-								executed = await pi.exec("never-run", ["background"]);
-								return { content: [{ type: "text", text: executed.stdout }], details: undefined };
+								foreground = await pi.exec("never-run", ["foreground"]);
+								unconfirmed = await pi.exec("never-run", ["incomplete"]);
+								return { content: [{ type: "text", text: foreground.stdout }], details: undefined };
 							},
 						});
 					},
@@ -425,16 +539,30 @@ describe("default session process ownership (Node-only protocol peer)", () => {
 		try {
 			harness.setResponses([fauxAssistantMessage(fauxToolCall("managed_stub", {})), fauxAssistantMessage("done")]);
 			await harness.session.prompt("Run the extension");
-			expect(executed).toMatchObject({ stdout: "peer stdout\n", stderr: "peer stderr\n", code: 0, killed: false });
-			const entries = data(await tool(harness.session, "process_list").execute("list", {})).processes;
+			expect(foreground).toMatchObject({
+				stdout: "peer stdout\n",
+				stderr: "peer stderr\n",
+				code: 0,
+				killed: false,
+				truncated: false,
+			});
+			expect(foreground).not.toHaveProperty("cleanup");
+			expect(unconfirmed?.code).not.toBe(0);
+			expect(unconfirmed).toMatchObject({
+				stdout: "peer stdout\n",
+				stderr: "peer stderr\n",
+				killed: false,
+				truncated: false,
+				cleanup: { status: "unconfirmed", primaryExitCode: 0 },
+			});
+			const entries = await processes(harness.session, "list");
 			expect(entries).toHaveLength(1);
 			expect(entries[0]).toMatchObject({
-				status: "background",
+				status: "unconfirmed",
 				provenance: { toolName: "pi.exec", extensionPath: "<inline:managed-seam>" },
 			});
-			await harness.session.dispose();
-			expect(data(await tool(harness.session, "process_list").execute("list", {})).processes).toEqual([]);
 		} finally {
+			await harness.session.dispose();
 			harness.cleanup();
 		}
 	});
@@ -514,7 +642,8 @@ describe("default session process ownership (Node-only protocol peer)", () => {
 					expect(sessionProcessRegistries.get(s.sessionManager)?.list()).toEqual([]);
 					await s.dispose();
 					const result = await outcome;
-					expect(result === "completed" || result.includes("without a primary result")).toBe(true);
+					if (seam === "user_bash" && mode !== "delayed-S") expect(result).toContain("unconfirmed cleanup");
+					else expect(result === "completed" || result.includes("without a primary result")).toBe(true);
 					expect(sessionProcessRegistries.get(s.sessionManager)?.list()).toEqual([]);
 					expect(run).toThrow("stale");
 				} finally {

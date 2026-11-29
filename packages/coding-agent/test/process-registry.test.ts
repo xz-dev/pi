@@ -11,24 +11,24 @@ describe("process registry", () => {
 		expect(registry.get(first.id)).toBe(first);
 	});
 
-	test("settle with live descendants keeps a background entry", () => {
+	test("a reaping entry remains visible until settlement", () => {
 		const registry = createProcessRegistry();
-		const task = registry.register({ command: "cmd &", purpose: "bash tool", procwardPid: 10, cancel: vi.fn() });
-		registry.settle(task.id, { descendantsAlive: true, unconfirmed: false });
-		expect(registry.get(task.id)?.status).toBe("background");
+		const task = registry.register({ command: "cmd", purpose: "bash tool", procwardPid: 10, cancel: vi.fn() });
+		task.status = "reaping";
+		expect(registry.get(task.id)?.status).toBe("reaping");
 	});
 
 	test("settle clean removes the entry", () => {
 		const registry = createProcessRegistry();
 		const task = registry.register({ command: "ls", purpose: "bash tool", procwardPid: 10, cancel: vi.fn() });
-		registry.settle(task.id, { descendantsAlive: false, unconfirmed: false });
+		registry.settle(task.id, { unconfirmed: false });
 		expect(registry.get(task.id)).toBeUndefined();
 	});
 
 	test("unconfirmed cleanup keeps the entry for inspection", () => {
 		const registry = createProcessRegistry();
 		const task = registry.register({ command: "x", purpose: "bash tool", procwardPid: 10, cancel: vi.fn() });
-		registry.settle(task.id, { descendantsAlive: false, unconfirmed: true });
+		registry.settle(task.id, { unconfirmed: true });
 		expect(registry.get(task.id)?.status).toBe("unconfirmed");
 	});
 

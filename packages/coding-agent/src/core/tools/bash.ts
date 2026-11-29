@@ -104,6 +104,30 @@ export interface BashOperations {
 	) => Promise<{ exitCode: number | null }>;
 }
 
+export type CleanupTermination =
+	| { readonly kind: "exit" }
+	| { readonly kind: "aborted" }
+	| { readonly kind: "timeout"; readonly seconds: number | undefined };
+
+/** The command result is known, but its owned tree did not prove cleanup. */
+export class CleanupUnconfirmedError extends Error {
+	readonly primaryExitCode: number | undefined;
+	readonly termination: CleanupTermination;
+
+	constructor(primaryExitCode: number | undefined, termination: CleanupTermination) {
+		const cause =
+			termination.kind === "aborted"
+				? " after abort"
+				: termination.kind === "timeout"
+					? ` after timeout ${termination.seconds} seconds`
+					: "";
+		const primary = primaryExitCode === undefined ? "unknown" : String(primaryExitCode);
+		super(`unconfirmed cleanup${cause}; primary exit status ${primary}`);
+		this.primaryExitCode = primaryExitCode;
+		this.termination = termination;
+	}
+}
+
 /**
  * Timeout of the local shell backend. Its message keeps the `timeout:<seconds>` form custom operations throw.
  * `shellExit` is set when the shell itself exited before the deadline, so the tool was only still waiting
@@ -204,25 +228,39 @@ export function createLocalShellOperations(
 			const recordShellExit = () => {
 				shellExitedAfterMs = performance.now() - startedAt;
 			};
+			let timedOut = false;
+			let primaryExited = false;
+			let terminationRequested: "aborted" | "timeout" | undefined;
+			let exitedBeforeDeadlineAfterMs: number | undefined;
+			let timeoutHandle: NodeJS.Timeout | undefined;
 			if (owned) {
 				void owned.primaryExit.then((code) => {
-					if (code !== undefined) recordShellExit();
+					if (code === undefined) return;
+					primaryExited = true;
+					recordShellExit();
+					// Primary exit starts native cleanup; it is no longer ongoing foreground
+					// work for the command timeout. Cleanup has its own bounded evidence wait.
+					if (!timedOut && timeoutHandle) {
+						clearTimeout(timeoutHandle);
+						timeoutHandle = undefined;
+					}
 				});
 			} else {
 				child.once("exit", recordShellExit);
 			}
-			let timedOut = false;
-			let exitedBeforeDeadlineAfterMs: number | undefined;
-			let timeoutHandle: NodeJS.Timeout | undefined;
-			const onAbort = () => {
+			const terminate = (cause: "aborted" | "timeout") => {
 				if (owned) {
-					// Cancellation goes through the control endpoint; the owner's
-					// grace/fatal-grace ladder replaces the local tree kill.
-					void owned.cancel();
+					if (!primaryExited) {
+						terminationRequested ??= cause;
+						// Cancellation goes through the control endpoint; the owner's
+						// grace/fatal-grace ladder replaces the local tree kill.
+						void owned.cancel();
+					}
 					return;
 				}
 				if (child.pid) killProcessTree(child.pid);
 			};
+			const onAbort = () => terminate("aborted");
 
 			try {
 				// Set timeout if provided.
@@ -232,7 +270,7 @@ export function createLocalShellOperations(
 						exitedBeforeDeadlineAfterMs = shellExitedAfterMs;
 						// Also when the shell already exited: on Unix the group kill still reaches background
 						// processes holding the pipes. Windows cannot find them once the shell pid is gone.
-						onAbort();
+						terminate("timeout");
 					}, timeoutMs);
 				}
 				// Stream stdout and stderr.
@@ -244,16 +282,36 @@ export function createLocalShellOperations(
 					else signal.addEventListener("abort", onAbort, { once: true });
 				}
 				// Handle shell spawn errors and wait for the process to terminate without hanging
-				// on inherited stdio handles held by detached descendants.
-				const exitCode = await waitForChildProcess(child, owned?.primaryExit);
-				if (signal?.aborted) {
-					throw new Error("aborted");
+				// on inherited stdio handles held by descendants during their bounded cleanup.
+				let exitCode: number | null = null;
+				let waitError: unknown;
+				try {
+					exitCode = await waitForChildProcess(child, owned?.primaryExit);
+				} catch (error) {
+					waitError = error;
 				}
+				// X is only the primary result. A successful terminal state also needs C,
+				// transport EOF and helper close; owned.completion itself is bounded after
+				// cleanup starts, so this cannot confuse a slow running command with a leak.
+				const completion = owned ? await owned.completion : undefined;
 				// A signal-killed shell has no exit code. Use the standard shell convention so
 				// callers do not mistake the termination for a successful command.
 				const signalCode = child.signalCode;
 				const resolvedExitCode = exitCode ?? (signalCode ? 128 + (osConstants.signals[signalCode] ?? 0) : 1);
-				if (timedOut) {
+				if (completion?.unconfirmed) {
+					const primaryExitCode = exitCode === null ? completion.exitCode : exitCode;
+					const termination: CleanupTermination =
+						terminationRequested === "aborted"
+							? { kind: "aborted" }
+							: terminationRequested === "timeout"
+								? { kind: "timeout", seconds: timeout }
+								: { kind: "exit" };
+					throw new CleanupUnconfirmedError(primaryExitCode, termination);
+				}
+				if (owned ? terminationRequested === "aborted" : signal?.aborted) {
+					throw new Error("aborted");
+				}
+				if (owned ? terminationRequested === "timeout" : timedOut) {
 					throw new ShellTimeoutError(
 						timeout,
 						exitedBeforeDeadlineAfterMs !== undefined
@@ -261,6 +319,7 @@ export function createLocalShellOperations(
 							: undefined,
 					);
 				}
+				if (waitError) throw waitError;
 				return { exitCode: resolvedExitCode };
 			} finally {
 				// Only the task-control transcript can confirm owned-tree cleanup.
@@ -268,8 +327,6 @@ export function createLocalShellOperations(
 				if (!owned && child.pid) untrackDetachedChildPid(child.pid);
 				if (timeoutHandle) clearTimeout(timeoutHandle);
 				if (signal) signal.removeEventListener("abort", onAbort);
-				// Aborted startup must settle before the agent can become idle and close its registry.
-				if (owned && signal?.aborted) await owned.completion;
 			}
 		},
 	};
@@ -366,10 +423,13 @@ export function createShellToolDefinition(
 	const commandPrefix = options?.commandPrefix;
 	const exposeSessionEnvironment = options?.exposeSessionEnvironment ?? true;
 	const spawnHook = options?.spawnHook;
+	const ownershipNote = options?.ownership?.enabled
+		? " Shell background syntax does not create persistent background work: owned descendants are reaped before the command returns."
+		: "";
 	return {
 		name: config.name,
 		label: config.label,
-		description: `Execute a ${config.shellName} command in the current working directory. Returns stdout and stderr. Output is truncated to last ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.`,
+		description: `Execute a ${config.shellName} command in the current working directory. Returns stdout and stderr. Output is truncated to last ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.${ownershipNote}`,
 		promptSnippet: config.promptSnippet,
 		promptGuidelines: exposeSessionEnvironment && config.promptGuidelines ? [...config.promptGuidelines] : undefined,
 		parameters: bashSchema,
@@ -518,6 +578,9 @@ export function createShellToolDefinition(
 				} catch (err) {
 					const snapshot = await finishOutput();
 					const { text } = formatOutput(snapshot, "");
+					if (err instanceof CleanupUnconfirmedError) {
+						throw new Error(appendStatus(text, err.message));
+					}
 					if (err instanceof Error && err.message === "aborted") {
 						throw new Error(appendStatus(text, "Command aborted"));
 					}

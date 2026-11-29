@@ -23,7 +23,7 @@ export function createProcessListToolDefinition(registry: OwnedSession): ToolDef
 		name: "process_list",
 		label: "process_list",
 		description:
-			"List owned process trees, including background work after its tool returns. Shows command, tool call/message provenance, procward PID, status and age. Session entry 0 identifies the current owner and cannot be cancelled; use process_kill for positive task IDs. Unconfirmed entries have not proved tree cleanup.",
+			"List owned process trees. Ordinary commands remain listed only while running or while cleanup is being confirmed; explicitly detached work and connection-owned servers follow their own lifetimes. Shows command, tool call/message provenance, procward PID, status and age. Session entry 0 identifies the current owner and cannot be cancelled; use process_kill for positive task IDs. Unconfirmed entries have not proved tree cleanup.",
 		parameters,
 		async execute() {
 			const now = Date.now();

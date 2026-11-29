@@ -1,4 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, test } from "vitest";
 import { createProcessRegistry, type OwnedSession } from "../src/core/process-registry.ts";
 import { createLocalBashOperations } from "../src/core/tools/bash.ts";
@@ -75,32 +77,56 @@ describe.skipIf(HELPER === undefined || process.platform !== "linux")("Linux VM 
 		await expect.poll(() => registry.list()).toEqual([]);
 	});
 
-	test.each([false, true])("returns without ending ordinary background work (owned=%s)", async (enabled) => {
-		const { ops, registry } = operations(enabled);
+	test("reaps the child and its owner before returning without disturbing a parallel command", async () => {
+		const { ops, registry } = operations(true);
+		const dir = mkdtempSync(join(tmpdir(), "pi-reap-"));
+		const parallel = ops.exec("printf '%s' $$ > parallel; exec sleep 120", dir, { onData() {} });
+		try {
+			await expect.poll(() => existsSync(join(dir, "parallel"))).toBe(true);
+			const chunks: Buffer[] = [];
+			const execution = ops.exec(
+				`sh -c 'printf "%s" $$ > child; exec sleep 120' & while [ ! -e release ]; do sleep .02; done; printf 'before-exit\\n'; exit 7`,
+				dir,
+				{ onData: (chunk) => chunks.push(chunk) },
+			);
+			await expect.poll(() => registry.list().length === 2 && existsSync(join(dir, "child"))).toBe(true);
+			const owner = registry.list().find((entry) => entry.command.includes("before-exit"))!;
+			const pid = Number(readFileSync(join(dir, "child"), "utf8"));
+			expect(pid).toBeGreaterThan(1);
+			expect(alive(pid)).toBe(true);
+			writeFileSync(join(dir, "release"), "ready");
+			expect((await execution).exitCode).toBe(7);
+			expect(Buffer.concat(chunks).toString()).toBe("before-exit\n");
+			expect(existsSync(`/proc/${pid}`)).toBe(false);
+			expect(existsSync(`/proc/${owner.procwardPid}`)).toBe(false);
+			expect(registry.list()).toHaveLength(1);
+			expect(alive(Number(readFileSync(join(dir, "parallel"), "utf8")))).toBe(true);
+		} finally {
+			writeFileSync(join(dir, "release"), "ready");
+			await Promise.all(registry.list().map((task) => task.cancel()));
+			await parallel;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("direct spawn leaves a redirected background process running", async () => {
+		const { ops, registry } = operations(false);
 		const chunks: Buffer[] = [];
 		const result = await ops.exec("sleep 120 >/dev/null 2>&1 </dev/null & printf '%s\\n' \"$!\"", process.cwd(), {
 			onData: (chunk) => chunks.push(chunk),
 		});
 		const pid = Number(Buffer.concat(chunks).toString().trim());
 		expect(pid).toBeGreaterThan(1);
-		if (!enabled) directPids.push(pid);
+		directPids.push(pid);
 		expect(result.exitCode).toBe(0);
 		expect(alive(pid)).toBe(true);
-		if (enabled) {
-			expect(registry.list()).toMatchObject([{ status: "background", purpose: "bash transparency fixture" }]);
-			expect(registry.list()[0]!.procwardPid).toBeGreaterThan(1);
-			registry.list()[0]!.cancel();
-			await expect.poll(() => registry.list()).toEqual([]);
-			await expect.poll(() => existsSync(`/proc/${pid}`)).toBe(false);
-		} else {
-			expect(registry.list()).toEqual([]);
-			process.kill(pid, "SIGTERM");
-			await expect.poll(() => alive(pid)).toBe(false);
-		}
+		expect(registry.list()).toEqual([]);
+		process.kill(pid, "SIGTERM");
+		await expect.poll(() => alive(pid)).toBe(false);
 	});
 
-	test.each([false, true])("keeps draining active output after primary exit (owned=%s)", async (enabled) => {
-		const { ops, registry } = operations(enabled);
+	test("direct spawn keeps draining active output after primary exit", async () => {
+		const { ops, registry } = operations(false);
 		const chunks: Buffer[] = [];
 		const result = await ops.exec(
 			"(for i in 1 2 3 4 5 6; do printf 'part-%s\\n' \"$i\"; sleep 0.04; done) & exit 7",
@@ -112,8 +138,16 @@ describe.skipIf(HELPER === undefined || process.platform !== "linux")("Linux VM 
 		await expect.poll(() => registry.list()).toEqual([]);
 	});
 
-	test.each([false, true])("preserves timeout metadata after shell exit (owned=%s)", async (enabled) => {
-		const { ops, registry } = operations(enabled);
+	test("times out and reaps a running owned command", async () => {
+		const { ops, registry } = operations(true);
+		await expect(ops.exec("exec sleep 120", process.cwd(), { onData() {}, timeout: 0.25 })).rejects.toThrow(
+			"timeout:0.25",
+		);
+		expect(registry.list()).toEqual([]);
+	});
+
+	test("direct spawn preserves timeout metadata after shell exit", async () => {
+		const { ops, registry } = operations(false);
 		await expect(
 			ops.exec("(while :; do printf 'active\\n'; sleep 0.02; done) & exit 5", process.cwd(), {
 				onData: () => {},

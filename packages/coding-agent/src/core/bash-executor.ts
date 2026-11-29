@@ -10,7 +10,7 @@ import { splitIncompleteAnsiSuffix, stripAnsi } from "../utils/ansi.ts";
 import { createOutputFileStream, type OutputFileStream } from "../utils/output-files.ts";
 import { sanitizeBinaryOutput } from "../utils/shell.ts";
 import type { OwnedTaskProvenance } from "./process-registry.ts";
-import type { BashOperations } from "./tools/bash.ts";
+import { type BashOperations, CleanupUnconfirmedError } from "./tools/bash.ts";
 import { DEFAULT_MAX_BYTES, truncateTail } from "./tools/truncate.ts";
 
 // ============================================================================
@@ -132,8 +132,9 @@ export async function executeBashWithOperations(
 			provenance: options?.provenance,
 		}));
 	} catch (err) {
-		// An aborted command still returns the output it produced so far
-		if (!options?.signal?.aborted) {
+		// An aborted command still returns the output it produced so far, but unconfirmed
+		// cleanup is an execution error and must not be swallowed as a successful cancellation.
+		if (err instanceof CleanupUnconfirmedError || !options?.signal?.aborted) {
 			acceptingOutput = false;
 			await tempFile?.close();
 			throw err;

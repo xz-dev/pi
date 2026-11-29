@@ -1,5 +1,5 @@
 /** Registry of procward tasks whose control transcripts prove cleanup. */
-export type OwnedTaskStatus = "running" | "background" | "reaping" | "unconfirmed";
+export type OwnedTaskStatus = "running" | "reaping" | "unconfirmed";
 
 export interface OwnedCompletion {
 	readonly exitCode: number | undefined;
@@ -32,7 +32,7 @@ export interface OwnedSession {
 	list(): readonly OwnedTask[];
 	get(id: number): OwnedTask | undefined;
 	register(task: Omit<OwnedTask, "id" | "status" | "startedAt">): OwnedTask;
-	settle(id: number, outcome: { descendantsAlive: boolean; unconfirmed: boolean }): void;
+	settle(id: number, outcome: { unconfirmed: boolean }): void;
 	forget(id: number): void;
 	/** Request cleanup of every owned task; unconfirmed entries remain visible. */
 	close(): Promise<void>;
@@ -89,7 +89,6 @@ export function createProcessRegistry(selfProcwardPid?: number): OwnedSession {
 			const task = tasks.get(id);
 			if (!task) return;
 			if (outcome.unconfirmed) task.status = "unconfirmed";
-			else if (outcome.descendantsAlive) task.status = "background";
 			else tasks.delete(id);
 		},
 		forget: (id) => {

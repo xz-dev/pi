@@ -13,7 +13,7 @@ import {
 export type { OwnedCompletion } from "../process-registry.ts";
 
 const CANCEL_REQUEST = "PROCWARD/1 CANCEL\n";
-const DRAIN_DEADLINE_MS = 15_000;
+const REAP_CONFIRMATION_DEADLINE_MS = 15_000;
 
 export interface OwnedExecOptions {
 	readonly procwardBinary: string | undefined;
@@ -43,67 +43,85 @@ export function prepareOwnedSpawn(options: OwnedExecOptions, command: string, ar
 	let record = "";
 	let scope: OwnedCompletion["scope"];
 	let exitCode: number | undefined;
-	let completedRecord = false;
-	let finished = false;
+	let started = false;
+	let primaryReported = false;
+	let cleanupReported = false;
+	let transportEnded = false;
 	let childClosed = false;
+	let invalid = false;
 	let settled = false;
-	let transcriptUnconfirmed = false;
 	let cancellationRequested = false;
 	let cancellationSent = false;
-	let drainTimer: NodeJS.Timeout | undefined;
+	let reapTimer: NodeJS.Timeout | undefined;
 	let resolveCompletion: (value: OwnedCompletion) => void = () => {};
 	const completion = new Promise<OwnedCompletion>((resolve) => {
 		resolveCompletion = resolve;
 	});
 	let resolveReady: (value: OwnedTask | undefined) => void = () => {};
 	const ready = new Promise<OwnedTask | undefined>((resolve) => {
-		resolveReady = resolve;
+		let settledReady = false;
+		resolveReady = (value) => {
+			if (settledReady) return;
+			settledReady = true;
+			resolve(value);
+		};
 	});
 	let resolvePrimary: (value: number | undefined) => void = () => {};
 	const primaryExit = new Promise<number | undefined>((resolve) => {
+		let settledPrimary = false;
 		resolvePrimary = (code) => {
+			if (settledPrimary) return;
+			settledPrimary = true;
 			// Bun Windows exposes the low byte; its direct-launch differential
 			// gate must catch runtime changes. Keep native X/completion intact.
 			resolve(code !== undefined && process.platform === "win32" && process.versions.bun ? code & 0xff : code);
 		};
 	});
 
+	const markReaping = () => {
+		if (task?.status === "running") task.status = "reaping";
+	};
+	const armReapDeadline = () => {
+		reapTimer ??= setTimeout(() => {
+			invalid = true;
+			resolveReady(task);
+			if (!primaryReported) resolvePrimary(undefined);
+			control?.destroy();
+			settle(true);
+		}, REAP_CONFIRMATION_DEADLINE_MS);
+	};
+	const confirmed = () => !invalid && started && primaryReported && cleanupReported && transportEnded && childClosed;
 	const settle = (expired = false) => {
-		if (settled || !finished || (!childClosed && !expired)) return;
+		if (settled || (!expired && !childClosed)) return;
 		settled = true;
-		if (drainTimer) clearTimeout(drainTimer);
-		const unconfirmed = transcriptUnconfirmed || !childClosed;
-		if (task) options.registry.settle(task.id, { descendantsAlive: false, unconfirmed });
+		if (reapTimer) clearTimeout(reapTimer);
+		const unconfirmed = !confirmed();
+		resolveReady(task);
+		if (!primaryReported) resolvePrimary(undefined);
+		if (task) options.registry.settle(task.id, { unconfirmed });
 		resolveCompletion({ exitCode, scope, unconfirmed });
 	};
-	const finish = (unconfirmed: boolean) => {
-		if (finished) return;
-		finished = true;
-		transcriptUnconfirmed = unconfirmed;
+	const invalidate = () => {
+		if (invalid) return;
+		invalid = true;
 		resolveReady(task);
-		resolvePrimary(exitCode);
+		if (!primaryReported) resolvePrimary(undefined);
 		control?.destroy();
-		boundDrain();
+		armReapDeadline();
 		settle();
 	};
-	const boundDrain = () => {
-		drainTimer ??= setTimeout(() => {
-			finish(true);
-			settle(true);
-		}, DRAIN_DEADLINE_MS);
-	};
 	const sendCancellation = () => {
-		if (!control || cancellationSent || finished) return;
+		if (!control || cancellationSent || transportEnded || invalid || settled) return;
 		cancellationSent = true;
 		control.write(CANCEL_REQUEST, (error) => {
-			if (error) finish(true);
+			if (error) invalidate();
 		});
 	};
 	const cancel = () => {
-		if (!finished) {
+		if (!settled) {
 			cancellationRequested = true;
-			if (task) task.status = "reaping";
-			boundDrain();
+			markReaping();
+			armReapDeadline();
 			sendCancellation();
 		}
 		return completion;
@@ -111,7 +129,9 @@ export function prepareOwnedSpawn(options: OwnedExecOptions, command: string, ar
 
 	const owned: OwnedSpawn = {
 		command: options.procwardBinary,
-		args: ["run", "--retain-descendants", "--control-fd", "3", "--", command, ...args],
+		// Default primary-exit cleanup starts at X. --quiet suppresses only the routine
+		// Linux cgroup-fallback notice; user stderr and fatal diagnostics pass through.
+		args: ["run", "--quiet", "--control-fd", "3", "--", command, ...args],
 		// libuv's Unix UV_CREATE_PIPE uses socketpair(SOCK_STREAM). Extra
 		// stdio pipes are duplex; no listener, socket path or retained peer is
 		// needed. See Node deps/uv/src/unix/process.c: uv__process_init_stdio.
@@ -123,23 +143,27 @@ export function prepareOwnedSpawn(options: OwnedExecOptions, command: string, ar
 		completion,
 		cancel,
 		finalize(child) {
-			child.once("error", () => finish(true));
+			child.once("error", () => invalidate());
 			child.once("close", () => {
 				childClosed = true;
-				finish(true);
 				settle();
 			});
 			const endpoint = child.stdio[3];
 			if (!(endpoint instanceof Duplex) || child.pid === undefined) {
-				finish(true);
+				invalidate();
 				return;
 			}
 			control = endpoint;
 			const accept = (line: string) => {
-				if (completedRecord) return finish(true);
-				const started = /^PROCWARD\/1 S ([1-9][0-9]*) (kernel|best-effort)$/.exec(line);
-				if (started && scope === undefined && Number(started[1]) === child.pid) {
-					scope = started[2] === "kernel" ? "kernel" : "best-effort";
+				if (invalid) return;
+				if (cleanupReported) {
+					invalidate();
+					return;
+				}
+				const startedRecord = /^PROCWARD\/1 S ([1-9][0-9]*) (kernel|best-effort)$/.exec(line);
+				if (startedRecord && !started && Number(startedRecord[1]) === child.pid) {
+					started = true;
+					scope = startedRecord[2] === "kernel" ? "kernel" : "best-effort";
 					task = options.registry.register({
 						command: [command, ...args].join(" "),
 						purpose: options.purpose,
@@ -147,42 +171,49 @@ export function prepareOwnedSpawn(options: OwnedExecOptions, command: string, ar
 						procwardPid: child.pid!,
 						cancel,
 					});
-					if (cancellationRequested) task.status = "reaping";
+					if (cancellationRequested) markReaping();
 					resolveReady(task);
 					return;
 				}
 				const primary = /^PROCWARD\/1 X (0|[1-9][0-9]*)$/.exec(line);
-				if (primary && scope !== undefined && exitCode === undefined && Number(primary[1]) <= 0xffff_ffff) {
+				if (primary && started && !primaryReported && scope !== undefined && Number(primary[1]) <= 0xffff_ffff) {
+					primaryReported = true;
 					exitCode = Number(primary[1]);
-					if (task && !cancellationRequested) {
-						options.registry.settle(task.id, { descendantsAlive: true, unconfirmed: false });
-					}
+					markReaping();
+					armReapDeadline();
 					resolvePrimary(exitCode);
 					return;
 				}
-				if (scope !== undefined && exitCode !== undefined && line === `PROCWARD/1 C ${scope}`) {
-					completedRecord = true;
-					boundDrain();
+				if (started && primaryReported && scope !== undefined && line === `PROCWARD/1 C ${scope}`) {
+					cleanupReported = true;
 					return;
 				}
-				finish(true);
+				invalidate();
 			};
 			endpoint.on("data", (chunk: Buffer) => {
 				for (const byte of chunk) {
-					if (finished) return;
+					if (invalid) return;
 					if (byte === 10) {
 						accept(record);
 						record = "";
 					} else if (byte < 32 || byte > 126 || record.length >= 255) {
-						finish(true);
+						invalidate();
 					} else {
 						record += String.fromCharCode(byte);
 					}
 				}
 			});
-			endpoint.once("end", () => finish(!completedRecord || record.length !== 0));
-			endpoint.once("close", () => finish(true));
-			endpoint.once("error", () => finish(true));
+			endpoint.once("end", () => {
+				transportEnded = true;
+				if (record.length !== 0 || !cleanupReported) invalidate();
+				else armReapDeadline();
+				settle();
+			});
+			endpoint.once("close", () => {
+				if (!transportEnded) invalidate();
+				settle();
+			});
+			endpoint.once("error", () => invalidate());
 			if (cancellationRequested) sendCancellation();
 		},
 	};
