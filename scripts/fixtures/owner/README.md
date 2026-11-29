@@ -11,7 +11,7 @@ the observable guarantees that still bind:
 | Identity and private transport | direct parent/live creation identity; typed fd/HANDLE; noninheritance | actual bootstrap rejects wrong owner/token and consumes one-use claims; shipped addon/helper bytes match |
 | Fail before payload | reject bad endpoint/options; assign Job before payload; no false completion | pre-S admission/cancellation; missing/invalid startup is unconfirmed, never success |
 | Ordinary command behavior | exact command stdio/argv/status | actual direct-versus-owned exec/bash, including Bun's tested public status boundary without narrowing native X |
-| Retained work and selected cancel | retained Job scope; ordered S/X/matching C/EOF | public bash return, process_list provenance/id0, confirmed process_kill, causal1600ms work and surviving second task |
+| Completed-command reap and selected cancel | primary-exit Job cleanup; ordered S/X/matching C/EOF | public bash return only after the ordinary descendant and helper are gone, process_list provenance/id0, confirmed process_kill of unrelated running work, and causal proof that unrelated work survived |
 | Session exit and unrelated work | recursive/nested Job kill-on-close | normal and forced actual CLI exit: prior detached descendants gone; unrelated same-user peer lives; no expiry/rescue credit |
 | Console and IPC | Windows console/ConPTY plus ordinary inherited channels | actual shipped CLI Ctrl-C and Node/Bun fork/message/handle behavior still require installed coverage |
 | Artifact and privilege | authenticated exact native source | canonical build, embedded/materialized hash identity, nonadmin token and matched staged Node/Bun; final default embedded helper, not a development override |
