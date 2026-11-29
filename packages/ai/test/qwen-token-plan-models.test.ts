@@ -242,7 +242,7 @@ describe("Qwen Token Plan models", () => {
 
 			expect(model.thinkingLevelMap).toMatchObject({
 				minimal: null,
-				low: modelId === "glm-5.3" ? "low" : null,
+				low: ["glm-5.3", "deepseek-v4-flash-0731", "deepseek-v4-pro-0813"].includes(modelId) ? "low" : null,
 				medium: null,
 				high: "high",
 				xhigh: null,
