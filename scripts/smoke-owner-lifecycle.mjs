@@ -317,8 +317,14 @@ export async function smokeOwnerLifecycle(
 					join(fixtures, installedTask ? "installed-probe.mjs" : "extension.mjs"),
 					...(installedTask ? ["--provider", "owner-acceptance", "--model", "owner-1", "owner acceptance"] : []),
 				],
-				{ cwd: work, env, stdio: ["ignore", "ignore", "pipe"] },
+				{ cwd: work, env, stdio: ["ignore", "pipe", "pipe"] },
 			);
+			// pi -p prints the agent loop outcome, including tool errors from a failing fixture
+			// assertion, on stdout — discarding it makes a not-ready fixture undiagnosable.
+			let stdout = "";
+			child.stdout.on("data", (chunk) => {
+				stdout = (stdout + chunk).slice(-4096);
+			});
 			let stderr = "";
 			child.stderr.on("data", (chunk) => {
 				stderr = (stderr + chunk).slice(-2048);
@@ -343,7 +349,8 @@ export async function smokeOwnerLifecycle(
 			try {
 				const deadline = Date.now() + timeoutMs;
 				while (!existsSync(ready)) {
-					if (exited || Date.now() >= deadline) throw new Error(`fixture not ready: ${stderr}`);
+					if (exited || Date.now() >= deadline)
+					throw new Error(`fixture not ready: stderr: ${stderr} stdout: ${stdout}`);
 					await delay(10);
 				}
 				pid = Number(readFileSync(pidFile, "utf8").trim());
@@ -383,6 +390,9 @@ export async function smokeOwnerLifecycle(
 					child.kill("SIGKILL");
 					await completion;
 				}
+				// On the failure path exit evidence is as decisive as output: a child gone
+				// before ready tells a different story than one still running when killed.
+				row.exit ??= await completion;
 				// Cleanup is after evidence, never a second acceptance lookup or expiry credit.
 				if (pid === undefined && existsSync(pidFile)) pid = Number(readFileSync(pidFile, "utf8").trim());
 				if (row.aliveAfter !== false && Number.isSafeInteger(pid) && pid > 1) {
