@@ -2916,7 +2916,7 @@ export class AgentSession {
 		source: InputSource,
 		streamingBehavior?: "steer" | "followUp",
 		origin?: MessageOrigin,
-	): Promise<{ text: string; images: ImageContent[] | undefined; origin: MessageOrigin } | undefined> {
+	): Promise<{ text: string; images: ImageContent[] | undefined } | undefined> {
 		this._assertNotShuttingDown();
 		if (!this._extensionRunner.hasHandlers("input")) {
 			return { text, images };
