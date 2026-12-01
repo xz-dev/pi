@@ -191,6 +191,7 @@ export function createLocalShellOperations(
 						registry: ownership.registry,
 						purpose: provenance ? `${provenance.toolName} tool call ${provenance.toolCallId}` : ownership.purpose,
 						provenance,
+						displayCommand: transport === "argv" ? undefined : command,
 					},
 					shellConfig.shell,
 					shellArgs,

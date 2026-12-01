@@ -20,6 +20,8 @@ export interface OwnedExecOptions {
 	readonly registry: OwnedSession;
 	readonly purpose: string;
 	readonly provenance?: OwnedTaskProvenance;
+	/** Command text for tasks whose argv carries only a shell wrapper. */
+	readonly displayCommand?: string;
 }
 
 export interface OwnedSpawn {
@@ -165,7 +167,7 @@ export function prepareOwnedSpawn(options: OwnedExecOptions, command: string, ar
 					started = true;
 					scope = startedRecord[2] === "kernel" ? "kernel" : "best-effort";
 					task = options.registry.register({
-						command: [command, ...args].join(" "),
+						command: options.displayCommand ?? [command, ...args].join(" "),
 						purpose: options.purpose,
 						provenance: options.provenance,
 						procwardPid: child.pid!,

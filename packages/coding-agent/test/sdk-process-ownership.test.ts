@@ -34,7 +34,7 @@ beforeEach(() => {
 		`#!${process.execPath}
 const { Socket } = require("node:net");
 const control = new Socket({ fd: 3, readable: true, writable: true });
-const marker = process.argv.at(-1);
+const marker = process.env.${shell.SHELL_COMMAND_ENV_VAR} ?? process.argv.at(-1);
 const incomplete = marker.includes("incomplete");
 const mcp = marker.includes("mcp-handshake");
 const waiting = marker.includes("wait-cancel");
@@ -126,6 +126,22 @@ async function processes(s: AgentSession, callId = "list") {
 }
 
 describe("default session process ownership (Node-only protocol peer)", () => {
+	test("process_list reports the command even when it is passed outside argv", async () => {
+		vi.spyOn(shell, "getShellConfig").mockReturnValue({
+			shell: "bash",
+			args: ["-c", "env-wrapper"],
+			commandTransport: "env",
+		});
+		const s = await session();
+		const command = "wait-cancel command outside argv";
+		const execution = tool(s, "bash").execute("env-command", { command });
+		await vi.waitFor(async () => expect(await processes(s)).toHaveLength(1));
+		const [task] = await processes(s);
+		await tool(s, "process_kill").execute("cleanup", { ids: [task.id] });
+		await execution;
+		expect(task.command).toBe(command);
+	});
+
 	test("default SDK exposes a live command and removes it after cancellation", async () => {
 		const s = await session();
 		expect(s.getActiveToolNames()).toEqual(expect.arrayContaining(["bash", "process_list", "process_kill"]));
