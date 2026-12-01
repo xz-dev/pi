@@ -995,6 +995,8 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(workflow.includes("assert.equal(run.status, 1);"));
 	assert.ok(workflow.includes("assert.equal(oracle[0].status, 'failed');"));
 	const sync = readFileSync(join(ROOT, ".github/workflows/upstream-sync.yml"), "utf8");
+	// The pre-push gates compile with the same pinned Bun the release uses; a floating compiler is forbidden everywhere.
+	assert.doesNotMatch(sync, /bun-version: ["']?latest/);
 	assert.ok(sync.includes("refs/heads/patch/env-native-test-fixtures:refs/remotes/origin/patch/env-native-test-fixtures"));
 	assert.ok(sync.includes("            env-native-test-fixtures \\\n"));
 	const order = readFileSync(SCRIPT, "utf8").match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
