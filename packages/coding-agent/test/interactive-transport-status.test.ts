@@ -58,7 +58,7 @@ describe("transport_status events", () => {
 
 	async function createSession(
 		streamFn: StreamFn,
-		model: Model<string> = getModel("anthropic", "claude-sonnet-4-5")!,
+		model: Model<string> = getModel("anthropic", "claude-sonnet-4-6")!,
 	): Promise<AgentSession> {
 		const agent = new Agent({
 			getApiKey: () => "test-key",
@@ -104,8 +104,8 @@ describe("transport_status events", () => {
 		await created.prompt("hello");
 
 		expect(transportEvents(events)).toEqual([
-			{ transport: "SSE", modelId: "claude-sonnet-4-5" },
-			{ transport: undefined, modelId: "claude-sonnet-4-5" },
+			{ transport: "SSE", modelId: "claude-sonnet-4-6" },
+			{ transport: undefined, modelId: "claude-sonnet-4-6" },
 		]);
 	});
 
@@ -148,7 +148,7 @@ describe("transport_status events", () => {
 
 		const transports = transportEvents(events);
 		expect(transports).toHaveLength(2);
-		expect(transports[0]).toEqual({ transport: "SSE", modelId: "claude-sonnet-4-5" });
+		expect(transports[0]).toEqual({ transport: "SSE", modelId: "claude-sonnet-4-6" });
 		expect(transports[1].transport).toBeUndefined();
 	});
 
