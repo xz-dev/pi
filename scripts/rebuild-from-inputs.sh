@@ -139,6 +139,7 @@ PATCH_ORDER=(
 	retry-error-presentation
 	message-origin
 	model-thinking-sort
+	retired-model-fixtures
 	env-native-test-fixtures
 	chord-sync-test-timeout
 	preserve-tool-arguments-json
