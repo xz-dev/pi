@@ -637,7 +637,8 @@ test("final native smoke proves every executable contains bytecode", () => {
 test("Windows ConPTY uses Bun's native Terminal implementation", () => {
   const smoke = readFileSync(join(ROOT, "scripts", "smoke-binary-release.mjs"), "utf8");
   const harness = readFileSync(join(ROOT, "scripts", "smoke-bun-tui.mjs"), "utf8");
-  assert.match(workflowText, /bun-version: ["']?latest/);
+  assert.match(workflowText, /bun-version: ["']?\d+\.\d+\.\d+/);
+  assert.doesNotMatch(workflowText, /bun-version: ["']?latest/);
   assert.match(smoke, /platform\(\) === "win32" \? "tui-pseudoconsole" : "tui-pseudoterminal"/);
   assert.match(smoke, /"bun", \[join\(process\.cwd\(\), "scripts", "smoke-bun-tui\.mjs"\), executable\]/);
   assert.doesNotMatch(smoke, /smoke-windows-tui\.ps1/);
@@ -657,10 +658,10 @@ test("Windows ConPTY uses Bun's native Terminal implementation", () => {
   assert.match(harness, /if \(!startupBenchmark\)/);
 });
 
-test("stages upstream musl helpers with provenance and uses optimized latest Bun", () => {
+test("stages upstream musl helpers with provenance and uses an optimized pinned Bun", () => {
   assert.match(workflowText, /build-musl-clipboard\.sh/);
   assert.match(workflowText, /--clipboard-musl-dir/);
-  assert.match(workflowText, /bun-version: ["']?latest/);
+  assert.match(workflowText, /bun-version: ["']?\d+\.\d+\.\d+/);
   assert.match(workflowText, /NODE_ENV: production/);
   const builder = readFileSync(join(ROOT, "scripts", "build-musl-clipboard.sh"), "utf8");
   assert.doesNotMatch(builder, /curl|apk add --no-cache|apk update/);
