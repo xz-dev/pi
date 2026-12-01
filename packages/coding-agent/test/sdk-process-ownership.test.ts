@@ -101,7 +101,7 @@ async function session(options: Partial<CreateAgentSessionOptions> = {}) {
 	const { session } = await createAgentSession({
 		cwd: directory,
 		agentDir: join(directory, "agent"),
-		model: getModel("anthropic", "claude-sonnet-4-5")!,
+		model: getModel("anthropic", "claude-haiku-4-5")!,
 		sessionManager: SessionManager.inMemory(directory),
 		...options,
 	});
