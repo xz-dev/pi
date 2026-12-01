@@ -256,8 +256,6 @@ Patches with no direct user-facing surface: test stability, fork CI plumbing, be
 - Retired `patch/chord-registry-gc-observation`: upstream `cd5e3d2a6242250db693d1a3e49bb7a3184c76c9` captures test WeakRefs before releasing readers, and `7e713da291119a91bdf91b0f8bba1bb801782fc9` gives file-summary fixtures deterministic timestamps. The upstream collection and exact ordering assertions remain; no skip is added.
 
 
-- Refresh AI and coding-agent fixtures for retired catalog entries. Preserve budget-based reasoning, image input and pricing assertions on current models; this does not add skips or change the production catalog. Retire the patch once upstream fixtures cover the same cases.
-  - Patch branch: [`patch/retired-model-fixtures`](https://github.com/xz-dev/pi/tree/patch/retired-model-fixtures)
 - Diagnose native environment tests with an independent build-target architecture oracle, retained-output tool fixtures, per-stream output equality, real foreground-job readiness and monotonic cold listing cancellation/recovery observations.
   - Limits: Listing setup preserves all 10,100 entries and has its own measured 60000ms bound; the cold daemon request, actual aborted error and both same-connection recoveries retain their separate 5000ms operation deadline. Foreground readiness retains 100 polls at 20ms and the 20000ms case deadline. Independent stdout/stderr arrival order is not an equality oracle; exact content per stream, successful tool results, missing-file rejection and nonzero exit remain checked. Darwin wrong-target JSON exposes actual child status and selected failures only after strict equality-rejection checks. Observations do not prove REQUEST/CANCEL transmission or child exit.
   - Patch branch: [`patch/env-native-test-fixtures`](https://github.com/xz-dev/pi/tree/patch/env-native-test-fixtures)
@@ -271,6 +269,8 @@ Patches with no direct user-facing surface: test stability, fork CI plumbing, be
 The Esc and manual-retry patches share [`patch/agent-run-failure-seam`](https://github.com/xz-dev/pi/tree/patch/agent-run-failure-seam). Managed tool executions are integrated before those two patches, and `patch/esc-abort` carries the managed-execution abort drain. See [downstream maintenance](../MAINTAIN.md) for the current integration rules.
 
 ## Temporarily disabled
+
+- `patch/retired-model-fixtures` is retired from sync after upstream `a5b95c1218` and `007601739f` updated the catalog-dependent tests. Downstream-only fixtures remain on their owning patch branches.
 
 - `patch/model-catalog-test-fixtures` is retired from sync because upstream now supplies the Xiaomi MiMo 2.6 fixture updates. Tests and assertions remain upstream; no skip is added. The retained source differs only in descriptive names.
 
