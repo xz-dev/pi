@@ -82,7 +82,7 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with: { version: "0.15.2" }
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with: { bun-version: "latest" }
+        with: { bun-version: "1.4.5" }
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - name: Install the canonical target's Rust standard library
         shell: bash
@@ -180,7 +180,7 @@ jobs:
         if: runner.os == 'Windows'
         with: { version: "0.15.2" }
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with: { bun-version: "latest" }
+        with: { bun-version: "1.4.5" }
       - name: Install Linux smoke display
         if: runner.os == 'Linux'
         shell: bash
