@@ -4695,7 +4695,6 @@ export class InteractiveMode {
 		if (this.isShuttingDown) return;
 		this.isShuttingDown = true;
 		this.recordCrash("terminal_lost", error);
-		this.unregisterSignalHandlers();
 		try {
 			this.agent.managedExecutions.dispose();
 		} catch {}
