@@ -1,17 +1,17 @@
 {
-	"version": "1.7.0-xz.442.1.g47c03440",
+	"version": "1.7.0-xz.445.1.g64eca51f",
 	"description": "Terminal coding agent with multi-provider LLM support",
 	"homepage": "https://github.com/xz-dev/pi",
 	"license": "MIT",
 	"architecture": {
 		"64bit": {
-			"url": "https://github.com/xz-dev/pi/releases/download/xz-v1.7.0-xz.442.1.g47c03440/pi-windows-x64-modern.zip",
-			"hash": "7a586d868b7e75b4c070336e9a4c9e8980afd4caadd83f5647bba3f327fb7ef7",
+			"url": "https://github.com/xz-dev/pi/releases/download/xz-v1.7.0-xz.445.1.g64eca51f/pi-windows-x64-modern.zip",
+			"hash": "b41263bfff8ceb9b1b145edc3acf0ae5146d6910d09a46dfc7c75cd7d15f1127",
 			"bin": "pi.exe"
 		},
 		"arm64": {
-			"url": "https://github.com/xz-dev/pi/releases/download/xz-v1.7.0-xz.442.1.g47c03440/pi-windows-arm64.zip",
-			"hash": "bd9ef96cadf747d703a68d7463d14a2e620cfd38c4754640164b84f194ad31e7",
+			"url": "https://github.com/xz-dev/pi/releases/download/xz-v1.7.0-xz.445.1.g64eca51f/pi-windows-arm64.zip",
+			"hash": "210ae36eefe80d7e6a2c08b20054de82f6805016304de8c29c0481957b0dd98c",
 			"bin": "pi.exe"
 		}
 	},
