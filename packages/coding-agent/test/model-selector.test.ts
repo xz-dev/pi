@@ -167,6 +167,9 @@ describe("model selector", () => {
 
 		selector.handleInput("\r");
 		expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: "alpha-2" }));
+		selector.dispose();
+	});
+
 	it("preserves the browsed selection when a background refresh completes", async () => {
 		harness = await createHarness({
 			models: [
