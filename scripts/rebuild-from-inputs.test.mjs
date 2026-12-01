@@ -211,7 +211,7 @@ test("complete vectors require the shared shutdown owner", () => {
 	}
 });
 
-test("complete marker and workflow declare exactly the common-first 44-owner vector", () => {
+test("complete marker and workflow declare exactly the common-first 45-owner vector", () => {
 	const fixture = buildFixture();
 	const order = readFileSync(SCRIPT, "utf8").match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
 	try {
@@ -222,8 +222,8 @@ test("complete marker and workflow declare exactly the common-first 44-owner vec
 		assert.deepEqual(applied, ["ci", ...order]);
 		assert.equal(applied.filter(name => name === "session-shutdown-contract").length, 1);
 		assert.equal((marker.match(/^origin\/patch\/session-shutdown-contract /gm) ?? []).length, 1);
-		assert.equal(order.length, 44);
-		assert.equal(new Set(order).size, 44);
+		assert.equal(order.length, 45);
+		assert.equal(new Set(order).size, 45);
 		assert.equal(order[order.indexOf("ai-drop-empty-messages") + 1], "quarantine-auth-storage-flake");
 		assert.equal(order[0], "session-shutdown-contract");
 		assert.ok(!order.includes("openrouter-image-catalog-test"));
@@ -232,8 +232,8 @@ test("complete marker and workflow declare exactly the common-first 44-owner vec
 		const workflow = readFileSync(join(ROOT, ".github/workflows/upstream-sync.yml"), "utf8");
 		const fetched = [...workflow.matchAll(/\+refs\/heads\/patch\/([^:]+):refs\/remotes\/origin\/patch\/[^\s]+/g)].map(match => match[1]);
 		const resolved = workflow.match(/          for ref in \\\n([\s\S]*?)          ; do/)[1].trim().split(/\s*\\\s*/).filter(Boolean);
-		assert.equal(fetched.length, 44);
-		assert.equal(resolved.length, 44);
+		assert.equal(fetched.length, 45);
+		assert.equal(resolved.length, 45);
 		assert.equal(fetched[0], "session-shutdown-contract");
 		assert.equal(resolved[0], "session-shutdown-contract");
 		assert.deepEqual([...fetched].sort(), [...order].sort());
@@ -1000,7 +1000,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(sync.includes("refs/heads/patch/env-native-test-fixtures:refs/remotes/origin/patch/env-native-test-fixtures"));
 	assert.ok(sync.includes("            env-native-test-fixtures \\\n"));
 	const order = readFileSync(SCRIPT, "utf8").match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
-	assert.equal(order.length, 44);
+	assert.equal(order.length, 45);
 	assert.equal(order[0], "session-shutdown-contract");
 	assert.equal(order.filter(name => name === "session-shutdown-contract").length, 1);
 	assert.equal(order[order.indexOf("async-compaction") + 1], "session-compression");
@@ -1023,6 +1023,8 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(!sync.includes("            chord-registry-gc-observation \\\n"));
 	assert.ok(!order.includes("mimo-thinking-toggle-test"));
 	assert.ok(!sync.includes("refs/heads/patch/mimo-thinking-toggle-test"));
+	assert.equal(order.at(-10), "retired-model-fixtures");
+	assert.ok(downstreamChanges.includes("patch/retired-model-fixtures"));
 	assert.equal(order.at(-9), "env-native-test-fixtures");
 	assert.equal(order.at(-8), "chord-sync-test-timeout");
 	assert.equal(order.at(-7), "preserve-tool-arguments-json");
