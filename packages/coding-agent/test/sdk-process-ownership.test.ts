@@ -228,14 +228,11 @@ describe("default session process ownership (Node-only protocol peer)", () => {
 				: { command: "wait-cancel incomplete" },
 			kind === "abort" ? abort.signal : undefined,
 		);
+		// The timeout may fire while the readiness poll is still pending.
+		const result = execution.then(() => undefined, (error: unknown) => error);
 		await vi.waitFor(async () => expect(await processes(s)).toHaveLength(1));
 		if (kind === "abort") abort.abort();
-		let failure: unknown;
-		try {
-			await execution;
-		} catch (error) {
-			failure = error;
-		}
+		const failure = await result;
 		expect(String(failure)).toContain(cause);
 		expect(String(failure)).toContain("unconfirmed cleanup");
 		expect(String(failure)).toMatch(/\b143\b/);
