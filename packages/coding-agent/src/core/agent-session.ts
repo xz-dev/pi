@@ -463,6 +463,7 @@ export function resolveTreeNavigationTarget(entry: SessionEntry): TreeNavigation
 		return { newLeafId: entry.parentId, editorText: contentText(entry.content, "") };
 	}
 	return { newLeafId: entry.id };
+}
 
 // Custom-message persistence assigns its entry timestamp. Compare content, not that bookkeeping.
 function snapshotMessages(messages: AgentMessage[]): string[] {
