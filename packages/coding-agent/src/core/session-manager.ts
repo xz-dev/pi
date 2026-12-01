@@ -1101,9 +1101,6 @@ export class SessionManager {
 				: undefined;
 		this.sessionDir = persist ? (this.customSessionDir ?? defaultSessionDir) : "";
 		this.persist = persist;
-		if (persist && this.sessionDir && !existsSync(this.sessionDir)) {
-			mkdirSync(this.sessionDir, { recursive: true });
-		}
 
 		if (sessionFile) {
 			this._setSessionFile(sessionFile, preloadedFileEntries);
