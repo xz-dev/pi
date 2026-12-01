@@ -68,7 +68,7 @@ describe("AgentSession concurrent prompt guard", () => {
 	});
 
 	async function createSession() {
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-haiku-4-5")!;
 		let abortSignal: AbortSignal | undefined;
 
 		// Use a stream function that responds to abort
@@ -166,7 +166,7 @@ describe("AgentSession concurrent prompt guard", () => {
 	});
 
 	it("should abort while an extension agent_start handler is stuck", async () => {
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-haiku-4-5")!;
 		let providerCalled = false;
 		let extensionStarted = false;
 		const agent = new Agent({
@@ -224,7 +224,7 @@ describe("AgentSession concurrent prompt guard", () => {
 	});
 
 	it("runs abort-safe message_end cleanup after abort interrupts an ordinary handler", async () => {
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-haiku-4-5")!;
 		let ordinaryStarted = false;
 		let releaseOrdinary: (() => void) | undefined;
 		const ordinaryRelease = new Promise<void>((resolve) => {
@@ -316,7 +316,7 @@ describe("AgentSession concurrent prompt guard", () => {
 
 	for (const stuckEvent of ["message_end", "turn_end", "agent_end"] as const) {
 		it(`should keep single terminal assistant and session persistence when aborting stuck ${stuckEvent}`, async () => {
-			const model = getModel("anthropic", "claude-sonnet-4-5")!;
+			const model = getModel("anthropic", "claude-haiku-4-5")!;
 			let stuckStarted = false;
 			const agent = new Agent({
 				getApiKey: () => "test-key",
@@ -396,7 +396,7 @@ describe("AgentSession concurrent prompt guard", () => {
 	}
 
 	it("should persist the terminal event when an earlier direct agent listener is aborted", async () => {
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-haiku-4-5")!;
 		let stuckStarted = false;
 		const agent = new Agent({
 			getApiKey: () => "test-key",
@@ -478,7 +478,7 @@ describe("AgentSession concurrent prompt guard", () => {
 	});
 
 	it("should queue extension-origin steering messages while streaming", async () => {
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-haiku-4-5")!;
 		let abortSignal: AbortSignal | undefined;
 		let releaseFirst = false;
 		let sawSteeringMessage = false;
@@ -595,7 +595,7 @@ describe("AgentSession concurrent prompt guard", () => {
 
 	it("should allow prompt() after previous completes", async () => {
 		// Create session with a stream that completes immediately
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-haiku-4-5")!;
 		const agent = new Agent({
 			getApiKey: () => "test-key",
 			initialState: {
@@ -639,7 +639,7 @@ describe("AgentSession concurrent prompt guard", () => {
 	});
 
 	it("should wait for queued agent events before emitting tool_call", async () => {
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-haiku-4-5")!;
 		const tool = {
 			name: "dummy",
 			description: "Dummy tool",
@@ -788,7 +788,7 @@ describe("AgentSession concurrent prompt guard", () => {
 	});
 
 	it("should persist message_end events in order with slow extension handlers", async () => {
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-haiku-4-5")!;
 		const tool = {
 			name: "dummy",
 			description: "Dummy tool",
