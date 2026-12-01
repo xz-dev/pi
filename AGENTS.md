@@ -122,6 +122,22 @@ Binding for Chord v2 (`packages/chord/src/`) and its tests, when writing and whe
 - If `packages/coding-agent/install-lock/` needs regen, run `node scripts/generate-coding-agent-install-lock.mjs` (verify with `--check` or `npm run check`). New deps with lifecycle scripts require review and an explicit allowlist entry in that script; never add one silently.
 - Pre-commit blocks lockfile commits unless `PI_ALLOW_LOCKFILE_CHANGE=1`. Don't bypass unless the user wants the lockfile change committed.
 
+## Bun Compiler Version
+
+Release and gate binaries are compiled with a pinned Bun version, never `latest` — a floating compiler can break a publish without any code change (a Bun runtime regression would ship silently into every binary).
+
+**Before starting work in this repo, check for a newer Bun release** (`gh api repos/oven-sh/bun/releases --jq '.[0].tag_name'`). If it is newer than the pinned version, update the pin first, then start the work — the update rides the next sync into main automatically, so the next release is built with it. When updating, skim the Bun release notes for runtime/compiler regressions before pinning the new version.
+
+Update ALL of these places together, on the `ci` branch:
+
+1. `.github/workflows/publish-github-release.yml` — two `bun-version:` spots (build job, accept job). These compile and smoke-test the shipping binaries.
+2. `.github/workflows/upstream-sync.yml` — one `bun-version:` spot in the pre-push gates. The gates must test with the same compiler the release uses.
+3. `scripts/lib/bun-targets.mjs` — the two `docker.io/oven/bun@sha256:` digests (x64 and arm64) of the musl build containers. Get the new version's per-platform digests with `docker buildx imagetools inspect oven/bun:<version>` — the per-platform manifest digests, not the index digest.
+
+Exception: `.github/workflows/probe-windows-rename.yml` pins the Bun version of the historical failure it reproduces, not release policy — leave it unless the probe's purpose changes.
+
+Verify after updating: grep for the old version string and for `bun-version: "latest"` / `bun-version: latest` — nothing outside test fixtures may remain. After the next publish, check the release's `binary-acceptance.json`: the embedded Bun version of every target must match the pin.
+
 ## Git
 
 Multiple pi sessions may be running in this cwd at the same time, each modifying different files. Git operations that touch unstaged, staged, or untracked files outside your own changes will stomp on other sessions' work. Follow these rules:
