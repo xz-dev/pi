@@ -89,6 +89,7 @@ jobs:
             +refs/heads/patch/retry-error-presentation:refs/remotes/origin/patch/retry-error-presentation \
             +refs/heads/patch/message-origin:refs/remotes/origin/patch/message-origin \
             +refs/heads/patch/model-thinking-sort:refs/remotes/origin/patch/model-thinking-sort \
+            +refs/heads/patch/retired-model-fixtures:refs/remotes/origin/patch/retired-model-fixtures \
             +refs/heads/patch/env-native-test-fixtures:refs/remotes/origin/patch/env-native-test-fixtures \
             +refs/heads/patch/chord-sync-test-timeout:refs/remotes/origin/patch/chord-sync-test-timeout \
             +refs/heads/patch/preserve-tool-arguments-json:refs/remotes/origin/patch/preserve-tool-arguments-json \
@@ -148,6 +149,7 @@ jobs:
             retry-error-presentation \
             message-origin \
             model-thinking-sort \
+            retired-model-fixtures \
             env-native-test-fixtures \
             chord-sync-test-timeout \
             preserve-tool-arguments-json \
