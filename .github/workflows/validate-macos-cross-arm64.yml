@@ -51,6 +51,13 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
         with:
           version: 0.17.1
+          use-cache: false
+      - name: Isolate compiled outputs for this clean build
+        shell: bash
+        run: |-
+          set -euo pipefail
+          cache=$(mktemp -d "$RUNNER_TEMP/pi-clean-cross.XXXXXX")
+          printf 'CARGO_TARGET_DIR=%s/cargo\nZIG_GLOBAL_CACHE_DIR=%s/global\nZIG_LOCAL_CACHE_DIR=%s/local\n' "$cache" "$cache" "$cache" >> "$GITHUB_ENV"
       - name: Install pinned Darwin cross linker
         shell: bash
         run: |-
@@ -150,6 +157,13 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
         with:
           version: 0.17.1
+          use-cache: false
+      - name: Isolate compiled outputs for this clean build
+        shell: bash
+        run: |-
+          set -euo pipefail
+          cache=$(mktemp -d "$RUNNER_TEMP/pi-clean-cross.XXXXXX")
+          printf 'CARGO_TARGET_DIR=%s/cargo\nZIG_GLOBAL_CACHE_DIR=%s/global\nZIG_LOCAL_CACHE_DIR=%s/local\n' "$cache" "$cache" "$cache" >> "$GITHUB_ENV"
       - name: Install pinned Darwin cross linker
         shell: bash
         run: |-
@@ -297,7 +311,11 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: darwin-arm64-native-comparison
-          path: ${{ runner.temp }}/comparison
+          path: |-
+            ${{ runner.temp }}/comparison/*/smoke.json
+            ${{ runner.temp }}/comparison/*/smoke.json.diagnostics
+            ${{ runner.temp }}/comparison/*/packages/receipt.json
+            ${{ runner.temp }}/comparison/*/packages/*.log
           if-no-files-found: ignore
           overwrite: true
           retention-days: 7
