@@ -14,23 +14,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: windows-x64-modern
-            runner: windows-2025
-            artifact: "15556408280"
+          - target: windows-x64-baseline
+            runner: windows-2022
+            artifact: "15589208802"
             replica: 1
-          - target: windows-x64-modern
-            runner: windows-2025
-            artifact: "15556408280"
+          - target: windows-x64-baseline
+            runner: windows-2022
+            artifact: "15589208802"
             replica: 2
-          - target: windows-x64-modern
-            runner: windows-2025
-            artifact: "15556408280"
+          - target: windows-x64-baseline
+            runner: windows-2022
+            artifact: "15589208802"
             replica: 3
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 28f29724e846772a6c6017cdc686f1059b9e60a0
+          ref: a03214650acae33b7fc3860989d7ad27cb43358f
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
@@ -45,7 +45,7 @@ jobs:
           bun-version: 1.4.5
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
-          run-id: "46780241264"
+          run-id: "46853838522"
           github-token: ${{ github.token }}
           artifact-ids: ${{ matrix.artifact }}
           path: ${{ runner.temp }}/target
@@ -56,14 +56,12 @@ jobs:
           PI_XZ_EXECUTOR: native
         run: |-
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = '28f29724e846772a6c6017cdc686f1059b9e60a0'
+          test "$(git rev-parse HEAD)" = 'a03214650acae33b7fc3860989d7ad27cb43358f'
           probe=scripts/fixtures/owner/installed-probe.mjs
-          contract=scripts/fixtures/owner/installed-contract.mjs
           git show "$GITHUB_SHA:$probe" > "$probe"
-          git show "$GITHUB_SHA:$contract" > "$contract"
-          test "$(git diff --name-only)" = "$(printf '%s\n' "$contract" "$probe")"
+          test "$(git diff --name-only)" = "$probe"
           mkdir -p "$RUNNER_TEMP/smoke-record"
-          node scripts/smoke-binary-release.mjs "$RUNNER_TEMP/target/pi-${{ matrix.target }}.exe" '${{ matrix.target }}' 1.7.0-xz.448.1.g28f29724 "$RUNNER_TEMP/smoke-record/${{ matrix.target }}.json"
+          node scripts/smoke-binary-release.mjs "$RUNNER_TEMP/target/pi-${{ matrix.target }}.exe" '${{ matrix.target }}' 1.7.0-xz.449.1.ga0321465 "$RUNNER_TEMP/smoke-record/${{ matrix.target }}.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
