@@ -1,0 +1,63 @@
+name: Verify existing Windows release gate artifacts
+on:
+  push:
+    branches:
+      - verify/windows-release-gate-20261202
+permissions: {}
+jobs:
+  verify-exact-candidate:
+    if: github.repository == 'xz-dev/pi'
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x64-baseline
+            runner: windows-2022
+            artifact: "15555858298"
+          - target: windows-x64-modern
+            runner: windows-2025
+            artifact: "15556408280"
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 28f29724e846772a6c6017cdc686f1059b9e60a0
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: ^22.22.2
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        if: runner.os == 'Windows'
+        with:
+          version: 0.15.2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          run-id: "46780241264"
+          github-token: ${{ github.token }}
+          artifact-ids: ${{ matrix.artifact }}
+          path: ${{ runner.temp }}/target
+          merge-multiple: true
+      - name: Execute the same final native smoke
+        shell: bash
+        env:
+          PI_XZ_EXECUTOR: native
+        run: |-
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '28f29724e846772a6c6017cdc686f1059b9e60a0'
+          mkdir -p "$RUNNER_TEMP/smoke-record"
+          node scripts/smoke-binary-release.mjs "$RUNNER_TEMP/target/pi-${{ matrix.target }}.exe" '${{ matrix.target }}' 1.7.0-xz.448.1.g28f29724 "$RUNNER_TEMP/smoke-record/${{ matrix.target }}.json"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: smoke-diagnostics-${{ github.sha }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/smoke-record
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 30
