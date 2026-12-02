@@ -58,8 +58,10 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = '28f29724e846772a6c6017cdc686f1059b9e60a0'
           probe=scripts/fixtures/owner/installed-probe.mjs
+          contract=scripts/fixtures/owner/installed-contract.mjs
           git show "$GITHUB_SHA:$probe" > "$probe"
-          test "$(git diff --name-only)" = "$probe"
+          git show "$GITHUB_SHA:$contract" > "$contract"
+          test "$(git diff --name-only)" = "$(printf '%s\n' "$contract" "$probe")"
           mkdir -p "$RUNNER_TEMP/smoke-record"
           node scripts/smoke-binary-release.mjs "$RUNNER_TEMP/target/pi-${{ matrix.target }}.exe" '${{ matrix.target }}' 1.7.0-xz.448.1.g28f29724 "$RUNNER_TEMP/smoke-record/${{ matrix.target }}.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
