@@ -3022,7 +3022,9 @@ export class AgentSession {
 		// Reserve the context through async input hooks and auth checks so tree navigation cannot
 		// start meanwhile (#9154).
 		this._promptPreflightCount++;
-		let prepared: { text: string; images: ImageContent[] | undefined; origin: MessageOrigin; rawInputText?: string } | undefined;
+		let prepared:
+			| { text: string; images: ImageContent[] | undefined; origin: MessageOrigin; rawInputText?: string }
+			| undefined;
 		try {
 			prepared = await this._preparePrompt(text, options);
 			if (!prepared) return;
@@ -3057,7 +3059,9 @@ export class AgentSession {
 	private async _preparePrompt(
 		text: string,
 		options?: PromptOptions,
-	): Promise<{ text: string; images: ImageContent[] | undefined; origin: MessageOrigin; rawInputText?: string } | undefined> {
+	): Promise<
+		{ text: string; images: ImageContent[] | undefined; origin: MessageOrigin; rawInputText?: string } | undefined
+	> {
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
 		const preflightResult = options?.preflightResult;
 		const origin = options?.origin ?? inputOrigin(options?.source);
