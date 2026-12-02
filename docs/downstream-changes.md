@@ -140,8 +140,13 @@ Pi owns every subprocess it starts and stops the whole tree, including `cmd &`, 
 
 ## TUI and display
 
-Presentation-only changes: layout, selectors, thinking display, startup screen.
+Interactive input, layout, selectors, thinking display, and startup screen.
 
+- Slash-command completion works in two stages. Tab confirms the command name. Space or another Tab at the empty argument position opens the argument list if the command supplies candidates.
+  - Use case: Browse `/ponytail` modes and actions without guessing the first letter.
+  - Limits: Only commands with argument candidates show a list. Tab followed by Enter still runs a command without arguments, so `/model` keeps its model selector.
+  - Upstream context: [#7479](https://github.com/earendil-works/pi/issues/7479), [#5593](https://github.com/earendil-works/pi/issues/5593).
+  - Patch branch: [`patch/slash-command-argument-completion`](https://github.com/xz-dev/pi/tree/patch/slash-command-argument-completion)
 - Show the current model request's actual established protocol beside the default Working indicator: `Working(SSE)`, `Working(WS/full)`, or `Working(WS/continuation)`.
   - Responses WebSocket requests show `full` when sending full context and `continuation` only when the prepared request uses a validated `previous_response_id`. This follows the actual request, not the configured `websocket-cached` preference; first requests and reconnects show `full`. These labels do not claim a prompt-cache hit.
   - Use case: Tell whether a request uses WebSocket or has fallen back to SSE, including Claude and custom endpoints that use built-in adapters.
