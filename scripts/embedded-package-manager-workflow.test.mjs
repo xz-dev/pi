@@ -17,6 +17,20 @@ test("real package installation gates the final Linux release archive", () => {
   assert.ok(workflow.jobs["acceptance-record"].needs.includes("accept-release-candidate"));
 });
 
+test("full installed package lifecycle must pass before publishing the Darwin build's acceptance record", () => {
+  const steps = workflow.jobs["build-target"].steps;
+  const gateIndex = steps.findIndex(step => step.run?.includes("scripts/e2e-embedded-package-manager.mjs"));
+  assert.ok(gateIndex >= 0, "Darwin build must run the existing full installed package suite");
+  const gate = steps[gateIndex];
+  assert.equal(gate.if, "matrix.smokeInBuild");
+  assert.match(gate.run, /e2e-embedded-package-manager\.mjs "\$RUNNER_TEMP\/target\/pi-\$\{\{ matrix\.id \}\}"/);
+  assert.doesNotMatch(gate.run, /--dependencies-only/);
+  assert.equal(gate["continue-on-error"], undefined);
+  const record = steps.findIndex(step => step.with?.name === "github-release-smoke-${{ github.sha }}-${{ matrix.id }}");
+  assert.ok(record > gateIndex);
+  assert.equal(steps[record].if, "matrix.smokeInBuild");
+});
+
 test("installation receipts preserve exact pins and no external runtime PATH", () => {
   const source = readFileSync(new URL("./e2e-embedded-package-manager.mjs", import.meta.url), "utf8");
   assert.match(source, /2d69229acd3037c31d4e9d566d02f6c0b92f24b9/);

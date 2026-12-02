@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
@@ -510,6 +510,38 @@ test("workflow generates the authoritative matrix and parallel-builds one artifa
   assert.match(workflowText, /build-target:[\s\S]*- run: npm ci --ignore-scripts/);
 });
 
+test("each Mac target acquires one runner for build and smoke and another for signed self-update", () => {
+  const dir = mkdtempSync(join(tmpdir(), "release-matrix-"));
+  const output = join(dir, "output");
+  try {
+    const gitSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: ROOT, encoding: "utf8" }).trim();
+    const matrixStep = workflow.jobs["release-matrix"].steps.find((step) => step.id === "targets");
+    execFileSync("bash", ["-c", matrixStep.run], {
+      cwd: ROOT,
+      env: { ...process.env, GITHUB_SHA: gitSha, GITHUB_REPOSITORY: "xz-dev/pi", GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push", GITHUB_OUTPUT: output },
+    });
+    const matrices = Object.fromEntries(readFileSync(output, "utf8").trim().split("\n").map((line) => {
+      const equals = line.indexOf("=");
+      return [line.slice(0, equals), JSON.parse(line.slice(equals + 1)).include];
+    }));
+    const targetsFor = (job) => {
+      const [, matrix] = /needs\.release-matrix\.outputs\.([\w-]+)/.exec(workflow.jobs[job].strategy.matrix);
+      return matrices[matrix];
+    };
+    for (const [id, runner] of [["darwin-arm64", "macos-15"], ["darwin-x64-baseline", "macos-15-intel"], ["darwin-x64-modern", "macos-15-intel"]]) {
+      const build = targetsFor("build-target").find((target) => target.id === id);
+      assert.equal(build.runner, runner);
+      assert.ok(!targetsFor("accept-release-candidate").some(({ target }) => target === id), `${id} must not acquire a second runner for smoke`);
+      assert.ok(build.smokeInBuild, `${id} must still run the native smoke in its build job`);
+      const update = targetsFor("update-release-candidate").find(({ target }) => target === id);
+      assert.equal(update.runner, runner);
+      assert.equal(update.executor, "native");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("acceptance matrix is generated from explicit per-target smoke descriptors", () => {
   const updateHarness = readFileSync(join(ROOT, "scripts", "e2e-binary-self-update.mjs"), "utf8");
   assert.match(workflowText, /bun-targets\.mjs --smoke-matrix/);
@@ -557,6 +589,50 @@ test("acceptance matrix is generated from explicit per-target smoke descriptors"
   assert.match(updateHarness, /rewritten manifest and checksums/);
   assert.match(updateHarness, /"--force", "--mirror-url"/);
   assert.match(workflow.jobs["update-freebsd-release-candidate"].steps.at(-1).with.run, /e2e-binary-self-update\.mjs/);
+});
+
+test("a failed previous macOS ZIP download blocks the signed self-update job", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "release-old-zip-"));
+  const bin = join(scratch, "bin");
+  mkdirSync(bin);
+  const step = workflow.jobs["update-release-candidate"].steps.find((entry) => entry.name === "Update an extracted native bundle");
+  writeFileSync(join(bin, "curl"), `#!/usr/bin/env bash
+while [[ "$1" != -o ]]; do shift; done
+printf '%s\\n' "$3" > "$2"
+exit "$CURL_STATUS"
+`, { mode: 0o755 });
+  writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
+if [[ "$1" != scripts/e2e-binary-self-update.mjs ]]; then exec "$REAL_NODE" "$@"; fi
+printf 'update ran; allow-no-old=%s\\n' "\${PI_XZ_E2E_ALLOW_NO_OLD:-0}"
+`, { mode: 0o755 });
+  const run = (target, curlStatus) => {
+    const root = mkdtempSync(join(scratch, "case-"));
+    const candidate = join(root, "pi-github-release");
+    mkdirSync(candidate);
+    writeFileSync(join(candidate, "release-manifest.json"), '{"distributionVersion":"1.7.0-xz.1.1.g12345678"}');
+    const env = { ...process.env, ...step.env, PATH: `${bin}${delimiter}${process.env.PATH}`, REAL_NODE: process.execPath, RUNNER_TEMP: root, CURL_STATUS: String(curlStatus) };
+    const result = spawnSync("bash", ["-c", step.run.replaceAll("${{ matrix.target }}", target)], { env, encoding: "utf8" });
+    return { result, old: join(candidate, "old", `pi-${target}.zip`) };
+  };
+  try {
+    for (const target of ["darwin-arm64", "darwin-x64-baseline", "darwin-x64-modern"]) {
+      for (const transportFailure of [22, 56]) {
+        const { result, old } = run(target, transportFailure);
+        assert.equal(result.status, transportFailure, `${target} must fail when the real previous ZIP is unavailable`);
+        assert.doesNotMatch(result.stdout, /update ran/);
+        assert.equal(existsSync(old), false, "do not retain a partial baseline download");
+      }
+      const { result, old } = run(target, 0);
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /update ran; allow-no-old=0/);
+      assert.equal(readFileSync(old, "utf8").trim(), `https://github.com/xz-dev/pi/releases/latest/download/pi-${target}.zip`);
+    }
+    const { result } = run("linux-x64-gnu-modern", 22);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /update ran; allow-no-old=1/);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 test("Linux archive smoke provisions a headless display without bypassing clipboard", () => {
