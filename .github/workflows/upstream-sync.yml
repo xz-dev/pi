@@ -85,6 +85,7 @@ jobs:
             +refs/heads/patch/session-compression:refs/remotes/origin/patch/session-compression \
             +refs/heads/patch/compact-input-dock:refs/remotes/origin/patch/compact-input-dock \
             +refs/heads/patch/responsive-selectors:refs/remotes/origin/patch/responsive-selectors \
+            +refs/heads/patch/slash-command-argument-completion:refs/remotes/origin/patch/slash-command-argument-completion \
             +refs/heads/patch/thinking-preview:refs/remotes/origin/patch/thinking-preview \
             +refs/heads/patch/retry-error-presentation:refs/remotes/origin/patch/retry-error-presentation \
             +refs/heads/patch/message-origin:refs/remotes/origin/patch/message-origin \
@@ -145,6 +146,7 @@ jobs:
             session-compression \
             compact-input-dock \
             responsive-selectors \
+            slash-command-argument-completion \
             thinking-preview \
             retry-error-presentation \
             message-origin \

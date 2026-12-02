@@ -64,6 +64,7 @@ Features:
 
 Fixes:
 
+- [Discover slash-command arguments](docs/downstream-changes.md#tui-and-display) with Space or a second Tab, without typing a prefix
 - Esc now aborts stuck hooks and streams ([#6234](https://github.com/earendil-works/pi/issues/6234))
 - Provider errors stay visible during retries without fake tool failures
 - Selection panels fit small screens and phone keyboards
