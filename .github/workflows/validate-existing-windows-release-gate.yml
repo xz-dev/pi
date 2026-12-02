@@ -27,6 +27,7 @@ jobs:
             artifact: "15589208802"
             replica: 3
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -61,7 +62,10 @@ jobs:
           git show "$GITHUB_SHA:$probe" > "$probe"
           test "$(git diff --name-only)" = "$probe"
           mkdir -p "$RUNNER_TEMP/smoke-record"
-          node scripts/smoke-binary-release.mjs "$RUNNER_TEMP/target/pi-${{ matrix.target }}.exe" '${{ matrix.target }}' 1.7.0-xz.449.1.ga0321465 "$RUNNER_TEMP/smoke-record/${{ matrix.target }}.json"
+          for replay in 1 2 3; do
+            echo "Exact-artifact replay $replay/3"
+            node scripts/smoke-binary-release.mjs "$RUNNER_TEMP/target/pi-${{ matrix.target }}.exe" '${{ matrix.target }}' 1.7.0-xz.449.1.ga0321465 "$RUNNER_TEMP/smoke-record/${{ matrix.target }}-$replay.json"
+          done
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
