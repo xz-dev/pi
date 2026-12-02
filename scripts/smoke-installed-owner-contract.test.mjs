@@ -47,6 +47,7 @@ async function contract({
 	reapedLeafSurvives = false,
 	reapedOwnerSurvives = false,
 	unrelatedLeafSurvives = false,
+	publishReapedPidLater = false,
 } = {}) {
 	const timeoutLeaf = timeoutLeafSurvives ? process.pid : await exitedPid();
 	const directory = mkdtempSync(join(tmpdir(), "pi-installed-contract-"));
@@ -56,6 +57,7 @@ async function contract({
 	const pendingReaped = [];
 	const calls = [];
 	let counter = 0;
+	let reapedPublication;
 	const [reapedLeaf, reapedOwner, unrelatedLeaf, unrelatedOwner, lifetimeLeaf, lifetimeOwner] = await Promise.all([
 		sleeper(),
 		sleeper(),
@@ -82,7 +84,9 @@ async function contract({
 				calls.push({ name, args });
 				if (name === "bash" && args.timeout !== undefined) {
 					assert.equal(args.timeout, 3);
-					writeFileSync(join(directory, "timeout", "leaf.pid"), String(timeoutLeaf));
+					const dir = join(directory, "timeout");
+					writeFileSync(join(dir, "leaf.pid"), String(timeoutLeaf));
+					writeFileSync(join(dir, "ready"), "ready");
 					return { isError: true, result: { content: [{ type: "text", text: "Command timed out after 3 seconds" }] } };
 				}
 				if (name === "bash") {
@@ -91,8 +95,14 @@ async function contract({
 					assert(role, `unexpected bash command: ${args.command}`);
 					const dir = join(directory, role);
 					const processes = owned[role];
-					writeFileSync(join(dir, "ready"), "ready");
-					writeFileSync(join(dir, "leaf.pid"), String(processes.leaf.pid));
+					const publish = () => {
+						writeFileSync(join(dir, "leaf.pid"), String(processes.leaf.pid));
+						writeFileSync(join(dir, "ready"), "ready");
+					};
+					if (role === "reaped" && publishReapedPidLater) {
+						writeFileSync(join(dir, "leaf.pid"), "");
+						reapedPublication = setImmediate(publish);
+					} else publish();
 					const id = ++counter;
 					tasks.set(id, {
 						id,
@@ -176,6 +186,7 @@ async function contract({
 		return result;
 	} finally {
 		clearInterval(timer);
+		clearImmediate(reapedPublication);
 		for (const pending of pendingReaped) {
 			clearInterval(pending.releaseTimer);
 			pending.resolve({ isError: true, result: { structuredContent: { exit_code: 23 } } });
@@ -189,6 +200,8 @@ async function contract({
 
 test("installed contract exercises public-tool shape, ordinary reap, unrelated cancellation and explicit lifetime", () =>
 	contract());
+test("installed contract waits for the worker to publish its complete PID", () =>
+	contract({ publishReapedPidLater: true }));
 test("installed contract never credits unconfirmed cleanup", async () => {
 	await assert.rejects(contract({ unconfirmed: true }));
 });
@@ -218,7 +231,7 @@ test("timeout workload keeps its primary running with a live detached leaf until
 		stdio: "ignore",
 	});
 	try {
-		await waitFor(() => existsSync(join(directory, "leaf.pid")));
+		await waitFor(() => existsSync(join(directory, "ready")));
 		assert.equal(child.exitCode, null);
 		process.kill(Number(readFileSync(join(directory, "leaf.pid"), "utf8")), 0);
 	} finally {
