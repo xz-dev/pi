@@ -17,6 +17,7 @@ jobs:
     permissions: { contents: read }
     outputs:
       matrix: ${{ steps.targets.outputs.matrix }}
+      acceptance-matrix: ${{ steps.targets.outputs.acceptance-matrix }}
       smoke-matrix: ${{ steps.targets.outputs.smoke-matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -32,6 +33,7 @@ jobs:
           esac
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           echo "matrix=$(node scripts/lib/bun-targets.mjs --matrix)" >> "$GITHUB_OUTPUT"
+          echo "acceptance-matrix=$(node scripts/lib/bun-targets.mjs --acceptance-matrix)" >> "$GITHUB_OUTPUT"
           echo "smoke-matrix=$(node scripts/lib/bun-targets.mjs --smoke-matrix)" >> "$GITHUB_OUTPUT"
 
   validate-source:
@@ -103,6 +105,7 @@ jobs:
         shell: bash
         run: scripts/build-musl-clipboard.sh "$RUNNER_TEMP/clipboard-musl" '${{ matrix.arch }}'
       - name: Build one canonical production target
+        id: build
         shell: bash
         env: { NODE_ENV: production }
         run: |
@@ -113,6 +116,36 @@ jobs:
           if [[ '${{ matrix.id }}' == *-musl* ]]; then args+=(--clipboard-musl-dir "$RUNNER_TEMP/clipboard-musl"); fi
           scripts/build-binaries.sh "${args[@]}"
           test "$(find "$RUNNER_TEMP/target" -maxdepth 1 -type f -name 'pi-*' | wc -l)" -eq 1
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Execute isolated native smoke on the build runner
+        if: matrix.smokeInBuild
+        shell: bash
+        env:
+          PI_XZ_EXECUTOR: native
+          RELEASE_VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/smoke-record"
+          node scripts/smoke-binary-release.mjs "$RUNNER_TEMP/target/pi-${{ matrix.id }}" '${{ matrix.id }}' "$RELEASE_VERSION" "$RUNNER_TEMP/smoke-record/${{ matrix.id }}.json"
+      - name: Verify real installed extension packages without external runtimes
+        if: matrix.smokeInBuild
+        shell: bash
+        run: node scripts/e2e-embedded-package-manager.mjs "$RUNNER_TEMP/target/pi-${{ matrix.id }}" "$RUNNER_TEMP/package-manager-evidence"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: matrix.smokeInBuild
+        with: { name: "github-release-smoke-${{ github.sha }}-${{ matrix.id }}", path: "${{ runner.temp }}/smoke-record/${{ matrix.id }}.json", if-no-files-found: error, overwrite: true, retention-days: 14 }
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always() && matrix.smokeInBuild
+        with: { name: "smoke-diagnostics-${{ github.sha }}-${{ matrix.id }}", path: "${{ runner.temp }}/smoke-record/${{ matrix.id }}.json.diagnostics", if-no-files-found: ignore, overwrite: true, retention-days: 30 }
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always() && matrix.smokeInBuild
+        with:
+          name: "embedded-package-manager-${{ github.sha }}-${{ matrix.id }}"
+          path: |
+            ${{ runner.temp }}/package-manager-evidence/receipt.json
+            ${{ runner.temp }}/package-manager-evidence/*.log
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 14
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with: { name: "github-release-target-${{ github.sha }}-${{ matrix.id }}", path: "${{ runner.temp }}/target/pi-*", if-no-files-found: error, overwrite: true, retention-days: 14 }
 
@@ -168,7 +201,7 @@ jobs:
 
   accept-release-candidate:
     needs: [release-matrix, aggregate-release-candidate]
-    strategy: { fail-fast: false, matrix: "${{ fromJSON(needs.release-matrix.outputs.smoke-matrix) }}" }
+    strategy: { fail-fast: false, matrix: "${{ fromJSON(needs.release-matrix.outputs.acceptance-matrix) }}" }
     runs-on: ${{ matrix.runner }}
     permissions: { contents: read }
     steps:
@@ -365,17 +398,29 @@ jobs:
         run: chmod +x "$RUNNER_TEMP"/pi-github-release/pi-*
       - name: Update an extracted native bundle
         if: matrix.executor == 'native'
-        env: { PI_XZ_EXECUTOR: native, PI_XZ_E2E_ALLOW_NO_OLD: "1" }
+        env: { PI_XZ_EXECUTOR: native }
         shell: bash
         run: |
           set -euo pipefail
           candidate="$RUNNER_TEMP/pi-github-release"
           version=$(node -p 'require(process.argv[1]).distributionVersion' "$candidate/release-manifest.json")
           mkdir -p "$candidate/old"
-          # The prior release's ZIP is the "old" install. The first ZIP release
-          # follows raw-executable releases, so the fetch may legitimately 404;
-          # the E2E then reports a skip.
-          curl -fLsS --retry 2 -o "$candidate/old/pi-${{ matrix.target }}.zip" "https://github.com/xz-dev/pi/releases/latest/download/pi-${{ matrix.target }}.zip" || rm -f "$candidate/old/pi-${{ matrix.target }}.zip"
+          old_asset="pi-${{ matrix.target }}.zip"
+          # All current macOS targets have a published ZIP. A failed fetch
+          # must not turn cross-release acceptance into a same-version test.
+          if [[ '${{ matrix.target }}' == darwin-* ]]; then
+            export PI_XZ_E2E_ALLOW_NO_OLD=0
+          else
+            export PI_XZ_E2E_ALLOW_NO_OLD=1
+          fi
+          curl -fLsS --retry 2 -o "$candidate/old/$old_asset" "https://github.com/xz-dev/pi/releases/latest/download/$old_asset" || {
+            fetch_status=$?
+            rm -f "$candidate/old/$old_asset"
+            if [[ "$PI_XZ_E2E_ALLOW_NO_OLD" != 1 ]]; then
+              echo "::error::Could not fetch previous Release asset $old_asset"
+              exit "$fetch_status"
+            fi
+          }
           node scripts/e2e-binary-self-update.mjs "$candidate" '${{ matrix.target }}' "$version"
       - name: Update an extracted bundle in immutable native musl userspace
         if: matrix.executor == 'pinned-musl-container'
