@@ -1,4 +1,9 @@
-import type { AutocompleteItem, AutocompleteProvider, AutocompleteSuggestions } from "../autocomplete.ts";
+import {
+	type AutocompleteItem,
+	type AutocompleteProvider,
+	type AutocompleteSuggestions,
+	extractAtPrefix,
+} from "../autocomplete.ts";
 import { getKeybindings } from "../keybindings.ts";
 import { decodePrintableKey, matchesKey } from "../keys.ts";
 import { KillRing } from "../kill-ring.ts";
@@ -272,6 +277,8 @@ const SLASH_COMMAND_SELECT_LIST_LAYOUT: SelectListLayoutOptions = {
 	maxPrimaryColumnWidth: 32,
 };
 
+type AutocompleteRequestOptions = { force: boolean; explicitTab: boolean; fallback?: "files" };
+
 const ATTACHMENT_AUTOCOMPLETE_DEBOUNCE_MS = 20;
 const DEFAULT_AUTOCOMPLETE_TRIGGER_CHARACTERS = ["@", "#"];
 // Unquoted completions end at whitespace or CJK punctuation; quoted paths may contain either.
@@ -376,6 +383,7 @@ export class Editor implements Component, Focusable {
 	private autocompletePrefix: string = "";
 	// The token the open list was computed for, to apply its items to the token as it is now (currentAutocompletePrefix).
 	private autocompleteToken?: AutocompleteToken;
+	private slashArgumentMenuText: string | undefined;
 	private autocompleteMaxVisible: number = 5;
 	private autocompleteAbort?: AbortController;
 	private autocompleteDebounceTimer?: ReturnType<typeof setTimeout>;
@@ -833,7 +841,7 @@ export class Editor implements Component, Focusable {
 			}
 
 			if (kb.matches(data, "tui.input.tab")) {
-				if (this.applySelectedCompletion() === "applied" && this.onChange) this.onChange(this.getText());
+				this.handleTabCompletion();
 				return;
 			}
 
@@ -1185,8 +1193,11 @@ export class Editor implements Component, Focusable {
 
 		// Check if we should trigger or update autocomplete
 		if (!this.autocompleteState) {
-			// Auto-trigger for "/" at the start of a line (slash commands)
-			if (char === "/" && this.isAtStartOfMessage()) {
+			// Auto-trigger for "/" at the start or Space after a command name.
+			if (
+				(char === "/" && this.isAtStartOfMessage()) ||
+				(char === " " && this.isInEmptySlashArgumentContext(this.completionTextBeforeCursor()))
+			) {
 				this.tryTriggerAutocomplete();
 			}
 			// Auto-trigger for symbol-based completion like @, #, or provider triggers at token boundaries
@@ -2169,6 +2180,17 @@ export class Editor implements Component, Focusable {
 		return this.isInSlashCommandContext(textBeforeCursor) && !textBeforeCursor.trimStart().includes(" ");
 	}
 
+	private isInEmptySlashArgumentContext(textBeforeCursor: string): boolean {
+		return this.isSlashMenuAllowed() && /^\/[^ ]+ +$/.test(textBeforeCursor.trimStart());
+	}
+
+	private isStaleSlashArgumentMenu(textBeforeCursor: string): boolean {
+		return (
+			this.slashArgumentMenuText !== undefined &&
+			(!this.isSlashMenuAllowed() || textBeforeCursor !== this.slashArgumentMenuText)
+		);
+	}
+
 	// Autocomplete methods
 	/**
 	 * Find the best autocomplete item index for the given prefix.
@@ -2207,6 +2229,10 @@ export class Editor implements Component, Focusable {
 		const list = new SelectList(items, this.autocompleteMaxVisible, this.theme.selectList, layout);
 		list.onSelect = (selected) => {
 			if (!this.autocompleteProvider) return;
+			if (this.isStaleSlashArgumentMenu(this.completionTextBeforeCursor())) {
+				this.cancelAutocomplete();
+				return;
+			}
 			const prefix = this.currentAutocompletePrefix();
 			if (prefix !== undefined) this.insertCompletion(selected, prefix);
 			this.cancelAutocomplete();
@@ -2222,22 +2248,33 @@ export class Editor implements Component, Focusable {
 	private handleTabCompletion(): void {
 		if (!this.autocompleteProvider) return;
 
-		if (this.isInSlashCommandNameContext(this.completionTextBeforeCursor())) {
-			this.handleSlashCommandCompletion();
+		const beforeCursor = this.completionTextBeforeCursor();
+		const staleArgumentMenu = this.isStaleSlashArgumentMenu(beforeCursor);
+		if (this.autocompleteState && !staleArgumentMenu) {
+			if (this.applySelectedCompletion() === "applied") this.onChange?.(this.getText());
+			return;
+		}
+		if (this.isInSlashCommandNameContext(beforeCursor) || this.isInEmptySlashArgumentContext(beforeCursor)) {
+			this.tryTriggerAutocomplete(true);
+		} else if (
+			staleArgumentMenu &&
+			this.isInSlashCommandContext(beforeCursor) &&
+			extractAtPrefix(beforeCursor) === null
+		) {
+			// Retain the old query context until the refresh resolves so repeated Tabs
+			// can't switch from argument filtering to file completion mid-request.
+			this.requestAutocomplete({ force: false, explicitTab: true, fallback: "files" });
 		} else {
+			if (staleArgumentMenu) this.clearAutocompleteUi();
 			this.forceFileAutocomplete(true);
 		}
-	}
-
-	private handleSlashCommandCompletion(): void {
-		this.requestAutocomplete({ force: false, explicitTab: true });
 	}
 
 	private forceFileAutocomplete(explicitTab: boolean = false): void {
 		this.requestAutocomplete({ force: true, explicitTab });
 	}
 
-	private requestAutocomplete(options: { force: boolean; explicitTab: boolean }): void {
+	private requestAutocomplete(options: AutocompleteRequestOptions): void {
 		if (!this.autocompleteProvider) return;
 
 		if (options.force) {
@@ -2265,10 +2302,7 @@ export class Editor implements Component, Focusable {
 		void this.startAutocompleteRequest(startToken, options);
 	}
 
-	private async startAutocompleteRequest(
-		startToken: number,
-		options: { force: boolean; explicitTab: boolean },
-	): Promise<void> {
+	private async startAutocompleteRequest(startToken: number, options: AutocompleteRequestOptions): Promise<void> {
 		const previousTask = this.autocompleteRequestTask;
 		this.autocompleteRequestTask = (async () => {
 			await previousTask;
@@ -2301,7 +2335,7 @@ export class Editor implements Component, Focusable {
 		this.autocompleteDebouncePattern = buildDebouncePattern(next);
 	}
 
-	private getAutocompleteDebounceMs(options: { force: boolean; explicitTab: boolean }): number {
+	private getAutocompleteDebounceMs(options: AutocompleteRequestOptions): number {
 		if (options.explicitTab || options.force) {
 			return 0;
 		}
@@ -2410,7 +2444,7 @@ export class Editor implements Component, Focusable {
 		snapshotText: string,
 		snapshotLine: number,
 		snapshotCol: number,
-		options: { force: boolean; explicitTab: boolean },
+		options: AutocompleteRequestOptions,
 	): Promise<void> {
 		if (!this.autocompleteProvider) return;
 
@@ -2433,6 +2467,7 @@ export class Editor implements Component, Focusable {
 
 		if (!suggestions || !Array.isArray(suggestions.items) || suggestions.items.length === 0) {
 			this.cancelAutocomplete();
+			if (options.fallback === "files") this.forceFileAutocomplete(true);
 			this.tui.requestRender();
 			return;
 		}
@@ -2465,8 +2500,16 @@ export class Editor implements Component, Focusable {
 	}
 
 	private applyAutocompleteSuggestions(suggestions: AutocompleteSuggestions, state: "regular" | "force"): void {
-		this.autocompletePrefix = suggestions.prefix;
 		const view = this.completionView();
+		const beforeCursor = (view.lines[this.state.cursorLine] ?? "").slice(0, view.cursorCol);
+		this.slashArgumentMenuText =
+			state === "regular" &&
+			this.isInSlashCommandContext(beforeCursor) &&
+			beforeCursor.trimStart().includes(" ") &&
+			extractAtPrefix(beforeCursor) === null
+				? beforeCursor
+				: undefined;
+		this.autocompletePrefix = suggestions.prefix;
 		const line = view.lines[this.state.cursorLine] ?? "";
 		const start = view.cursorCol - suggestions.prefix.length;
 		this.autocompleteToken = {
@@ -2501,6 +2544,7 @@ export class Editor implements Component, Focusable {
 		this.autocompleteList = undefined;
 		this.autocompletePrefix = "";
 		this.autocompleteToken = undefined;
+		this.slashArgumentMenuText = undefined;
 	}
 
 	/**
@@ -2526,15 +2570,19 @@ export class Editor implements Component, Focusable {
 
 	/**
 	 * Apply the currently selected autocomplete suggestion.
-	 * Returns "none" if no completion was applied, "applied" if inserted without submitting,
+	 * Returns "none" if there was no selection, "applied" if the menu consumed the key without submitting,
 	 * or "submit" if a slash command name was completed and should be submitted.
 	 */
 	protected confirmAutocomplete(): "none" | "applied" | "submit" {
 		// Enter runs a slash command only from the command-name menu. Path and argument menus can also have a
 		// "/" prefix ("look at /tmp/fi", "/open /tm"), so the prefix alone does not identify the menu. Read the
 		// context before applying the completion: the completed "/model " already contains a space.
-		const submitsCommand =
-			this.autocompletePrefix.startsWith("/") && this.isInSlashCommandNameContext(this.completionTextBeforeCursor());
+		const beforeCursor = this.completionTextBeforeCursor();
+		if (this.isStaleSlashArgumentMenu(beforeCursor)) {
+			this.updateAutocomplete();
+			return "applied";
+		}
+		const submitsCommand = this.autocompletePrefix.startsWith("/") && this.isInSlashCommandNameContext(beforeCursor);
 		const applied = this.applySelectedCompletion();
 		if (applied === "none") {
 			return "none";
