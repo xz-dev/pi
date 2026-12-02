@@ -510,6 +510,36 @@ test("workflow generates the authoritative matrix and parallel-builds one artifa
   assert.match(workflowText, /build-target:[\s\S]*- run: npm ci --ignore-scripts/);
 });
 
+test("Apple Silicon acquires one runner for build and smoke and another for signed self-update", () => {
+  const dir = mkdtempSync(join(tmpdir(), "release-matrix-"));
+  const output = join(dir, "output");
+  try {
+    const gitSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: ROOT, encoding: "utf8" }).trim();
+    const matrixStep = workflow.jobs["release-matrix"].steps.find((step) => step.id === "targets");
+    execFileSync("bash", ["-c", matrixStep.run], {
+      cwd: ROOT,
+      env: { ...process.env, GITHUB_SHA: gitSha, GITHUB_REPOSITORY: "xz-dev/pi", GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push", GITHUB_OUTPUT: output },
+    });
+    const matrices = Object.fromEntries(readFileSync(output, "utf8").trim().split("\n").map((line) => {
+      const equals = line.indexOf("=");
+      return [line.slice(0, equals), JSON.parse(line.slice(equals + 1)).include];
+    }));
+    const targetsFor = (job) => {
+      const [, matrix] = /needs\.release-matrix\.outputs\.([\w-]+)/.exec(workflow.jobs[job].strategy.matrix);
+      return matrices[matrix];
+    };
+    const build = targetsFor("build-target").find(({ id }) => id === "darwin-arm64");
+    assert.equal(build.runner, "macos-15");
+    assert.ok(!targetsFor("accept-release-candidate").some(({ target }) => target === build.id), "ARM64 must not acquire a second runner for smoke");
+    assert.ok(build.smokeInBuild, "ARM64 must still run the native smoke in its build job");
+    const update = targetsFor("update-release-candidate").find(({ target }) => target === build.id);
+    assert.equal(update.runner, build.runner);
+    assert.equal(update.executor, "native");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("acceptance matrix is generated from explicit per-target smoke descriptors", () => {
   const updateHarness = readFileSync(join(ROOT, "scripts", "e2e-binary-self-update.mjs"), "utf8");
   assert.match(workflowText, /bun-targets\.mjs --smoke-matrix/);

@@ -163,7 +163,10 @@ export function binaryArchiveName(id) { const entry = bunTarget(id); return `pi-
 /** Release asset for a target: a ZIP holding only the executable, named `pi` (`pi.exe` on Windows). */
 export function releaseArchiveName(id) { bunTarget(id); return `pi-${id}.zip`; }
 export function releaseEntryName(id) { return bunTarget(id).executable; }
-export function githubBuildMatrix() { return { include: BUN_TARGETS.filter(({ os }) => os !== "freebsd").map(({ id, buildRunner, arch, buildRunnerOs, buildRunnerArch }) => ({ id, runner: buildRunner, arch, runnerOs: buildRunnerOs, runnerArch: buildRunnerArch })) }; }
+// Start with ARM64; expand only after the combined job is validated on native runners.
+const SMOKE_IN_BUILD = new Set(["darwin-arm64"]);
+
+export function githubBuildMatrix() { return { include: BUN_TARGETS.filter(({ os }) => os !== "freebsd").map(({ id, buildRunner, arch, buildRunnerOs, buildRunnerArch }) => ({ id, runner: buildRunner, arch, runnerOs: buildRunnerOs, runnerArch: buildRunnerArch, smokeInBuild: SMOKE_IN_BUILD.has(id) })) }; }
 export function githubSmokeMatrix() {
 	return { include: BUN_TARGETS.filter(({ os }) => os !== "freebsd").map(({ id: target, runner, executor, containerImage }) => ({ target, runner, executor, ...(containerImage ? { containerImage } : {}) })) };
 }
@@ -182,7 +185,8 @@ if (process.argv[1] && isMainModulePath(fileURLToPath(import.meta.url), process.
 	else if (command === "--ids") process.stdout.write(`${BUN_TARGET_IDS.join("\n")}\n`);
 	else if (command === "--matrix") process.stdout.write(JSON.stringify(githubBuildMatrix()));
 	else if (command === "--smoke-matrix") process.stdout.write(JSON.stringify(githubSmokeMatrix()));
+	else if (command === "--acceptance-matrix") process.stdout.write(JSON.stringify({ include: githubSmokeMatrix().include.filter(({ target }) => !SMOKE_IN_BUILD.has(target)) }));
 	else if (command === "--build-flags") process.stdout.write(`${bunBuildFlags(id).join("\n")}\n`);
 	else if (command === "--get" && id && field) { const value = bunTarget(id)[field]; if (value === undefined) process.exitCode = 2; else process.stdout.write(String(value)); }
-	else throw new Error("Usage: bun-targets.mjs --ids | --matrix | --smoke-matrix | --build-flags [target] | --get <target> <field>");
+	else throw new Error("Usage: bun-targets.mjs --ids | --matrix | --smoke-matrix | --acceptance-matrix | --build-flags [target] | --get <target> <field>");
 }
