@@ -139,6 +139,7 @@ PATCH_ORDER=(
 	retry-error-presentation
 	message-origin
 	model-thinking-sort
+	zai-pricing-test-fixture
 	env-native-test-fixtures
 	chord-sync-test-timeout
 	preserve-tool-arguments-json
