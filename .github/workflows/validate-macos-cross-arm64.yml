@@ -79,18 +79,19 @@ jobs:
       - run: npm run hydrate:model-data
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: cross-probe-common-model-data
+          name: darwin-arm64-common-model-data
           path: packages/ai/src/providers/data
           if-no-files-found: error
           overwrite: true
           retention-days: 7
+          include-hidden-files: true
       - &a4
         name: Build workspace from the common offline catalog
         shell: bash
         run: |-
           set -euo pipefail
-          (cd packages/ai/src/providers/data && shasum -a 256 *.json)
-          node scripts/lib/bun-targets.mjs --build-flags darwin-arm64 | grep -Fx -- --bytecode
+          (cd packages/ai/src/providers/data && shasum -a 256 .manifest.json *.json)
+          node scripts/lib/bun-targets.mjs --build-flags "${{ matrix.id }}" | grep -Fx -- --bytecode
           npm run build:offline
       - &a5
         name: Build one canonical production target
@@ -176,7 +177,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
-          name: cross-probe-common-model-data
+          name: darwin-arm64-common-model-data
           path: packages/ai/src/providers/data
       - *a4
       - *a5
@@ -242,7 +243,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
-          name: cross-probe-common-model-data
+          name: darwin-arm64-common-model-data
           path: packages/ai/src/providers/data
       - *a4
       - *a5
@@ -254,7 +255,7 @@ jobs:
         with:
           name: darwin-arm64-linux-second
           path: ${{ runner.temp }}/linux-second
-      - name: Accept native on Apple Silicon
+      - name: Accept native on native macOS
         if: "!cancelled() && steps.build.outcome == 'success'"
         shell: bash
         env:
@@ -267,7 +268,7 @@ jobs:
           shasum -a 256 "$RUNNER_TEMP/target/pi-darwin-arm64"
           node scripts/smoke-binary-release.mjs "$RUNNER_TEMP/target/pi-darwin-arm64" darwin-arm64 "$RELEASE_VERSION" "$RUNNER_TEMP/comparison/native/smoke.json"
           node scripts/e2e-embedded-package-manager.mjs "$RUNNER_TEMP/target/pi-darwin-arm64" "$RUNNER_TEMP/comparison/native/packages"
-      - name: Accept linux-first on Apple Silicon
+      - name: Accept linux-first on native macOS
         if: "!cancelled() && steps.build.outcome == 'success'"
         shell: bash
         env:
@@ -280,7 +281,7 @@ jobs:
           shasum -a 256 "$RUNNER_TEMP/linux-first/pi-darwin-arm64"
           node scripts/smoke-binary-release.mjs "$RUNNER_TEMP/linux-first/pi-darwin-arm64" darwin-arm64 "$RELEASE_VERSION" "$RUNNER_TEMP/comparison/linux-first/smoke.json"
           node scripts/e2e-embedded-package-manager.mjs "$RUNNER_TEMP/linux-first/pi-darwin-arm64" "$RUNNER_TEMP/comparison/linux-first/packages"
-      - name: Accept linux-second on Apple Silicon
+      - name: Accept linux-second on native macOS
         if: "!cancelled() && steps.build.outcome == 'success'"
         shell: bash
         env:
