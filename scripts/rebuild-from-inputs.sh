@@ -135,6 +135,7 @@ PATCH_ORDER=(
 	session-compression
 	compact-input-dock
 	responsive-selectors
+	slash-command-argument-completion
 	thinking-preview
 	retry-error-presentation
 	message-origin
