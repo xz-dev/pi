@@ -64,7 +64,8 @@ export function buildProcward({ root = repoRoot, directory = packageDir, target,
 		const triple = target ?? env.CARGO_BUILD_TARGET;
 		const vendor = join(root, "vendor/procward");
 		const targetDir = resolve(root, env.CARGO_TARGET_DIR || join(vendor, "target"));
-		const args = ["build", "--manifest-path", join(vendor, "Cargo.toml"), "--release", "--locked", "--target-dir", targetDir];
+		const crossDarwinProbe = env.PI_XZ_DARWIN_CROSS_PROBE === "1" && process.platform === "linux" && triple?.endsWith("-apple-darwin");
+		const args = [crossDarwinProbe ? "zigbuild" : "build", "--manifest-path", join(vendor, "Cargo.toml"), "--release", "--locked", "--target-dir", targetDir];
 		if (triple) args.push("--target", triple);
 		if (offline) args.push("--offline");
 		// Cargo owns incremental validation of current sources/target; never reuse staged binaries.

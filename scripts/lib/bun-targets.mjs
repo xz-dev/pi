@@ -39,7 +39,8 @@ function currentBuildHost() {
 /** Bytecode is safe only when compilation runs on the target OS and architecture. */
 export function bunBuildFlags(id, buildHost = currentBuildHost()) {
 	const target = bunTarget(id);
-	if (target.os !== buildHost.os || target.arch !== buildHost.arch) return BUN_BUILD_FLAGS.filter((flag) => flag !== "--bytecode");
+	const crossDarwinProbe = process.env.PI_XZ_DARWIN_CROSS_PROBE === "1" && buildHost.os === "linux" && target.os === "darwin";
+	if (!crossDarwinProbe && (target.os !== buildHost.os || target.arch !== buildHost.arch)) return BUN_BUILD_FLAGS.filter((flag) => flag !== "--bytecode");
 	return BUN_BUILD_FLAGS;
 }
 export const SMOKE_LIMITS = Object.freeze({
