@@ -84,12 +84,13 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 7
+          include-hidden-files: true
       - &a4
         name: Build workspace from the common offline catalog
         shell: bash
         run: |-
           set -euo pipefail
-          (cd packages/ai/src/providers/data && shasum -a 256 *.json)
+          (cd packages/ai/src/providers/data && shasum -a 256 .manifest.json *.json)
           node scripts/lib/bun-targets.mjs --build-flags "${{ matrix.id }}" | grep -Fx -- --bytecode
           npm run build:offline
       - &a5
@@ -369,6 +370,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 7
+          include-hidden-files: true
       - *a4
       - *a5
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
