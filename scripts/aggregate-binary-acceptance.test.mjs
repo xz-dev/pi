@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { passedOwnerRows } from "./fixtures/owner-lifecycle.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -111,6 +111,38 @@ test("aggregator accepts exact authoritative target descriptors", () => {
 			value.manifest,
 			value.output,
 		]);
+	} finally {
+		rmSync(value.root, { recursive: true, force: true });
+	}
+});
+
+test("aggregation requires the ARM64 build job's record to identify the packaged executable", () => {
+	const value = fixture();
+	try {
+		const target = "darwin-arm64";
+		const recordFile = `${target}.json`;
+		const artifact = join(value.records, `github-release-smoke-${"b".repeat(40)}-${target}`);
+		mkdirSync(artifact);
+		const recordPath = join(artifact, recordFile);
+		renameSync(join(value.records, recordFile), recordPath);
+		const original = JSON.parse(readFileSync(recordPath, "utf8"));
+		const pass = runAggregator(value);
+		assert.equal(pass.status, 0, pass.stderr);
+		const acceptance = JSON.parse(readFileSync(value.output, "utf8"));
+		assert.deepEqual(acceptance.targets.find((record) => record.target === target).asset, original.asset);
+		rmSync(value.output);
+		for (const [field, wrong] of [["file", "pi-different"], ["bytes", original.asset.bytes + 1], ["sha256", "0".repeat(64)]]) {
+			writeFileSync(recordPath, JSON.stringify({ ...original, asset: { ...original.asset, [field]: wrong } }));
+			const result = runAggregator(value);
+			assert.notEqual(result.status, 0);
+			assert.match(result.stderr, /darwin-arm64 asset identity mismatch/);
+			assert.ok(!existsSync(value.output));
+		}
+		rmSync(recordPath);
+		const missing = runAggregator(value);
+		assert.notEqual(missing.status, 0);
+		assert.match(missing.stderr, /expected exactly 14 smoke records, found 13/);
+		assert.ok(!existsSync(value.output));
 	} finally {
 		rmSync(value.root, { recursive: true, force: true });
 	}
