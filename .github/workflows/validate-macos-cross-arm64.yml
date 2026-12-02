@@ -70,7 +70,7 @@ jobs:
             xcrun --sdk macosx --show-sdk-version
           else
             test -z "${SDKROOT:-}"
-            cargo zigbuild --version
+            cargo-zigbuild --version
             zig env
             zig_bin=$(readlink -f "$(command -v zig)")
             shasum -a 256 "$zig_bin" "$(dirname "$zig_bin")/lib/libc/darwin/libSystem.tbd"
@@ -168,7 +168,7 @@ jobs:
             xcrun --sdk macosx --show-sdk-version
           else
             test -z "${SDKROOT:-}"
-            cargo zigbuild --version
+            cargo-zigbuild --version
             zig env
             zig_bin=$(readlink -f "$(command -v zig)")
             shasum -a 256 "$zig_bin" "$(dirname "$zig_bin")/lib/libc/darwin/libSystem.tbd"
@@ -234,7 +234,7 @@ jobs:
             xcrun --sdk macosx --show-sdk-version
           else
             test -z "${SDKROOT:-}"
-            cargo zigbuild --version
+            cargo-zigbuild --version
             zig env
             zig_bin=$(readlink -f "$(command -v zig)")
             shasum -a 256 "$zig_bin" "$(dirname "$zig_bin")/lib/libc/darwin/libSystem.tbd"
