@@ -38,6 +38,10 @@ export default function (pi) {
 			baseUrl: model.baseUrl,
 		})),
 	});
+	pi.on("tool_execution_end", (event) => {
+		if (event.toolName === "installed_owner_probe" && event.isError)
+			process.stderr.write(`[DEBUG-installed-owner] ${JSON.stringify(event.result)}\n`);
+	});
 	pi.registerTool({
 		name: "installed_owner_probe",
 		label: "Installed owner acceptance",

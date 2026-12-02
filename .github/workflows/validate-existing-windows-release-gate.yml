@@ -14,12 +14,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: windows-x64-baseline
-            runner: windows-2022
-            artifact: "15555858298"
           - target: windows-x64-modern
             runner: windows-2025
             artifact: "15556408280"
+            replica: 1
+          - target: windows-x64-modern
+            runner: windows-2025
+            artifact: "15556408280"
+            replica: 2
+          - target: windows-x64-modern
+            runner: windows-2025
+            artifact: "15556408280"
+            replica: 3
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -51,12 +57,15 @@ jobs:
         run: |-
           set -euo pipefail
           test "$(git rev-parse HEAD)" = '28f29724e846772a6c6017cdc686f1059b9e60a0'
+          probe=scripts/fixtures/owner/installed-probe.mjs
+          git show "$GITHUB_SHA:$probe" > "$probe"
+          test "$(git diff --name-only)" = "$probe"
           mkdir -p "$RUNNER_TEMP/smoke-record"
           node scripts/smoke-binary-release.mjs "$RUNNER_TEMP/target/pi-${{ matrix.target }}.exe" '${{ matrix.target }}' 1.7.0-xz.448.1.g28f29724 "$RUNNER_TEMP/smoke-record/${{ matrix.target }}.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
-          name: smoke-diagnostics-${{ github.sha }}-${{ matrix.target }}
+          name: smoke-diagnostics-${{ github.sha }}-${{ matrix.target }}-${{ matrix.replica }}
           path: ${{ runner.temp }}/smoke-record
           if-no-files-found: ignore
           overwrite: true
