@@ -59,13 +59,14 @@ function assertTaskShape(task, toolCallId) {
 }
 
 async function leafPid(directory) {
-	const file = join(directory, "leaf.pid");
+	const ready = join(directory, "ready");
 	const deadline = performance.now() + 10000;
-	while (!existsSync(file)) {
-		assert(performance.now() < deadline, "owned workload did not write its leaf PID");
+	// The worker publishes ready only after the PID file's write has completed.
+	while (!existsSync(ready)) {
+		assert(performance.now() < deadline, "owned workload did not publish its leaf PID");
 		await delay(2);
 	}
-	const pid = Number(readFileSync(file, "utf8"));
+	const pid = Number(readFileSync(join(directory, "leaf.pid"), "utf8"));
 	assert(Number.isSafeInteger(pid) && pid > 0, "owned workload wrote an invalid leaf PID");
 	return pid;
 }
