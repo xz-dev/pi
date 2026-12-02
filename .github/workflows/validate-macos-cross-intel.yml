@@ -1,0 +1,567 @@
+name: Verify Linux to macOS Intel cross build
+on:
+  push:
+    branches:
+      - verify/macos-cross-intel-20261202
+permissions: {}
+jobs:
+  baseline-linux-first:
+    if: github.repository == 'xz-dev/pi'
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - id: darwin-x64-baseline
+            arch: x64
+            runnerOs: Linux
+            runnerArch: X64
+    permissions:
+      contents: read
+    env:
+      PROCWARD: "1"
+      MACOSX_DEPLOYMENT_TARGET: "10.12"
+      PI_XZ_DARWIN_CROSS_PROBE: "1"
+    steps:
+      - &a1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22.23.5
+      - &a2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: 1.100.1
+      - &a3
+        name: Install the canonical target's Rust standard library
+        shell: bash
+        run: rustup target add "$(node scripts/lib/bun-targets.mjs --get '${{ matrix.id }}' cargoTarget)"
+      - name: Assert expected OS and architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS" = '${{ matrix.runnerOs }}'
+          test "$RUNNER_ARCH" = '${{ matrix.runnerArch }}'
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: 0.17.1
+      - name: Install pinned Darwin cross linker
+        shell: bash
+        run: |-
+          cargo install --locked --root "$RUNNER_TEMP/zigbuild" --version 0.24.1 cargo-zigbuild
+          echo "$RUNNER_TEMP/zigbuild/bin" >> "$GITHUB_PATH"
+      - name: Record pinned build inputs
+        shell: bash
+        run: |-
+          set -euo pipefail
+          test "$(bun --version)" = 1.4.5
+          node --version
+          bun --revision
+          rustc -vV
+          shasum -a 256 package-lock.json vendor/procward/Cargo.lock
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            xcodebuild -version
+            xcrun --sdk macosx --show-sdk-version
+          else
+            test -z "${SDKROOT:-}"
+            cargo-zigbuild --version
+            zig env
+            zig_bin=$(readlink -f "$(command -v zig)")
+            shasum -a 256 "$zig_bin" "$(dirname "$zig_bin")/lib/libc/darwin/libSystem.tbd"
+          fi
+      - run: npm ci --ignore-scripts
+      - run: npm run hydrate:model-data
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: darwin-x64-baseline-common-model-data
+          path: packages/ai/src/providers/data
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+      - &a4
+        name: Build workspace from the common offline catalog
+        shell: bash
+        run: |-
+          set -euo pipefail
+          (cd packages/ai/src/providers/data && shasum -a 256 *.json)
+          node scripts/lib/bun-targets.mjs --build-flags "${{ matrix.id }}" | grep -Fx -- --bytecode
+          npm run build:offline
+      - &a5
+        name: Build one canonical production target
+        id: build
+        shell: bash
+        env:
+          NODE_ENV: production
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./packages/coding-agent/package.json").version + "-xz." + process.env.GITHUB_RUN_NUMBER + ".1.g" + process.env.GITHUB_SHA.slice(0, 8)')
+          args=(--skip-install --skip-deps --skip-build --platform '${{ matrix.id }}' --out "$RUNNER_TEMP/target" --distribution-version "$version")
+          if [[ '${{ matrix.id }}' == windows-* ]]; then args+=(--hydrate-target-deps); fi
+          if [[ '${{ matrix.id }}' == *-musl* ]]; then args+=(--clipboard-musl-dir "$RUNNER_TEMP/clipboard-musl"); fi
+          scripts/build-binaries.sh "${args[@]}"
+          test "$(find "$RUNNER_TEMP/target" -maxdepth 1 -type f -name 'pi-*' | wc -l)" -eq 1
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: darwin-x64-baseline-linux-first
+          path: ${{ runner.temp }}/target/pi-darwin-x64-baseline
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+  baseline-linux-second:
+    needs: baseline-linux-first
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - id: darwin-x64-baseline
+            arch: x64
+            runnerOs: Linux
+            runnerArch: X64
+    permissions:
+      contents: read
+    env:
+      PROCWARD: "1"
+      MACOSX_DEPLOYMENT_TARGET: "10.12"
+      PI_XZ_DARWIN_CROSS_PROBE: "1"
+    steps:
+      - *a1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22.23.5
+      - *a2
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: 1.100.1
+      - *a3
+      - name: Assert expected OS and architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS" = '${{ matrix.runnerOs }}'
+          test "$RUNNER_ARCH" = '${{ matrix.runnerArch }}'
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: 0.17.1
+      - name: Install pinned Darwin cross linker
+        shell: bash
+        run: |-
+          cargo install --locked --root "$RUNNER_TEMP/zigbuild" --version 0.24.1 cargo-zigbuild
+          echo "$RUNNER_TEMP/zigbuild/bin" >> "$GITHUB_PATH"
+      - name: Record pinned build inputs
+        shell: bash
+        run: |-
+          set -euo pipefail
+          test "$(bun --version)" = 1.4.5
+          node --version
+          bun --revision
+          rustc -vV
+          shasum -a 256 package-lock.json vendor/procward/Cargo.lock
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            xcodebuild -version
+            xcrun --sdk macosx --show-sdk-version
+          else
+            test -z "${SDKROOT:-}"
+            cargo-zigbuild --version
+            zig env
+            zig_bin=$(readlink -f "$(command -v zig)")
+            shasum -a 256 "$zig_bin" "$(dirname "$zig_bin")/lib/libc/darwin/libSystem.tbd"
+          fi
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: darwin-x64-baseline-common-model-data
+          path: packages/ai/src/providers/data
+      - *a4
+      - *a5
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: darwin-x64-baseline-linux-second
+          path: ${{ runner.temp }}/target/pi-darwin-x64-baseline
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+  baseline-native-compare:
+    needs:
+      - baseline-linux-first
+      - baseline-linux-second
+    runs-on: macos-15-intel
+    strategy:
+      matrix:
+        include:
+          - id: darwin-x64-baseline
+            arch: x64
+            runnerOs: macOS
+            runnerArch: X64
+    permissions:
+      contents: read
+    env:
+      PROCWARD: "1"
+      MACOSX_DEPLOYMENT_TARGET: "10.12"
+    steps:
+      - *a1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22.23.5
+      - *a2
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: 1.100.1
+      - *a3
+      - name: Assert expected OS and architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS" = '${{ matrix.runnerOs }}'
+          test "$RUNNER_ARCH" = '${{ matrix.runnerArch }}'
+      - name: Record pinned build inputs
+        shell: bash
+        run: |-
+          set -euo pipefail
+          test "$(bun --version)" = 1.4.5
+          node --version
+          bun --revision
+          rustc -vV
+          shasum -a 256 package-lock.json vendor/procward/Cargo.lock
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            xcodebuild -version
+            xcrun --sdk macosx --show-sdk-version
+          else
+            test -z "${SDKROOT:-}"
+            cargo-zigbuild --version
+            zig env
+            zig_bin=$(readlink -f "$(command -v zig)")
+            shasum -a 256 "$zig_bin" "$(dirname "$zig_bin")/lib/libc/darwin/libSystem.tbd"
+          fi
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: darwin-x64-baseline-common-model-data
+          path: packages/ai/src/providers/data
+      - *a4
+      - *a5
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: darwin-x64-baseline-linux-first
+          path: ${{ runner.temp }}/linux-first
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: darwin-x64-baseline-linux-second
+          path: ${{ runner.temp }}/linux-second
+      - name: Accept native on native macOS
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        shell: bash
+        env:
+          PI_XZ_EXECUTOR: native
+          RELEASE_VERSION: ${{ steps.build.outputs.version }}
+        run: |-
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/comparison/native"
+          chmod +x "$RUNNER_TEMP/target/pi-darwin-x64-baseline"
+          shasum -a 256 "$RUNNER_TEMP/target/pi-darwin-x64-baseline"
+          node scripts/smoke-binary-release.mjs "$RUNNER_TEMP/target/pi-darwin-x64-baseline" darwin-x64-baseline "$RELEASE_VERSION" "$RUNNER_TEMP/comparison/native/smoke.json"
+          node scripts/e2e-embedded-package-manager.mjs "$RUNNER_TEMP/target/pi-darwin-x64-baseline" "$RUNNER_TEMP/comparison/native/packages"
+      - name: Accept linux-first on native macOS
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        shell: bash
+        env:
+          PI_XZ_EXECUTOR: native
+          RELEASE_VERSION: ${{ steps.build.outputs.version }}
+        run: |-
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/comparison/linux-first"
+          chmod +x "$RUNNER_TEMP/linux-first/pi-darwin-x64-baseline"
+          shasum -a 256 "$RUNNER_TEMP/linux-first/pi-darwin-x64-baseline"
+          node scripts/smoke-binary-release.mjs "$RUNNER_TEMP/linux-first/pi-darwin-x64-baseline" darwin-x64-baseline "$RELEASE_VERSION" "$RUNNER_TEMP/comparison/linux-first/smoke.json"
+          node scripts/e2e-embedded-package-manager.mjs "$RUNNER_TEMP/linux-first/pi-darwin-x64-baseline" "$RUNNER_TEMP/comparison/linux-first/packages"
+      - name: Accept linux-second on native macOS
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        shell: bash
+        env:
+          PI_XZ_EXECUTOR: native
+          RELEASE_VERSION: ${{ steps.build.outputs.version }}
+        run: |-
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/comparison/linux-second"
+          chmod +x "$RUNNER_TEMP/linux-second/pi-darwin-x64-baseline"
+          shasum -a 256 "$RUNNER_TEMP/linux-second/pi-darwin-x64-baseline"
+          node scripts/smoke-binary-release.mjs "$RUNNER_TEMP/linux-second/pi-darwin-x64-baseline" darwin-x64-baseline "$RELEASE_VERSION" "$RUNNER_TEMP/comparison/linux-second/smoke.json"
+          node scripts/e2e-embedded-package-manager.mjs "$RUNNER_TEMP/linux-second/pi-darwin-x64-baseline" "$RUNNER_TEMP/comparison/linux-second/packages"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: darwin-x64-baseline-native-comparison
+          path: ${{ runner.temp }}/comparison
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
+        if: always()
+  modern-linux-first:
+    if: github.repository == 'xz-dev/pi'
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - id: darwin-x64-modern
+            arch: x64
+            runnerOs: Linux
+            runnerArch: X64
+    permissions:
+      contents: read
+    env:
+      PROCWARD: "1"
+      MACOSX_DEPLOYMENT_TARGET: "10.12"
+      PI_XZ_DARWIN_CROSS_PROBE: "1"
+    steps:
+      - *a1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22.23.5
+      - *a2
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: 1.100.1
+      - *a3
+      - name: Assert expected OS and architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS" = '${{ matrix.runnerOs }}'
+          test "$RUNNER_ARCH" = '${{ matrix.runnerArch }}'
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: 0.17.1
+      - name: Install pinned Darwin cross linker
+        shell: bash
+        run: |-
+          cargo install --locked --root "$RUNNER_TEMP/zigbuild" --version 0.24.1 cargo-zigbuild
+          echo "$RUNNER_TEMP/zigbuild/bin" >> "$GITHUB_PATH"
+      - name: Record pinned build inputs
+        shell: bash
+        run: |-
+          set -euo pipefail
+          test "$(bun --version)" = 1.4.5
+          node --version
+          bun --revision
+          rustc -vV
+          shasum -a 256 package-lock.json vendor/procward/Cargo.lock
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            xcodebuild -version
+            xcrun --sdk macosx --show-sdk-version
+          else
+            test -z "${SDKROOT:-}"
+            cargo-zigbuild --version
+            zig env
+            zig_bin=$(readlink -f "$(command -v zig)")
+            shasum -a 256 "$zig_bin" "$(dirname "$zig_bin")/lib/libc/darwin/libSystem.tbd"
+          fi
+      - run: npm ci --ignore-scripts
+      - run: npm run hydrate:model-data
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: darwin-x64-modern-common-model-data
+          path: packages/ai/src/providers/data
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+      - *a4
+      - *a5
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: darwin-x64-modern-linux-first
+          path: ${{ runner.temp }}/target/pi-darwin-x64-modern
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+  modern-linux-second:
+    needs: modern-linux-first
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - id: darwin-x64-modern
+            arch: x64
+            runnerOs: Linux
+            runnerArch: X64
+    permissions:
+      contents: read
+    env:
+      PROCWARD: "1"
+      MACOSX_DEPLOYMENT_TARGET: "10.12"
+      PI_XZ_DARWIN_CROSS_PROBE: "1"
+    steps:
+      - *a1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22.23.5
+      - *a2
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: 1.100.1
+      - *a3
+      - name: Assert expected OS and architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS" = '${{ matrix.runnerOs }}'
+          test "$RUNNER_ARCH" = '${{ matrix.runnerArch }}'
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: 0.17.1
+      - name: Install pinned Darwin cross linker
+        shell: bash
+        run: |-
+          cargo install --locked --root "$RUNNER_TEMP/zigbuild" --version 0.24.1 cargo-zigbuild
+          echo "$RUNNER_TEMP/zigbuild/bin" >> "$GITHUB_PATH"
+      - name: Record pinned build inputs
+        shell: bash
+        run: |-
+          set -euo pipefail
+          test "$(bun --version)" = 1.4.5
+          node --version
+          bun --revision
+          rustc -vV
+          shasum -a 256 package-lock.json vendor/procward/Cargo.lock
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            xcodebuild -version
+            xcrun --sdk macosx --show-sdk-version
+          else
+            test -z "${SDKROOT:-}"
+            cargo-zigbuild --version
+            zig env
+            zig_bin=$(readlink -f "$(command -v zig)")
+            shasum -a 256 "$zig_bin" "$(dirname "$zig_bin")/lib/libc/darwin/libSystem.tbd"
+          fi
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: darwin-x64-modern-common-model-data
+          path: packages/ai/src/providers/data
+      - *a4
+      - *a5
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: darwin-x64-modern-linux-second
+          path: ${{ runner.temp }}/target/pi-darwin-x64-modern
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+  modern-native-compare:
+    needs:
+      - modern-linux-first
+      - modern-linux-second
+    runs-on: macos-15-intel
+    strategy:
+      matrix:
+        include:
+          - id: darwin-x64-modern
+            arch: x64
+            runnerOs: macOS
+            runnerArch: X64
+    permissions:
+      contents: read
+    env:
+      PROCWARD: "1"
+      MACOSX_DEPLOYMENT_TARGET: "10.12"
+    steps:
+      - *a1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22.23.5
+      - *a2
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: 1.100.1
+      - *a3
+      - name: Assert expected OS and architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS" = '${{ matrix.runnerOs }}'
+          test "$RUNNER_ARCH" = '${{ matrix.runnerArch }}'
+      - name: Record pinned build inputs
+        shell: bash
+        run: |-
+          set -euo pipefail
+          test "$(bun --version)" = 1.4.5
+          node --version
+          bun --revision
+          rustc -vV
+          shasum -a 256 package-lock.json vendor/procward/Cargo.lock
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            xcodebuild -version
+            xcrun --sdk macosx --show-sdk-version
+          else
+            test -z "${SDKROOT:-}"
+            cargo-zigbuild --version
+            zig env
+            zig_bin=$(readlink -f "$(command -v zig)")
+            shasum -a 256 "$zig_bin" "$(dirname "$zig_bin")/lib/libc/darwin/libSystem.tbd"
+          fi
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: darwin-x64-modern-common-model-data
+          path: packages/ai/src/providers/data
+      - *a4
+      - *a5
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: darwin-x64-modern-linux-first
+          path: ${{ runner.temp }}/linux-first
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: darwin-x64-modern-linux-second
+          path: ${{ runner.temp }}/linux-second
+      - name: Accept native on native macOS
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        shell: bash
+        env:
+          PI_XZ_EXECUTOR: native
+          RELEASE_VERSION: ${{ steps.build.outputs.version }}
+        run: |-
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/comparison/native"
+          chmod +x "$RUNNER_TEMP/target/pi-darwin-x64-modern"
+          shasum -a 256 "$RUNNER_TEMP/target/pi-darwin-x64-modern"
+          node scripts/smoke-binary-release.mjs "$RUNNER_TEMP/target/pi-darwin-x64-modern" darwin-x64-modern "$RELEASE_VERSION" "$RUNNER_TEMP/comparison/native/smoke.json"
+          node scripts/e2e-embedded-package-manager.mjs "$RUNNER_TEMP/target/pi-darwin-x64-modern" "$RUNNER_TEMP/comparison/native/packages"
+      - name: Accept linux-first on native macOS
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        shell: bash
+        env:
+          PI_XZ_EXECUTOR: native
+          RELEASE_VERSION: ${{ steps.build.outputs.version }}
+        run: |-
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/comparison/linux-first"
+          chmod +x "$RUNNER_TEMP/linux-first/pi-darwin-x64-modern"
+          shasum -a 256 "$RUNNER_TEMP/linux-first/pi-darwin-x64-modern"
+          node scripts/smoke-binary-release.mjs "$RUNNER_TEMP/linux-first/pi-darwin-x64-modern" darwin-x64-modern "$RELEASE_VERSION" "$RUNNER_TEMP/comparison/linux-first/smoke.json"
+          node scripts/e2e-embedded-package-manager.mjs "$RUNNER_TEMP/linux-first/pi-darwin-x64-modern" "$RUNNER_TEMP/comparison/linux-first/packages"
+      - name: Accept linux-second on native macOS
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        shell: bash
+        env:
+          PI_XZ_EXECUTOR: native
+          RELEASE_VERSION: ${{ steps.build.outputs.version }}
+        run: |-
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/comparison/linux-second"
+          chmod +x "$RUNNER_TEMP/linux-second/pi-darwin-x64-modern"
+          shasum -a 256 "$RUNNER_TEMP/linux-second/pi-darwin-x64-modern"
+          node scripts/smoke-binary-release.mjs "$RUNNER_TEMP/linux-second/pi-darwin-x64-modern" darwin-x64-modern "$RELEASE_VERSION" "$RUNNER_TEMP/comparison/linux-second/smoke.json"
+          node scripts/e2e-embedded-package-manager.mjs "$RUNNER_TEMP/linux-second/pi-darwin-x64-modern" "$RUNNER_TEMP/comparison/linux-second/packages"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: darwin-x64-modern-native-comparison
+          path: ${{ runner.temp }}/comparison
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
+        if: always()
