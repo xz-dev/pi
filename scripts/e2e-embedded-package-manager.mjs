@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Linux installed-tree acceptance. The controller may use Node/Bun; Pi children
+// Installed-tree acceptance on Linux and macOS. The controller may use Node/Bun; Pi children
 // receive an isolated HOME and PATH with no external JavaScript runtime.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 
 const [entryArg, receiptArg, mode] = process.argv.slice(2);
 assert.ok(mode === undefined || mode === "--dependencies-only", "unknown acceptance mode");
-assert.equal(process.platform, "linux", "this acceptance gate covers Linux only");
+assert.ok(process.platform === "linux" || process.platform === "darwin", "this acceptance gate covers Linux and macOS only");
 assert.ok(entryArg && receiptArg, "Usage: e2e-embedded-package-manager.mjs <public-pi> <fresh-receipt-dir>");
 const entry = realpathSync(entryArg);
 const root = resolve(receiptArg);
