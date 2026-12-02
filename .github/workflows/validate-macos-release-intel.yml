@@ -1,0 +1,124 @@
+name: Verify macOS Intel combined release jobs
+on:
+  push:
+    branches:
+      - verify/macos-release-intel-20261202
+permissions: {}
+jobs:
+  build-target:
+    if: github.repository == 'xz-dev/pi'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: darwin-x64-baseline
+            runner: macos-15-intel
+            arch: x64
+            runnerOs: macOS
+            runnerArch: X64
+            smokeInBuild: true
+          - id: darwin-x64-modern
+            runner: macos-15-intel
+            arch: x64
+            runnerOs: macOS
+            runnerArch: X64
+            smokeInBuild: true
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: ^22.22.2
+          cache: npm
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: 0.15.2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+      - name: Install the canonical target's Rust standard library
+        shell: bash
+        run: rustup target add "$(node scripts/lib/bun-targets.mjs --get '${{ matrix.id }}' cargoTarget)"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: vendor/procward
+          cache-on-failure: false
+      - name: Assert native build runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS" = '${{ matrix.runnerOs }}'
+          test "$RUNNER_ARCH" = '${{ matrix.runnerArch }}'
+      - run: npm ci --ignore-scripts
+      - run: npm run hydrate:model-data && npm run build
+      - name: Stage upstream musl clipboard helper and provenance
+        if: contains(matrix.id, '-musl')
+        shell: bash
+        run: scripts/build-musl-clipboard.sh "$RUNNER_TEMP/clipboard-musl" '${{ matrix.arch }}'
+      - name: Build one canonical production target
+        id: build
+        shell: bash
+        env:
+          NODE_ENV: production
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./packages/coding-agent/package.json").version + "-xz." + process.env.GITHUB_RUN_NUMBER + ".1.g" + process.env.GITHUB_SHA.slice(0, 8)')
+          args=(--skip-install --skip-deps --skip-build --platform '${{ matrix.id }}' --out "$RUNNER_TEMP/target" --distribution-version "$version")
+          if [[ '${{ matrix.id }}' == windows-* ]]; then args+=(--hydrate-target-deps); fi
+          if [[ '${{ matrix.id }}' == *-musl* ]]; then args+=(--clipboard-musl-dir "$RUNNER_TEMP/clipboard-musl"); fi
+          scripts/build-binaries.sh "${args[@]}"
+          test "$(find "$RUNNER_TEMP/target" -maxdepth 1 -type f -name 'pi-*' | wc -l)" -eq 1
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Execute isolated native smoke on the build runner
+        if: matrix.smokeInBuild
+        shell: bash
+        env:
+          PI_XZ_EXECUTOR: native
+          RELEASE_VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/smoke-record"
+          node scripts/smoke-binary-release.mjs "$RUNNER_TEMP/target/pi-${{ matrix.id }}" '${{ matrix.id }}' "$RELEASE_VERSION" "$RUNNER_TEMP/smoke-record/${{ matrix.id }}.json"
+      - name: Verify real installed extension packages without external runtimes
+        if: matrix.smokeInBuild
+        shell: bash
+        run: node scripts/e2e-embedded-package-manager.mjs "$RUNNER_TEMP/target/pi-${{ matrix.id }}" "$RUNNER_TEMP/package-manager-evidence"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: matrix.smokeInBuild
+        with:
+          name: github-release-smoke-${{ github.sha }}-${{ matrix.id }}
+          path: ${{ runner.temp }}/smoke-record/${{ matrix.id }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always() && matrix.smokeInBuild
+        with:
+          name: smoke-diagnostics-${{ github.sha }}-${{ matrix.id }}
+          path: ${{ runner.temp }}/smoke-record/${{ matrix.id }}.json.diagnostics
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 30
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always() && matrix.smokeInBuild
+        with:
+          name: embedded-package-manager-${{ github.sha }}-${{ matrix.id }}
+          path: |
+            ${{ runner.temp }}/package-manager-evidence/receipt.json
+            ${{ runner.temp }}/package-manager-evidence/*.log
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 14
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: github-release-target-${{ github.sha }}-${{ matrix.id }}
+          path: ${{ runner.temp }}/target/pi-*
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
