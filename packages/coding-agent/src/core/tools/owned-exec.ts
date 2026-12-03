@@ -94,7 +94,7 @@ export function prepareOwnedSpawn(options: OwnedExecOptions, command: string, ar
 	};
 	const confirmed = () => !invalid && started && primaryReported && cleanupReported && transportEnded && childClosed;
 	const settle = (expired = false) => {
-		if (settled || (!expired && !childClosed)) return;
+		if (settled || (!expired && (!childClosed || (!invalid && !transportEnded)))) return;
 		settled = true;
 		if (reapTimer) clearTimeout(reapTimer);
 		const unconfirmed = !confirmed();
@@ -148,6 +148,8 @@ export function prepareOwnedSpawn(options: OwnedExecOptions, command: string, ar
 			child.once("error", () => invalidate());
 			child.once("close", () => {
 				childClosed = true;
+				// Bun on Windows can report process close before fd 3 has drained.
+				if (!transportEnded && !invalid) armReapDeadline();
 				settle();
 			});
 			const endpoint = child.stdio[3];

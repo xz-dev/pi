@@ -83,6 +83,16 @@ describe.skipIf(process.platform === "win32")("procward task control adapter", (
 		expect(registry.list()).toEqual([]);
 	});
 
+	test("helper close alone does not settle cancellation before cleanup and control EOF", async () => {
+		const { owned, registry, child } = fixture("PROCWARD/1 C kernel\n", true, 7);
+		expect(await owned.primaryExit).toBe(7);
+		const cancellation = owned.cancel();
+		// Reproduce Bun Windows' native ordering before the peer answers CANCEL.
+		child.emit("close", 7, null);
+		expect(await cancellation).toEqual({ exitCode: 7, scope: "kernel", unconfirmed: false });
+		expect(registry.list()).toEqual([]);
+	});
+
 	test("missing completion evidence is bounded after X", async () => {
 		vi.useFakeTimers();
 		try {
