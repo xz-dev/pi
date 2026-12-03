@@ -131,11 +131,16 @@ pub fn run_owned(
     let mut owner_lost = false;
     let mut paused = false;
     let mut waiting_resume = false;
+    #[cfg(target_os = "macos")]
+    let mut wakeups = crate::inventory::Wakeups::new(terminal.is_none());
     let observed = (|| -> io::Result<()> {
         loop {
             if !paused && let Some(terminal) = &mut terminal {
                 terminal.pump()?;
             }
+            #[cfg(target_os = "macos")]
+            wakeups.refresh(&mut inventory, false)?;
+            #[cfg(not(target_os = "macos"))]
             inventory.refresh()?;
             let (alive, acknowledged) = crate::owner::lease_state(lease)?;
             if acknowledged {
@@ -193,7 +198,16 @@ pub fn run_owned(
                 && children()?.is_empty()
                 && inventory.settled()?
             {
+                #[cfg(not(target_os = "macos"))]
                 return Ok(());
+                #[cfg(target_os = "macos")]
+                {
+                    // A skipped or event-triggered scan is not completion evidence.
+                    inventory.refresh()?;
+                    if inventory.settled()? {
+                        return Ok(());
+                    }
+                }
             }
             // Fatal requests select one immutable policy now, even if primary ignores TERM.
             let events: Vec<_> = signals.pending().collect();
@@ -235,10 +249,15 @@ pub fn run_owned(
             if let Some(terminal) = &terminal {
                 terminal.wait(lease, !paused)?;
             } else {
+                #[cfg(target_os = "macos")]
+                wakeups.wait();
+                #[cfg(not(target_os = "macos"))]
                 thread::sleep(Duration::from_millis(5));
             }
         }
     })();
+    #[cfg(target_os = "macos")]
+    drop(wakeups);
     let policy = Policy::new(config, false);
     let published = crate::owner::publish(notice, policy);
     let primary_released = retain_descendants && result.is_some();

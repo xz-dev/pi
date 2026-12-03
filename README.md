@@ -7,6 +7,23 @@ macOS cleanup is best-effort for observed descendants, not kernel containment.
 
 ## Installation
 
+### From crates.io or Git
+
+Building from source requires Rust 1.88 or newer. Install the latest published
+version from [crates.io](https://crates.io/crates/procward):
+
+```sh
+cargo install --locked procward
+```
+
+Or build a tagged release directly from the Git repository:
+
+```sh
+cargo install --locked --git https://github.com/xz-dev/procward.git --tag v0.4.1 procward
+```
+
+### Prebuilt binaries
+
 Download your target's `procward-<target>.zip` and `SHA256SUMS` from
 [Releases](https://github.com/xz-dev/procward/releases). Debug builds are named
 `procward-<target>-debug.zip`. Verify before extracting or running:
@@ -28,6 +45,21 @@ Use `shasum -a 256` on macOS or `Get-FileHash -Algorithm SHA256` in PowerShell
 when `sha256sum` is unavailable. Put `procward` (`procward.exe` on Windows) on
 `PATH`. Full target list and source-pinned verification commands:
 [CI and releases](docs/ci-release.md).
+
+### Agent skills
+
+Install both guides globally for your coding agent:
+
+```sh
+npx skills add xz-dev/procward -g --skill procward --skill procward-dev
+```
+
+- [`procward`](skills/procward/SKILL.md): run commands under procward, choose common flags, and understand platform limits.
+- [`procward-dev`](skills/procward-dev/SKILL.md): integrate procward into an application, with Pi as an example, or develop and test procward itself.
+
+To install just one guide, keep only its `--skill` selector. This installs
+instructions, not the executable. If `procward --version` is unavailable,
+install the binary using one of the methods above.
 
 ## Usage
 

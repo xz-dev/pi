@@ -54,6 +54,10 @@ impl Target {
         true
     }
 }
+#[path = "darwin/wakeups.rs"]
+mod wakeups;
+pub(crate) use wakeups::Wakeups;
+
 // The optional task-group leader is our unreaped direct child: its reserved PID
 // prevents another process group from acquiring that number until forget().
 pub struct Inventory(HashMap<Pid, Target>, HashSet<Pid>, Progress, Option<Pid>);
