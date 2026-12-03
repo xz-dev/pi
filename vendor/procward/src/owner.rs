@@ -245,6 +245,8 @@ pub fn run(
     let mut policy = PolicyReader::new();
     let mut cancelled = false;
     let mut observed = Inventory::new();
+    #[cfg(target_os = "macos")]
+    let mut wakeups = crate::inventory::Wakeups::new(!interactive);
     // Group lifetime and completion authority survive anchor loss; drop removes it.
     #[cfg(target_os = "linux")]
     if let Some(scope) = scope {
@@ -272,8 +274,10 @@ pub fn run(
             let _ = rio::write(&write, b"C");
         }
         #[cfg(target_os = "macos")]
-        observed.refresh()?;
+        wakeups.refresh(&mut observed, cancelled || policy.policy.is_some())?;
         if let Some(status) = anchor.try_wait()? {
+            #[cfg(target_os = "macos")]
+            drop(wakeups);
             drop(write);
             // A final read cannot race a dead writer; published policy survives anchor loss.
             policy.refresh(&notice, config)?;
@@ -307,6 +311,9 @@ pub fn run(
             }
             process::kill_process(pid, Signal::from_named_raw(signal).unwrap())?;
         }
+        #[cfg(target_os = "macos")]
+        wakeups.wait();
+        #[cfg(not(target_os = "macos"))]
         thread::sleep(Duration::from_millis(5));
     }
 }

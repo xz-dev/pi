@@ -10,6 +10,16 @@ Final documentation/release setup remains pending.
 | Windows | process-wrap Tokio JobObject + KillOnDrop, assignment while suspended, explicit Job completion after primary exit | No inherited/leaked private Job handle; Unix job control is not advertised; Job termination does not depend on descendant process DACLs |
 | macOS | Independent observer, retained PID/birth/effective/real/saved-UID observations; completed sweep with no known survivors | Best-effort, not kernel containment; reparenting before outer observation (including early observer loss), fast setsid, final-scan forks and final identity-check/use races can escape; descendants the OS forbids this user to signal stay known survivors |
 
+## macOS observation cadence
+
+During noninteractive steady-state execution, the owner and anchor each use a
+private kqueue for fork and exit hints on known process identities. They still
+rescan periodically even if no event arrives. Events are not a child list and
+cannot authorize a signal or prove that cleanup finished. When coverage is
+uncertain or kqueue is unavailable, the affected role uses the original fast
+scan cadence. Interactive relay, final reaping and cleanup use the existing
+checks rather than the slower schedule.
+
 ## Linux workload group and fallback
 
 At startup the owner tries to create `procward-<pid>-<time>` inside its own

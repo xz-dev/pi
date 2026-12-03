@@ -381,34 +381,79 @@ impl Terminal {
         }
         Ok(())
     }
-    pub fn wait(&self, lease: &OwnedFd, active: bool) -> io::Result<()> {
-        use rustix::event::{PollFd, PollFlags, Timespec, poll};
-        let mut fds = vec![
-            PollFd::new(lease, PollFlags::IN),
-            PollFd::new(self.control.as_ref().unwrap(), PollFlags::IN),
-        ];
+    pub fn wait(&self, lease: &OwnedFd, active: bool) -> io::Result<usize> {
+        #[cfg(not(target_os = "macos"))]
+        use rustix::event::{PollFd, poll};
+        use rustix::{
+            event::{PollFlags, Timespec},
+            fd::AsFd,
+        };
+        let mut fds = Vec::with_capacity(6);
+        let mut watch = |fd, flag| {
+            #[cfg(target_os = "macos")]
+            fds.push((fd, flag));
+            #[cfg(not(target_os = "macos"))]
+            fds.push(PollFd::from_borrowed_fd(fd, flag));
+        };
+        watch(lease.as_fd(), PollFlags::IN);
+        watch(self.control.as_ref().unwrap().as_fd(), PollFlags::IN);
         if active && self.foreground()? {
-            if self.output.len() < 65536 {
-                fds.push(PollFd::new(&self.master, PollFlags::IN));
+            if self.output.len() < 65536 && !(cfg!(target_os = "macos") && self.eof) {
+                watch(self.master.as_fd(), PollFlags::IN);
             }
             if !self.output.is_empty() {
-                fds.push(PollFd::new(&self.state.physical, PollFlags::OUT));
+                watch(self.state.physical.as_fd(), PollFlags::OUT);
             }
             if self.result_bytes.is_empty() {
-                fds.push(PollFd::new(&self.state.physical, PollFlags::IN));
+                if !cfg!(target_os = "macos") || self.input.len() < 65536 {
+                    watch(self.state.physical.as_fd(), PollFlags::IN);
+                }
                 if !self.input.is_empty() {
-                    fds.push(PollFd::new(&self.master, PollFlags::OUT));
+                    watch(self.master.as_fd(), PollFlags::OUT);
                 }
             }
         }
-        match poll(
-            &mut fds,
-            Some(&Timespec {
-                tv_sec: 0,
-                tv_nsec: 5_000_000,
-            }),
-        ) {
-            Ok(_) | Err(Errno::INTR) => Ok(()),
+        let timeout = Timespec {
+            tv_sec: 0,
+            tv_nsec: 5_000_000,
+        };
+        #[cfg(target_os = "macos")]
+        let ready = {
+            use rustix::event::{FdSetElement, fd_set_insert, fd_set_num_elements, select};
+            // Darwin poll can reject the /dev/tty alias even when fd 0 and 1
+            // also refer to it. select forwards readiness to the underlying tty.
+            let nfds = fds.iter().map(|(fd, _)| fd.as_raw_fd()).max().unwrap() + 1;
+            let len = fd_set_num_elements(fds.len(), nfds);
+            let mut read = vec![FdSetElement::default(); len];
+            let mut write = vec![FdSetElement::default(); len];
+            for (fd, flag) in fds {
+                fd_set_insert(
+                    if flag == PollFlags::IN {
+                        &mut read
+                    } else {
+                        &mut write
+                    },
+                    fd.as_raw_fd(),
+                );
+            }
+            // SAFETY: The sets are sized for the highest borrowed fd plus one,
+            // and Terminal and its lease keep each registered descriptor open.
+            unsafe {
+                select(
+                    nfds,
+                    Some(&mut read),
+                    Some(&mut write),
+                    None,
+                    Some(&timeout),
+                )
+            }
+            .map(|count| count as usize)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let ready = poll(&mut fds, Some(&timeout));
+        match ready {
+            Ok(ready) => Ok(ready),
+            Err(Errno::INTR) => Ok(0),
             Err(error) => Err(error.into()),
         }
     }
@@ -810,6 +855,99 @@ mod tests {
         let received = saved_from_record(&bytes).unwrap();
         assert_eq!(format!("{received:?}"), format!("{saved:?}"));
         assert!(saved_from_record(&bytes[..bytes.len() - 1]).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_idle_terminal_waits_for_input() {
+        const TEST: &str = "terminal::tests::darwin_idle_terminal_waits_for_input";
+        const PROBE: &str = "PROCWARD_TEST_DARWIN_IDLE_TTY";
+        let _guard = PTY_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(mode) = std::env::var_os(PROBE) {
+            use std::io::Write;
+
+            let tty = unsafe { BorrowedFd::borrow_raw(0) };
+            pty::login_tty(rio::fcntl_dupfd_cloexec(tty, 3).unwrap()).unwrap();
+            if mode == "alias" {
+                let alias = SavedTerminal::open().unwrap();
+                rustix::stdio::dup2_stdin(&alias.physical).unwrap();
+                rustix::stdio::dup2_stdout(&alias.physical).unwrap();
+            }
+            let (lease, _lease_peer) = crate::owner::pipe().unwrap();
+            let (_notice_reader, notice) = crate::owner::pipe().unwrap();
+            let mut terminal = Terminal::open(&notice).unwrap().unwrap();
+            let (control, _control_peer) = std::os::unix::net::UnixStream::pair().unwrap();
+            terminal.control = Some(control);
+            terminal.pump().unwrap();
+            assert!(terminal.foreground().unwrap());
+            let mut stdout = std::io::stdout().lock();
+            stdout.write_all(b"IDLE-TTY-READY\n").unwrap();
+            stdout.flush().unwrap();
+            let wakeups: usize = (0..5).map(|_| terminal.wait(&lease, true).unwrap()).sum();
+            assert_eq!(wakeups, 0, "idle PTY reported readiness with no I/O");
+            stdout.write_all(b"SEND-TTY-INPUT\n").unwrap();
+            stdout.flush().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(4);
+            loop {
+                assert!(
+                    Instant::now() < deadline,
+                    "tagged input did not wake the relay"
+                );
+                if terminal.wait(&lease, true).unwrap() > 0 {
+                    terminal.pump().unwrap();
+                    assert_eq!(
+                        rio::ioctl_fionread(terminal.user.as_ref().unwrap()).unwrap(),
+                        8
+                    );
+                    let mut reply = [0; 8];
+                    assert_eq!(
+                        rio::read(terminal.user.as_ref().unwrap(), &mut reply),
+                        Ok(8)
+                    );
+                    assert_eq!(&reply, b"tty-tag\n");
+                    break;
+                }
+            }
+            return;
+        }
+
+        for mode in ["direct", "alias"] {
+            let pty = pty::openpty(None, None).unwrap();
+            fs::fcntl_setfl(&pty.controller, OFlags::NONBLOCK).unwrap();
+            let mut host = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(PROBE, mode)
+                .stdin(Stdio::from(pty.user))
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut transcript = Vec::new();
+            let mut sent_input = false;
+            let deadline = Instant::now() + Duration::from_secs(8);
+            let status = loop {
+                read_buffer(&pty.controller, &mut transcript, true).unwrap();
+                if !sent_input && transcript.windows(14).any(|w| w == b"SEND-TTY-INPUT") {
+                    rio::write(&pty.controller, b"tty-tag\n").unwrap();
+                    sent_input = true;
+                }
+                if let Some(status) = host.try_wait().unwrap() {
+                    break Some(status);
+                }
+                if Instant::now() >= deadline {
+                    host.kill().unwrap();
+                    host.wait().unwrap();
+                    break None;
+                }
+                thread::sleep(Duration::from_millis(2));
+            };
+            assert!(
+                sent_input && status.is_some_and(|status| status.success()),
+                "idle Darwin PTY regression ({mode}): {status:?}; transcript={}",
+                String::from_utf8_lossy(&transcript)
+            );
+        }
     }
 
     #[test]

@@ -360,6 +360,20 @@ fn interrupt_is_single_and_normal_final_tail_is_not_discarded() {
         t.output.contains("REPLY 1")
     });
     terminal.input(b"q");
+    #[cfg(target_os = "macos")]
+    {
+        // The 256 KiB tail cannot fit in the PTY queues and bounded relay buffer.
+        // Observe queued output without draining it, then allow the writer to finish.
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while rio::ioctl_fionread(&terminal.master).unwrap() == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "tail did not reach the physical PTY"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!terminal.dir.join("tail-written").exists());
+    }
     terminal.until("complete final tail and result", |t| {
         t.dir.join("returned-state").exists() && t.output.contains("FINAL-TAIL")
     });
