@@ -143,9 +143,19 @@ own process DACL to deny Everyone.
   default `security.bsd.see_other_uids=1`. macOS uses the other-effective-UID
   path described in the cleanup section below.
 - **Windows:** the Job object terminates members without opening their process
-  handles, so a descendant's DACL cannot exempt it. The test proves the boundary
-  by requiring `OpenProcess` to fail with `ERROR_ACCESS_DENIED`. A
-  higher-integrity child would need an elevated launcher; it is not tested.
+  handles, so a descendant's DACL cannot exempt it. Before forced cleanup,
+  procward tries to open `SYNCHRONIZE`-only handles for members it can identify.
+  It waits for those handles and the Job within the same cleanup deadline. If
+  it cannot open a handle, it uses the Job alone for that member without
+  elevating privileges, changing permissions or changing the result. The Job
+  alone cannot prove that an individual process handle has signaled. Set
+  `PROCWARD_DEBUG=1` to log incomplete individual confirmation to stderr.
+  The boundary tests require `SYNCHRONIZE`-only access to be denied and still
+  verify termination. The bounded adversarial tree has 31 processes; each
+  rejects fresh access before launching any children. The test verifies
+  termination through independent handles that procward does not receive.
+  Job membership covers ordinary descendants, not work launched on their
+  behalf by services outside the Job. A higher-integrity child is not tested.
 - **qemu-user:** if binfmt does not honour the setuid bit, the riscv64 rows
   report a counted `EMULATOR-UNSUPPORTED` reason instead of a pass.
 

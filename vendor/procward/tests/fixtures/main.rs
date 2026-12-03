@@ -79,6 +79,12 @@ fn main() {
         #[cfg(windows)]
         "boundary-deny" => windows::deny_self(Path::new(&args[2])),
         #[cfg(windows)]
+        "boundary-locked-tree" => windows::locked_tree(
+            Path::new(&args[2]),
+            args[3].to_str().unwrap().parse().unwrap(),
+            args[4].to_str().unwrap().parse().unwrap(),
+        ),
+        #[cfg(windows)]
         "console" => windows::interactive(),
         #[cfg(windows)]
         "console-host" => windows::console_host(&args[2], Path::new(&args[3])),

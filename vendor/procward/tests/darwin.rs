@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #![cfg(target_os = "macos")]
+#[path = "support/fixture_path.rs"]
+mod fixture_path;
+
 use libproc::{bsd_info::BSDInfo, proc_pid::pidinfo};
 use rustix::{
     io::Errno,
@@ -69,13 +72,7 @@ impl Run {
             std::process::id()
         ));
         fs::create_dir(&dir).unwrap();
-        let fixture = std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("examples/fixture");
+        let fixture = crate::fixture_path::fixture();
         let child = Command::new(env!("CARGO_BIN_EXE_procward"))
             .args(["run", "--"])
             .arg(fixture)

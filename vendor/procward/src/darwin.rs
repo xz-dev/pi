@@ -540,13 +540,7 @@ mod tests {
             let dir =
                 std::env::temp_dir().join(format!("procward-darwin-{}-{mode}", std::process::id()));
             fs::create_dir(&dir).unwrap();
-            let fixture = std::env::current_exe()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join("examples/fixture");
+            let fixture = crate::test_artifacts::fixture_directory().join("examples/fixture");
             let child = Command::new(fixture)
                 .arg(mode)
                 .arg(&dir)

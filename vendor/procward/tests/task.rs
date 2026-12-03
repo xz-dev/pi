@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
+#[path = "support/fixture_path.rs"]
+mod fixture_path;
+
 use std::{
     fs,
     io::{self, Read, Write},
@@ -150,13 +153,7 @@ impl Task {
             .unwrap();
         }
 
-        let fixture = std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join(format!("examples/fixture{}", std::env::consts::EXE_SUFFIX));
+        let fixture = crate::fixture_path::fixture();
         let (grace, fatal, deadline) = if mode == "task-tree" {
             ("2s", "1s", "2500ms")
         } else {
@@ -365,13 +362,7 @@ fn invalid_control_options_and_endpoints_refuse_payload_side_effects() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let marker =
         std::env::temp_dir().join(format!("procward-invalid-control-{}", std::process::id()));
-    let fixture = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(format!("examples/fixture{}", std::env::consts::EXE_SUFFIX));
+    let fixture = crate::fixture_path::fixture();
     let option = if cfg!(windows) {
         "--control-handle"
     } else {

@@ -396,12 +396,12 @@ impl Inventory {
             };
             for (pid, birth_seen) in observed {
                 // A retained handle keeps its identity across reparenting; never replace it.
-                if let Some(entry) = self.1.get_mut(&pid) {
-                    if entry.birth == birth_seen {
-                        entry.parent = parent;
-                        pending.push(pid);
-                        continue;
-                    }
+                if let Some(entry) = self.1.get_mut(&pid)
+                    && entry.birth == birth_seen
+                {
+                    entry.parent = parent;
+                    pending.push(pid);
+                    continue;
                 }
                 let fd = match open_identity(pid) {
                     Ok(Some(fd)) => fd,
@@ -563,13 +563,7 @@ mod tests {
         crate::reaper::acquire().unwrap();
         let dir = std::env::temp_dir().join(format!("procward-pidfd-wait-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
-        let executable = std::env::current_exe().unwrap();
-        let fixture = executable
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("examples/fixture");
+        let fixture = crate::test_artifacts::fixture_directory().join("examples/fixture");
         let mut parent = Command::new(fixture)
             .arg("tree")
             .arg(&dir)

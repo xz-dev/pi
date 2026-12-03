@@ -286,10 +286,10 @@ pub fn run(
                 .policy
                 .unwrap_or_else(|| Policy::new(config, status.signal().is_some()));
             let result = finish_anchor(status, &mut observed, policy);
-            if status.signal().is_some() {
-                if let Some(saved) = &saved_terminal {
-                    crate::terminal::restore_saved(saved)?;
-                }
+            if status.signal().is_some()
+                && let Some(saved) = &saved_terminal
+            {
+                crate::terminal::restore_saved(saved)?;
             }
             return result;
         }
@@ -594,13 +594,7 @@ pub(crate) mod tests {
             std::process::id()
         ));
         fs::create_dir(&directory).unwrap();
-        let target = std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .to_path_buf();
+        let target = crate::test_artifacts::fixture_directory();
         let (lease, live) = pipe().unwrap();
         let (notice, publish) = pipe().unwrap();
         let lease_raw = lease.as_raw_fd();

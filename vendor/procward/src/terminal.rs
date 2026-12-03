@@ -96,10 +96,10 @@ impl SavedTerminal {
 
 fn restore(physical: &OwnedFd, saved: &Termios) -> io::Result<()> {
     // Kernel decides authority. No equality shortcut or TTIN/TTOU masking.
-    if let Err(error) = termios::tcsetattr(physical, OptionalActions::Now, saved) {
-        if termios::tcgetpgrp(physical)? == process::getpgrp() {
-            return Err(error.into());
-        }
+    if let Err(error) = termios::tcsetattr(physical, OptionalActions::Now, saved)
+        && termios::tcgetpgrp(physical)? == process::getpgrp()
+    {
+        return Err(error.into());
     }
     Ok(())
 }
@@ -120,12 +120,17 @@ pub const SNAPSHOT_RECORD_LEN: usize =
 fn snapshot_record(saved: &Termios) -> [u8; SNAPSHOT_RECORD_LEN] {
     let mut bytes = [0; SNAPSHOT_RECORD_LEN];
     bytes[0] = b'A';
-    for (chunk, mode) in bytes[1..1 + 4 * MODE_LEN].chunks_exact_mut(MODE_LEN).zip([
-        saved.input_modes.bits(),
-        saved.output_modes.bits(),
-        saved.control_modes.bits(),
-        saved.local_modes.bits(),
-    ]) {
+    for (chunk, mode) in bytes[1..1 + 4 * MODE_LEN]
+        .as_chunks_mut::<MODE_LEN>()
+        .0
+        .iter_mut()
+        .zip([
+            saved.input_modes.bits(),
+            saved.output_modes.bits(),
+            saved.control_modes.bits(),
+            saved.local_modes.bits(),
+        ])
+    {
         chunk.copy_from_slice(&mode.to_ne_bytes());
     }
     let offset = 1 + 4 * MODE_LEN;
@@ -160,8 +165,10 @@ pub fn saved_from_record(bytes: &[u8]) -> io::Result<Termios> {
         bytes[offset + 4..offset + 8].try_into().unwrap(),
     ))?;
     let mut modes = bytes[1..offset]
-        .chunks_exact(MODE_LEN)
-        .map(|chunk| libc::tcflag_t::from_ne_bytes(chunk.try_into().unwrap()));
+        .as_chunks::<MODE_LEN>()
+        .0
+        .iter()
+        .map(|chunk| libc::tcflag_t::from_ne_bytes(*chunk));
     saved.input_modes = termios::InputModes::from_bits_retain(modes.next().unwrap());
     saved.output_modes = termios::OutputModes::from_bits_retain(modes.next().unwrap());
     saved.control_modes = termios::ControlModes::from_bits_retain(modes.next().unwrap());
@@ -677,17 +684,17 @@ fn run_keeper(
     let mut closing = false;
     let mut started: Option<Instant> = None;
     loop {
-        if result.is_none() {
-            if let Some(status) = child.inner_mut().try_wait()? {
-                let code = status
-                    .code()
-                    .or_else(|| status.signal().map(|v| 128 + v))
-                    .ok_or_else(|| io::Error::other("terminal primary result missing"))?
-                    as u8;
-                control.write_all(&[b'X', code])?;
-                result = Some(code);
-                started.get_or_insert_with(Instant::now);
-            }
+        if result.is_none()
+            && let Some(status) = child.inner_mut().try_wait()?
+        {
+            let code = status
+                .code()
+                .or_else(|| status.signal().map(|v| 128 + v))
+                .ok_or_else(|| io::Error::other("terminal primary result missing"))?
+                as u8;
+            control.write_all(&[b'X', code])?;
+            result = Some(code);
+            started.get_or_insert_with(Instant::now);
         }
         let request = signals
             .pending()
@@ -728,10 +735,10 @@ fn run_keeper(
                 }
             }
         }
-        if let Some(code) = result {
-            if drained || closing {
-                return Ok(code);
-            }
+        if let Some(code) = result
+            && (drained || closing)
+        {
+            return Ok(code);
         }
         if started.is_some_and(|start| start.elapsed() >= deadline) {
             return Err(io::Error::other("terminal drain deadline expired"));

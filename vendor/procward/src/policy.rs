@@ -28,22 +28,23 @@ impl Progress {
         if self.inherited.contains(&identity) {
             *sent = true;
         }
-        if phase == Phase::Grace && !*sent {
-            if let Some(notice) = &self.notice {
-                let mut bytes = [0; RECORD_LEN];
-                bytes[..4].copy_from_slice(b"PWT1");
-                for (slot, value) in bytes[8..].chunks_exact_mut(8).zip(identity) {
-                    slot.copy_from_slice(&value.to_le_bytes());
-                }
-                // Reserve the one TERM/CONT before sending: a dead anchor cannot replay it.
-                loop {
-                    match rustix::io::write(notice, &bytes) {
-                        Ok(RECORD_LEN) | Err(rustix::io::Errno::PIPE) => break,
-                        Err(rustix::io::Errno::INTR) => continue,
-                        Err(rustix::io::Errno::AGAIN) => return Ok(&[]),
-                        Ok(_) => return Err(io::Error::other("partial native signal progress")),
-                        Err(error) => return Err(error.into()),
-                    }
+        if phase == Phase::Grace
+            && !*sent
+            && let Some(notice) = &self.notice
+        {
+            let mut bytes = [0; RECORD_LEN];
+            bytes[..4].copy_from_slice(b"PWT1");
+            for (slot, value) in bytes[8..].as_chunks_mut::<8>().0.iter_mut().zip(identity) {
+                slot.copy_from_slice(&value.to_le_bytes());
+            }
+            // Reserve the one TERM/CONT before sending: a dead anchor cannot replay it.
+            loop {
+                match rustix::io::write(notice, &bytes) {
+                    Ok(RECORD_LEN) | Err(rustix::io::Errno::PIPE) => break,
+                    Err(rustix::io::Errno::INTR) => continue,
+                    Err(rustix::io::Errno::AGAIN) => return Ok(&[]),
+                    Ok(_) => return Err(io::Error::other("partial native signal progress")),
+                    Err(error) => return Err(error.into()),
                 }
             }
         }

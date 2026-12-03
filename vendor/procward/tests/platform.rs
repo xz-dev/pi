@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
+#[path = "support/fixture_path.rs"]
+mod fixture_path;
+
 use std::{
     process::Command,
     thread,
@@ -23,13 +26,7 @@ fn payload_stderr(bytes: &[u8]) -> &[u8] {
 
 #[test]
 fn backend_runs_real_fixture_and_preserves_primary_status() {
-    let fixture = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(format!("examples/fixture{}", std::env::consts::EXE_SUFFIX));
+    let fixture = crate::fixture_path::fixture();
     let mut child = Command::new(env!("CARGO_BIN_EXE_procward"))
         .args([
             "run",
@@ -90,13 +87,7 @@ fn native_arguments_and_redirected_streams_survive_backend_spawn() {
     fs::create_dir(&dir).unwrap();
     #[cfg(unix)]
     let dir = fs::canonicalize(dir).unwrap();
-    let fixture = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(format!("examples/fixture{}", std::env::consts::EXE_SUFFIX));
+    let fixture = crate::fixture_path::fixture();
     let mut args: Vec<OsString> = ["two words", "--literal", "", "a\"b\\c", "$(not a shell) *"]
         .into_iter()
         .map(OsString::from)
@@ -160,13 +151,7 @@ fn native_arguments_and_redirected_streams_survive_backend_spawn() {
 fn invalid_cleanup_configuration_is_exit_two_without_payload_side_effects() {
     let marker =
         std::env::temp_dir().join(format!("procward-invalid-timing-{}", std::process::id()));
-    let fixture = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(format!("examples/fixture{}", std::env::consts::EXE_SUFFIX));
+    let fixture = crate::fixture_path::fixture();
     for options in [
         vec!["--grace", "0ms"],
         vec!["--fatal-grace", "0s"],

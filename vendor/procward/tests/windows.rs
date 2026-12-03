@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #![cfg(windows)]
+#[path = "support/fixture_path.rs"]
+mod fixture_path;
+
 use std::{
     fs,
     io::Write,
@@ -26,13 +29,7 @@ fn poll(deadline: Instant, mut predicate: impl FnMut() -> bool) {
     }
 }
 fn fixture() -> PathBuf {
-    std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples/fixture.exe")
+    crate::fixture_path::fixture()
 }
 struct Handle(HANDLE);
 impl Handle {

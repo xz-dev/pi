@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
 [package]
 name = "procward"
-version = "0.3.3"
+version = "0.4.0"
 edition = "2024"
-rust-version = "1.87"
+rust-version = "1.88"
 license = "BSD-3-Clause"
 autotests = false
 description = "Process-tree ownership and job control for CLI programs"
@@ -65,24 +65,24 @@ name = "fixture"
 path = "tests/fixtures/main.rs"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-libproc = { version = "=0.14.11" }
-errno = "=0.3.14"
+libproc = { version = "=0.15.0" }
+errno = "=0.3.15"
 rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs", "process", "pipe"] }
 
 [target.'cfg(windows)'.dependencies]
-process-wrap = { version = "=10.0.1", default-features = false, features = ["tokio1", "job-object", "kill-on-drop"] }
+process-wrap = { version = "=11.0.0", default-features = false, features = ["tokio1", "job-object", "kill-on-drop"] }
 tokio = { version = "=1.54.1", default-features = false, features = ["rt", "process", "time"] }
-windows-sys = { version = "=0.61.2", default-features = false, features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_IO", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Diagnostics_ToolHelp"] }
+windows-sys = { version = "=0.101.0", default-features = false, features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_IO", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Diagnostics_ToolHelp"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_System_Diagnostics_ProcessSnapshotting"] }
+windows-sys = { version = "=0.101.0", features = ["Win32_System_Diagnostics_ProcessSnapshotting"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"
-process-wrap = { version = "=10.0.1", default-features = false, features = ["std", "process-group"] }
+process-wrap = { version = "=11.0.0", default-features = false, features = ["std", "process-group"] }
 rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs", "process", "pipe", "time", "termios", "stdio", "net", "event", "pty"] }
 rustix-openpty = "=0.2.0"
-signal-hook = { version = "=0.4.5", default-features = false, features = ["iterator"] }
+signal-hook = { version = "=0.4.6", default-features = false, features = ["iterator"] }
 
 [profile.dist]
 inherits = "release"
@@ -93,7 +93,3 @@ strip = "symbols"
 debug = false
 incremental = false
 panic = "unwind"
-
-[patch.crates-io]
-process-wrap = { path = "third_party/process-wrap" }
-rustix = { path = "third_party/rustix" }

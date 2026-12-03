@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
-use crate::policy::{Phase, Progress, SignalIdentity};
+use crate::{
+    freebsd_reaper::signal_reaper_domain,
+    policy::{Phase, Progress, SignalIdentity},
+};
 use rustix::{
     io::Errno,
     process::{self, Pid, PidInfoFlags, Signal},
@@ -49,7 +52,7 @@ impl Inventory {
     pub fn advance(&mut self, phase: Phase, protected: Option<Pid>) -> io::Result<()> {
         if phase == Phase::Kill && protected.is_none() {
             // Kernel targets the entire owned subtree, including nested reapers.
-            let result = match process::reaper_kill(None, Signal::KILL, false, None) {
+            let result = match signal_reaper_domain(Signal::KILL) {
                 Ok(result) => result,
                 Err(Errno::SRCH) => {
                     let remaining = process::get_reaper_pids(None)?;
@@ -63,9 +66,9 @@ impl Inventory {
                     return Err(Errno::SRCH.into());
                 }
                 // kern_procctl.c reap_kill_proc_locked(): rk_fpid and EPERM record a denial only
-                // while nothing was signalled yet, so EPERM means every member was denied. rustix
-                // drops rk_fpid on error, so that case is reported as (unnamed); a denied member
-                // is named only when it precedes every successful signal in the kernel walk.
+                // while nothing was signalled yet, so EPERM means every member was denied.
+                // On error the denial is reported as (unnamed); a denied member is named only
+                // when it precedes every successful signal in the kernel walk.
                 Err(Errno::PERM) => {
                     report_denied(&mut self.2, None);
                     return Ok(());
@@ -111,7 +114,7 @@ impl Inventory {
     pub fn freeze(&mut self, paused: bool) -> io::Result<()> {
         let signal = if paused { Signal::STOP } else { Signal::CONT };
         // Job control cannot stop a descendant the OS forbids this user to signal.
-        let denied = match process::reaper_kill(None, signal, false, None) {
+        let denied = match signal_reaper_domain(signal) {
             Ok(result) => result.first_failed.map(Some),
             Err(Errno::PERM) => Some(None),
             Err(error) => return Err(error.into()),

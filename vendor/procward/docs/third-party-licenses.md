@@ -41,7 +41,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-## bindgen 0.72.1
+## bindgen 0.73.2
 
 Published licence: `BSD-3-Clause`.
 
@@ -113,7 +113,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## bytes 1.12.1
+## bytes 1.12.2
 
 Published licence: `MIT`.
 
@@ -475,40 +475,6 @@ Published licence: `Apache-2.0`.
    limitations under the License.
 ```
 
-## either 1.19.0
-
-Published licence: `MIT OR Apache-2.0`.
-
-### LICENSE-MIT
-
-```text
-Copyright (c) 2015
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-```
-
 ## equivalent 1.0.3
 
 Published licence: `Apache-2.0 OR MIT`.
@@ -543,7 +509,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## errno 0.3.14
+## errno 0.3.15
 
 Published licence: `MIT OR Apache-2.0`.
 
@@ -926,7 +892,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## hashbrown 0.17.1
+## hashbrown 0.17.2
 
 Published licence: `MIT OR Apache-2.0`.
 
@@ -968,40 +934,6 @@ Published licence: `Apache-2.0 OR MIT`.
 
 ```text
 Copyright (c) 2016--2017
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-```
-
-## itertools 0.13.0
-
-Published licence: `MIT OR Apache-2.0`.
-
-### LICENSE-MIT
-
-```text
-Copyright (c) 2015
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -1083,7 +1015,7 @@ NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE US
 THIS SOFTWARE.
 ```
 
-## libproc 0.14.11
+## libproc 0.15.0
 
 Published licence: `MIT`.
 
@@ -1290,7 +1222,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## mio 1.2.4
+## mio 1.2.5
 
 Published licence: `MIT`.
 
@@ -1318,7 +1250,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-## nix 0.31.3
+## nix 0.32.0
 
 Published licence: `MIT`.
 
@@ -1377,7 +1309,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-## pin-project-lite 0.2.17
+## pin-project-lite 0.2.18
 
 Published licence: `Apache-2.0 OR MIT`.
 
@@ -1441,7 +1373,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## process-wrap 10.0.1
+## process-wrap 11.0.0
 
 Published licence: `Apache-2.0 OR MIT`.
 
@@ -1720,7 +1652,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## regex 1.13.1
+## regex 1.13.2
 
 Published licence: `MIT OR Apache-2.0`.
 
@@ -1754,7 +1686,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## regex-automata 0.4.18
+## regex-automata 0.4.19
 
 Published licence: `MIT OR Apache-2.0`.
 
@@ -1788,7 +1720,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## regex-syntax 0.8.11
+## regex-syntax 0.8.12
 
 Published licence: `MIT OR Apache-2.0`.
 
@@ -1920,7 +1852,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## shlex 1.3.0
+## shlex 2.0.1
 
 Published licence: `MIT OR Apache-2.0`.
 
@@ -1950,7 +1882,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-## signal-hook 0.4.5
+## signal-hook 0.4.6
 
 Published licence: `MIT OR Apache-2.0`.
 
@@ -2084,7 +2016,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## syn 3.0.9
+## syn 3.0.10
 
 Published licence: `MIT OR Apache-2.0`.
 
@@ -2465,7 +2397,7 @@ Published licence: `MIT OR Apache-2.0`.
     SOFTWARE
 ```
 
-## windows-link 0.2.1
+## windows-link 0.2.1 and 0.101.0
 
 Published licence: `MIT OR Apache-2.0`.
 
@@ -2585,7 +2517,7 @@ Published licence: `MIT OR Apache-2.0`.
     SOFTWARE
 ```
 
-## windows-sys 0.61.2
+## windows-sys 0.61.2 and 0.101.0
 
 Published licence: `MIT OR Apache-2.0`.
 

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Descendants across an access boundary: payload status must propagate; cleanup kills what
 // the OS allows and reports what it denies (docs/platforms.md).
+#[cfg(any(unix, windows))]
+#[path = "support/fixture_path.rs"]
+mod fixture_path;
+
 #[cfg(unix)]
 mod unix {
     use rustix::{
@@ -78,13 +82,7 @@ exit 23"#;
         true
     }
     fn fixture() -> PathBuf {
-        std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("examples/fixture")
+        crate::fixture_path::fixture()
     }
     fn install(from: &Path, to: &Path, mode: u32) {
         fs::copy(from, to).unwrap();
@@ -434,13 +432,14 @@ exit 23"#;
 mod windows {
     use std::{
         fs,
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
         path::PathBuf,
         process::{Child, Command, Stdio},
         thread,
         time::{Duration, Instant},
     };
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE, WAIT_OBJECT_0},
+        Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
         System::Threading::{
             OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
             TerminateProcess, WaitForSingleObject,
@@ -532,16 +531,39 @@ mod windows {
             "SeDebugPrivilege removed before launch: {}",
             drop_debug_privilege()
         );
-        let dir = std::env::temp_dir().join(format!("procward-boundary-{}", std::process::id()));
+        for debug in [false, true] {
+            check_denied_wait_handle(debug);
+        }
+        check_locked_tree();
+    }
+
+    fn assert_access_denied(pid: u32) {
+        for rights in [
+            PROCESS_TERMINATE,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_SYNCHRONIZE,
+        ] {
+            let denied = unsafe { OpenProcess(rights, 0, pid) };
+            let error = std::io::Error::last_os_error();
+            if !denied.is_null() {
+                unsafe { CloseHandle(denied) };
+                panic!("controller still opens protected process {pid} with rights {rights:#x}");
+            }
+            assert_eq!(error.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32));
+        }
+    }
+
+    fn check_denied_wait_handle(debug: bool) {
+        let dir =
+            std::env::temp_dir().join(format!("procward-boundary-{}-{debug}", std::process::id()));
         fs::create_dir(&dir).unwrap();
-        let fixture = std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("examples/fixture.exe");
-        let child = Command::new(env!("CARGO_BIN_EXE_procward"))
+        let fixture = crate::fixture_path::fixture();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_procward"));
+        command.env_remove("PROCWARD_DEBUG");
+        if debug {
+            command.env("PROCWARD_DEBUG", "1");
+        }
+        let child = command
             .args(["run", "--"])
             .arg(fixture)
             .arg("boundary-tree")
@@ -566,34 +588,116 @@ mod windows {
         poll(Duration::from_secs(20), "DACL applied", || {
             run.dir.join("denied").exists()
         });
-        let denied = unsafe {
-            OpenProcess(
-                PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
-                0,
-                pid,
-            )
-        };
-        let error = std::io::Error::last_os_error();
-        if !denied.is_null() {
-            unsafe { CloseHandle(denied) };
-            panic!("controller user still opens the protected descendant; boundary not real");
-        }
-        assert_eq!(error.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32));
+        assert_access_denied(pid);
         assert!(run.child.try_wait().unwrap().is_none());
+        assert_eq!(
+            unsafe { WaitForSingleObject(run.helper, 0) },
+            WAIT_TIMEOUT,
+            "access-denying descendant exited before Job cleanup"
+        );
         fs::write(run.dir.join("go"), b"go").unwrap();
         poll(Duration::from_secs(8), "owner completion", || {
             run.child.try_wait().unwrap().is_some()
         });
-        assert_eq!(
-            run.child.wait().unwrap().code(),
-            Some(23),
-            "{:?}",
-            fs::read_to_string(run.dir.join("stderr.log"))
-        );
+        let status = run.child.wait().unwrap();
+        let stderr = fs::read_to_string(run.dir.join("stderr.log")).unwrap();
+        assert_eq!(status.code(), Some(23), "{stderr:?}");
+        if debug {
+            let lines: Vec<_> = stderr.lines().collect();
+            assert_eq!(lines.len(), 1, "{stderr:?}");
+            assert!(lines[0].contains("info: Windows descendant exit confirmation unavailable"));
+            assert!(lines[0].contains("1 could not be opened, incomplete inventory: false"));
+        } else {
+            assert!(stderr.is_empty(), "{stderr:?}");
+        }
         assert_eq!(
             unsafe { WaitForSingleObject(run.helper, 3000) },
             WAIT_OBJECT_0,
             "Job left the access-denying descendant alive"
         );
+    }
+
+    struct LockedTree {
+        owner: Child,
+        dir: PathBuf,
+        witnesses: Vec<OwnedHandle>,
+    }
+
+    impl Drop for LockedTree {
+        fn drop(&mut self) {
+            let _ = self.owner.kill();
+            let _ = self.owner.wait();
+            for handle in &self.witnesses {
+                if unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } != WAIT_OBJECT_0 {
+                    assert!(thread::panicking(), "Job cleanup required harness rescue");
+                    unsafe { TerminateProcess(handle.as_raw_handle(), 99) };
+                }
+            }
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn check_locked_tree() {
+        let dir = std::env::temp_dir().join(format!("procward-locked-tree-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let owner = Command::new(env!("CARGO_BIN_EXE_procward"))
+            .env_remove("PROCWARD_DEBUG")
+            .args(["run", "--"])
+            .arg(crate::fixture_path::fixture())
+            .arg("boundary-locked-tree")
+            .arg(&dir)
+            .arg(std::process::id().to_string())
+            .arg("1")
+            .stdin(Stdio::null())
+            .stderr(fs::File::create(dir.join("stderr.log")).unwrap())
+            .spawn()
+            .unwrap();
+        let mut run = LockedTree {
+            owner,
+            dir,
+            witnesses: Vec::new(),
+        };
+        let records: Vec<_> = (1..=31)
+            .map(|node| run.dir.join(format!("{node}.ready")))
+            .collect();
+        poll(
+            Duration::from_secs(20),
+            "all locked processes started",
+            || records.iter().all(|record| record.exists()),
+        );
+        for record in records {
+            let line = fs::read_to_string(record).unwrap();
+            let (pid, raw) = line.split_once(' ').unwrap();
+            // The fixture duplicated this handle into the harness with inheritance disabled.
+            let handle =
+                unsafe { OwnedHandle::from_raw_handle(raw.parse::<usize>().unwrap() as HANDLE) };
+            assert_eq!(
+                unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) },
+                WAIT_TIMEOUT
+            );
+            run.witnesses.push(handle);
+            assert_access_denied(pid.parse().unwrap());
+        }
+        assert!(run.owner.try_wait().unwrap().is_none());
+        let deadline = Instant::now() + Duration::from_secs(8);
+        fs::write(run.dir.join("go"), b"go").unwrap();
+        loop {
+            let completed = run.owner.try_wait().unwrap().is_some()
+                && run.witnesses.iter().all(|handle| unsafe {
+                    WaitForSingleObject(handle.as_raw_handle(), 0) == WAIT_OBJECT_0
+                });
+            assert!(
+                Instant::now() < deadline,
+                "Job and all locked descendants must exit within eight seconds"
+            );
+            if completed {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let status = run.owner.wait().unwrap();
+        let stderr = fs::read_to_string(run.dir.join("stderr.log")).unwrap();
+        assert_eq!(status.code(), Some(23), "{stderr:?}");
+        assert!(stderr.is_empty(), "{stderr:?}");
     }
 }

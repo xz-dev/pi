@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
+#[path = "support/fixture_path.rs"]
+mod fixture_path;
+
 use std::{
     fs,
     io::{self, Write},
@@ -7,13 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 fn fixture() -> std::path::PathBuf {
-    std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(format!("examples/fixture{}", std::env::consts::EXE_SUFFIX))
+    crate::fixture_path::fixture()
 }
 fn finish(mut child: std::process::Child) -> std::process::Output {
     let deadline = Instant::now() + Duration::from_secs(5);

@@ -133,10 +133,8 @@ pub fn run_owned(
     let mut waiting_resume = false;
     let observed = (|| -> io::Result<()> {
         loop {
-            if !paused {
-                if let Some(terminal) = &mut terminal {
-                    terminal.pump()?;
-                }
+            if !paused && let Some(terminal) = &mut terminal {
+                terminal.pump()?;
             }
             inventory.refresh()?;
             let (alive, acknowledged) = crate::owner::lease_state(lease)?;
@@ -147,12 +145,12 @@ pub fn run_owned(
                 owner_lost = true;
                 return Ok(());
             }
-            if let Some(terminal) = &mut terminal {
-                if let Some(code) = terminal.result()? {
-                    result = Some(code);
-                    let _ = rustix::io::write(notice, &[b'X', code]);
-                    return Ok(());
-                }
+            if let Some(terminal) = &mut terminal
+                && let Some(code) = terminal.result()?
+            {
+                result = Some(code);
+                let _ = rustix::io::write(notice, &[b'X', code]);
+                return Ok(());
             }
             if result.is_none() {
                 match process::waitid(
@@ -264,22 +262,22 @@ pub fn run_owned(
         &mut result,
         policy,
         |inventory| {
-            if let Some(terminal) = &mut terminal {
-                if !fatal {
-                    if !crate::owner::alive(lease)?
-                        || signals
-                            .pending()
-                            .any(|signal| matches!(signal, SIGHUP | SIGINT | SIGTERM))
-                    {
-                        fatal = true;
-                    } else {
-                        terminal.drain()?;
-                        if inventory.empty_except(primary)? {
-                            terminal.release_if_drained()?;
-                        }
-                        terminal.wait(lease, true)?;
-                        return Ok(Some(primary));
+            if let Some(terminal) = &mut terminal
+                && !fatal
+            {
+                if !crate::owner::alive(lease)?
+                    || signals
+                        .pending()
+                        .any(|signal| matches!(signal, SIGHUP | SIGINT | SIGTERM))
+                {
+                    fatal = true;
+                } else {
+                    terminal.drain()?;
+                    if inventory.empty_except(primary)? {
+                        terminal.release_if_drained()?;
                     }
+                    terminal.wait(lease, true)?;
+                    return Ok(Some(primary));
                 }
             }
             Ok(None)
@@ -291,10 +289,8 @@ pub fn run_owned(
     if owner_lost || matches!(crate::owner::alive(lease), Ok(false)) {
         inventory.arm_orphan_removal();
     }
-    if !result_sent {
-        if let Some(code) = result {
-            let _ = rustix::io::write(notice, &[b'X', code]);
-        }
+    if !result_sent && let Some(code) = result {
+        let _ = rustix::io::write(notice, &[b'X', code]);
     }
     if let Some(terminal) = &mut terminal {
         if !fatal {
@@ -315,10 +311,10 @@ pub fn run_owned(
         }
         terminal.restore()?;
     }
-    if let Err(error) = published {
-        if !owner_lost || error.raw_os_error() != Some(Errno::PIPE.raw_os_error()) {
-            return Err(error);
-        }
+    if let Err(error) = published
+        && (!owner_lost || error.raw_os_error() != Some(Errno::PIPE.raw_os_error()))
+    {
+        return Err(error);
     }
     ready?;
     notified?;

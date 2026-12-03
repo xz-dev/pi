@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-use process_wrap::tokio::{CommandWrap, JobObject, KillOnDrop};
+use crate::windows_wait::DescendantWaits;
+use process_wrap::tokio::{ChildWrapper, CommandWrap, JobObject, KillOnDrop};
 use std::{
     ffi::{OsStr, OsString},
     io,
@@ -15,6 +16,23 @@ unsafe extern "system" fn console_control(event: u32) -> i32 {
     }
     // The console delivers C/Break to the payload itself; forwarding would duplicate it.
     1
+}
+
+const POLL_INTERVAL: Duration = Duration::from_millis(5);
+
+fn cleanup_timeout() -> io::Error {
+    io::Error::other("Job completion deadline expired")
+}
+
+fn terminate_job(
+    child: &mut dyn ChildWrapper,
+    primary: u32,
+    deadline: tokio::time::Instant,
+) -> io::Result<DescendantWaits> {
+    let waits = DescendantWaits::capture(child, primary, deadline);
+    // Individual confirmation is optional; Job termination must still be attempted.
+    child.start_kill()?;
+    Ok(waits)
 }
 
 pub fn run(
@@ -44,47 +62,72 @@ pub fn run(
             .wrap(KillOnDrop)
             .wrap(JobObject)
             .spawn()?;
-        let ready = handoff.ready(
-            child
-                .id()
-                .ok_or_else(|| io::Error::other("primary PID missing"))?,
-        );
-        let mut notified = false;
+        let primary = child
+            .id()
+            .ok_or_else(|| io::Error::other("primary PID missing"))?;
+        let ready = handoff.ready(primary);
+        let mut cleanup = None;
         // JobObject::wait waits for the entire Job; observe only its immediate inner primary first.
         let status = loop {
-            if CLOSING.load(Ordering::SeqCst) || task.as_mut().is_some_and(|task| task.poll()) {
-                if !notified {
-                    let _ = handoff.owner_lost();
-                    notified = true;
-                }
-                child.start_kill()?;
+            if cleanup.is_none()
+                && (CLOSING.load(Ordering::SeqCst) || task.as_mut().is_some_and(|task| task.poll()))
+            {
+                let deadline = tokio::time::Instant::now() + config.deadline;
+                let _ = handoff.owner_lost();
+                cleanup = Some((deadline, terminate_job(child.as_mut(), primary, deadline)?));
             }
+            let now = tokio::time::Instant::now();
+            let next_poll = if let Some((deadline, _)) = &cleanup {
+                if now >= *deadline {
+                    return Err(cleanup_timeout());
+                }
+                (now + POLL_INTERVAL).min(*deadline)
+            } else {
+                now + POLL_INTERVAL
+            };
             if let Some(status) = child.inner_mut().try_wait()? {
                 if let Some(task) = &mut task {
                     task.primary(status.code().expect("native process status") as u32)?;
                 }
                 break status;
             }
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            tokio::time::sleep_until(next_poll).await;
         };
-        if retain_descendants && !notified {
+        if retain_descendants && cleanup.is_none() {
             loop {
                 if CLOSING.load(Ordering::SeqCst) || task.as_mut().is_some_and(|task| task.poll()) {
                     break;
                 }
-                // The wrapper's try_wait observes the Job's empty notification,
-                // not merely the already-exited primary. Keep polling control.
+                // Job accounting includes still-active descendants, not just the primary.
+                // Keep polling control while the retained Job runs naturally.
                 if child.try_wait()?.is_some() {
                     ready?;
                     return Ok(status.code().expect("native process status") as u32);
                 }
-                tokio::time::sleep(Duration::from_millis(5)).await;
+                tokio::time::sleep(POLL_INTERVAL).await;
             }
         }
-        child.start_kill()?;
-        tokio::time::timeout(config.deadline, child.wait())
-            .await
-            .map_err(|_| io::Error::other("Job completion deadline expired"))??;
+        let (deadline, mut waits) = match cleanup {
+            Some(cleanup) => cleanup,
+            None => {
+                let deadline = tokio::time::Instant::now() + config.deadline;
+                (deadline, terminate_job(child.as_mut(), primary, deadline)?)
+            }
+        };
+        if tokio::time::Instant::now() >= deadline {
+            return Err(cleanup_timeout());
+        }
+        let completion = tokio::time::timeout_at(deadline, async {
+            child.wait().await?;
+            waits.wait().await
+        })
+        .await;
+        completion.map_err(|_| cleanup_timeout())??;
+        // Tokio polls the wrapped future first, so two ready futures favor completion.
+        if tokio::time::Instant::now() >= deadline {
+            return Err(cleanup_timeout());
+        }
+        waits.debug_report();
         ready?;
         Ok(status
             .code()

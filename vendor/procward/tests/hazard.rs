@@ -3,6 +3,9 @@
 // The whole VM has an independent host deadline; a guest cgroup also bounds the workload.
 #![cfg(target_os = "linux")]
 
+#[path = "support/fixture_path.rs"]
+mod fixture_path;
+
 use std::{
     fs, io,
     os::unix::process::CommandExt,
@@ -42,13 +45,7 @@ fn poll(until: Instant, mut ready: impl FnMut() -> bool) {
 }
 
 fn fixture() -> PathBuf {
-    std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples/fixture")
+    crate::fixture_path::fixture()
 }
 
 #[test]
