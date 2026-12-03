@@ -102,12 +102,13 @@ function supervise(args, { control = true, retain = false, input, cwd, env } = {
 		child.once("error", reject);
 		child.once("close", resolve);
 	});
+	const completionDeadline = Date.now() + 10000;
 	let deadline;
 	const timeout = new Promise((_resolve, reject) => {
 		deadline = setTimeout(() => {
 			child.kill("SIGKILL");
 			reject(new Error("native owner completion exceeded 10 seconds"));
-		}, 10000);
+		}, Math.max(0, completionDeadline - Date.now()));
 	});
 	const result = Promise.race([
 		closed.then((code) => ({ code, wire, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) })),
@@ -118,6 +119,7 @@ function supervise(args, { control = true, retain = false, input, cwd, env } = {
 		child,
 		lease: child.stdio[3],
 		result,
+		completionDeadline,
 		get wire() {
 			return wire;
 		},
@@ -130,12 +132,18 @@ function nativeResult(scope) {
 }
 async function acknowledged(scope) {
 	const result = await scope.result;
-	assert.match(result.wire, /^PROCWARD\/1 S \d+ kernel\nPROCWARD\/1 X \d+\nPROCWARD\/1 C kernel\n$/);
+	// Bun on Windows can emit child close before the extra control pipe delivers EOF.
+	await until(
+		() => scope.lease.readableEnded,
+		"native owner control pipe did not reach EOF",
+		scope.completionDeadline - Date.now(),
+	);
+	const wire = scope.wire;
+	assert.match(wire, /^PROCWARD\/1 S \d+ kernel\nPROCWARD\/1 X \d+\nPROCWARD\/1 C kernel\n$/);
 	const primary = nativeResult(scope);
 	// Bun 1.4.4 truncates the helper's public exit status to the low byte; Node keeps full u32.
 	assert.equal(result.code, process.versions.bun ? primary % 256 : primary);
-	assert.equal(scope.lease.readableEnded, true);
-	return { ...result, code: primary };
+	return { ...result, wire, code: primary };
 }
 function cancel(scope) {
 	scope.lease.write("PROCWARD/1 CANCEL\n");
