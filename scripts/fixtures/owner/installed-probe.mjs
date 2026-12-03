@@ -64,6 +64,11 @@ export default function (pi) {
 				fixtures: process.env.PI_OWNER_FIXTURES,
 				directory: process.env.PI_OWNER_TASK_DIR,
 				toolCallId,
+			}).catch((error) => {
+				// The faux provider's scripted reply can hide the tool failure from print mode.
+				const message = error instanceof Error ? error.message : String(error);
+				console.error(`installed owner contract failed: ${message.slice(0, 1200)}`);
+				throw error;
 			});
 			writeFileSync(process.env.PI_OWNER_PID_FILE, String(installed.lifetime.leafPid));
 			writeFileSync(
