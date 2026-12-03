@@ -4,6 +4,8 @@ use std::{env, ffi::OsString, process::ExitCode};
 mod cgroup;
 mod config;
 mod contract;
+#[cfg(target_os = "freebsd")]
+mod freebsd_reaper;
 #[cfg(target_os = "linux")]
 #[path = "linux_inventory.rs"]
 mod inventory;
@@ -22,8 +24,12 @@ mod reaper;
 mod task;
 #[cfg(unix)]
 mod terminal;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod test_artifacts;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+mod windows_wait;
 
 const USAGE: &str = concat!(
     "procward ",

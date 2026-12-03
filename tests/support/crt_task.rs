@@ -30,13 +30,7 @@ fn crt_inherited_descriptor_runs_the_real_cli_without_leaking_control_or_truncat
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = std::env::temp_dir().join(format!("procward-task-crt-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
-    let fixture = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples/fixture.exe");
+    let fixture = crate::fixture_path::fixture();
     for (mode, argument, expected) in [
         ("exit", OsStr::new("23"), 23),
         ("exit", OsStr::new("4275878552"), 0xfedcba98),

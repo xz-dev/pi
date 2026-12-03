@@ -55,7 +55,7 @@ remain pending; do not merge or release on the strength of local/static results.
 Build binaries and examples explicitly before focused or `--all-targets` tests:
 the example's test harness is not its executable image, and the native Darwin
 observer test launches the real procward binary. The example `fixture` is
-test-only, not an installed binary. Cargo declares Rust 1.87 (process-wrap 10's MSRV); GNU x64
+test-only, not an installed binary. Cargo declares Rust 1.88 (process-wrap 11's MSRV); GNU x64
 CI installs that compiler and checks all Linux targets alongside stable runtime
 tests. The lockfile includes target-specific dependency resolution.
 
@@ -66,12 +66,13 @@ version-update PRs for each ecosystem. Its PRs run the normal full `pull_request
 CI; no auto-merge is configured. SHA-pinned `uses:` references keep their version comments (`# v4`,
 `# v7.0.2`, etc.) so Dependabot can update the SHA and version comment together.
 
-`process-wrap` and `rustix` are explicitly excluded from automatic version updates
-because `[patch.crates-io]` selects their patched vendors. Check their upstream
-releases manually; review `third_party/*/PROCWARD-PATCH.md` and remove/update each
-vendor only after its required fixes are available and the full matrix passes.
-Refresh Cargo.lock and the dependency licence inventory/bundle with dependency
-changes. An ignored vendor is not automatically monitored by this configuration.
+Cargo uses registry dependencies for both the source checkout and the published
+crate. `process-wrap` 11 includes the Windows Job-empty fix. Review future
+`rustix` releases for the FreeBSD `PROC_REAP_KILL` no-failure sentinel fix before
+removing the local compatibility binding. The historical vendor snapshots and
+patch reports under `third_party/` are not used by either build. The Windows and FreeBSD CI rows each run their targeted
+regression from the unpacked Cargo package. Refresh Cargo.lock and the dependency
+licence inventory/bundle when changing dependencies.
 
 ### VM executor updates
 

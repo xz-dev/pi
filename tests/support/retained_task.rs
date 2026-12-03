@@ -222,13 +222,7 @@ fn retained_task_invalid_options_refuse_payload_side_effects() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let marker =
         std::env::temp_dir().join(format!("procward-invalid-retain-{}", std::process::id()));
-    let executable = std::env::current_exe().unwrap();
-    let fixture = executable
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(format!("examples/fixture{}", std::env::consts::EXE_SUFFIX));
+    let fixture = crate::fixture_path::fixture();
     let option = if cfg!(windows) {
         "--control-handle"
     } else {

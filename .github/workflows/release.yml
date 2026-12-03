@@ -14,7 +14,7 @@ jobs:
       publish: ${{ steps.event.outputs.publish }}
       version: ${{ steps.event.outputs.version }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Validate event, exact tag, package version and source commit
@@ -36,7 +36,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Source, executor and toolchain
         shell: bash
         run: |
@@ -70,7 +70,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 160
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/linux-vm
         timeout-minutes: 155
         with:
@@ -97,7 +97,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 160
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/linux-vm
         timeout-minutes: 155
         with:
@@ -124,13 +124,13 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: vmactions/freebsd-vm@c46abacb49f09938ca4e1702d15d836285d694cc # v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
         with:
           release: '14.3'
           arch: ${{ matrix.arch }}
           copyback: true
-          prepare: pkg install -y rust git python311 binutils
+          prepare: pkg install -y rust git python3 binutils
           run: |
             set -eu
             git -c safe.directory="$PWD" rev-parse HEAD
@@ -138,10 +138,10 @@ jobs:
             rustc -vV
             test "$(rustc -vV | sed -n 's/host: //p')" = '${{ matrix.target }}'
             unset GITHUB_STEP_SUMMARY GITHUB_ENV
-            python3.11 .github/scripts/build-dist.py '${{ matrix.target }}' --measure
+            python3 .github/scripts/build-dist.py '${{ matrix.target }}' --measure
             export CARGO_PROFILE_DIST_OPT_LEVEL=$(cat 'artifacts/${{ matrix.target }}/opt-level')
             cargo test --locked --profile dist --target '${{ matrix.target }}' --all-targets -- --nocapture
-            python3.11 .github/scripts/build-dist.py '${{ matrix.target }}' --package
+            python3 .github/scripts/build-dist.py '${{ matrix.target }}' --package
             # Return only frozen products, not a VM-sized target directory.
             rm -rf target
       - name: Guest size and startup summary
@@ -164,7 +164,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 185
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/linux-vm
         timeout-minutes: 175
         with:
@@ -185,7 +185,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/linux-vm
         timeout-minutes: 25
         with:
@@ -198,7 +198,7 @@ jobs:
     needs: [eligibility, native, linux, musl, freebsd, riscv64, linux-hazard]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: packages-*
@@ -261,7 +261,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: unsigned-release
@@ -290,7 +290,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RELEASE_TAG: v${{ needs.eligibility.outputs.version }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: signed-release

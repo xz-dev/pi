@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
+#[path = "support/fixture_path.rs"]
+mod fixture_path;
+
 use std::{
     io::{BufRead, BufReader, Write},
     process::{Command, Stdio},
@@ -10,13 +13,7 @@ use std::{
 #[test]
 fn response_driven_actions_retry_not_ready_but_silence_and_endless_hints_fail_at_original_deadline()
 {
-    let fixture = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(format!("examples/fixture{}", std::env::consts::EXE_SUFFIX));
+    let fixture = crate::fixture_path::fixture();
     for mode in ["cooperative", "silence", "hints"] {
         let mut child = OwnedChild(
             Command::new(env!("CARGO_BIN_EXE_procward"))

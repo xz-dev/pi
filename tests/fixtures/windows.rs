@@ -182,8 +182,75 @@ pub fn boundary_tree(dir: &Path) {
     process::exit(23);
 }
 
-// Replace this process object's DACL so Everyone, including the controller, is denied.
+// Test-only binary tree, capped at 31 processes. Every node denies access before spawning.
+pub fn locked_tree(dir: &Path, observer: u32, node: u32) {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, DuplicateHandle},
+        System::Threading::{
+            GetCurrentProcess, OpenProcess, PROCESS_DUP_HANDLE, PROCESS_SYNCHRONIZE,
+            PROCESS_TERMINATE,
+        },
+    };
+    assert!((1..=31).contains(&node));
+    // Give the test harness an independent exit witness before the DACL is locked.
+    // This handle belongs only to the harness; it is not inherited by procward.
+    let witness = unsafe {
+        let receiver = OpenProcess(PROCESS_DUP_HANDLE, 0, observer);
+        assert!(!receiver.is_null(), "{}", std::io::Error::last_os_error());
+        let current = GetCurrentProcess();
+        let mut witness = std::ptr::null_mut();
+        let result = DuplicateHandle(
+            current,
+            current,
+            receiver,
+            &mut witness,
+            PROCESS_SYNCHRONIZE | PROCESS_TERMINATE,
+            0,
+            0,
+        );
+        let error = std::io::Error::last_os_error();
+        CloseHandle(receiver);
+        assert_ne!(result, 0, "{error}");
+        witness
+    };
+    deny_access_to_self();
+    let tmp = dir.join(format!("{node}.tmp"));
+    fs::write(&tmp, format!("{} {}", process::id(), witness as usize)).unwrap();
+    fs::rename(&tmp, dir.join(format!("{node}.ready"))).unwrap();
+    if node < 16 {
+        for child in [node * 2, node * 2 + 1] {
+            let _child = Command::new(std::env::current_exe().unwrap())
+                .arg("boundary-locked-tree")
+                .arg(dir)
+                .arg(observer.to_string())
+                .arg(child.to_string())
+                .stdin(Stdio::null())
+                .spawn()
+                .unwrap();
+        }
+    }
+    if node == 1 {
+        super::wait_for(&dir.join("go"));
+        process::exit(23);
+    }
+    thread::sleep(Duration::from_secs(45));
+    panic!("locked test process was not terminated by Job cleanup");
+}
+
 pub fn deny_self(dir: &Path) {
+    let record = dir.join("deny.tmp");
+    fs::write(&record, process::id().to_string()).unwrap();
+    fs::rename(record, dir.join("deny.pid")).unwrap();
+    super::wait_for(&dir.join("apply"));
+    deny_access_to_self();
+    fs::write(dir.join("denied"), b"denied").unwrap();
+    loop {
+        thread::park();
+    }
+}
+
+// Replace this process object's DACL so Everyone, including the controller, is denied.
+fn deny_access_to_self() {
     use windows_sys::Win32::{
         Security::{
             ACL, ACL_REVISION, AddAccessDeniedAce, CreateWellKnownSid, DACL_SECURITY_INFORMATION,
@@ -192,10 +259,6 @@ pub fn deny_self(dir: &Path) {
         },
         System::Threading::{GetCurrentProcess, PROCESS_ALL_ACCESS},
     };
-    let record = dir.join("deny.tmp");
-    fs::write(&record, process::id().to_string()).unwrap();
-    fs::rename(record, dir.join("deny.pid")).unwrap();
-    super::wait_for(&dir.join("apply"));
     let mut sid = [0u8; SECURITY_MAX_SID_SIZE as usize];
     let mut sid_size = sid.len() as u32;
     let mut acl = [0u64; 32];
@@ -233,9 +296,5 @@ pub fn deny_self(dir: &Path) {
             ),
             0
         );
-    }
-    fs::write(dir.join("denied"), b"denied").unwrap();
-    loop {
-        thread::park();
     }
 }

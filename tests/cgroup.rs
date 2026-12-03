@@ -4,6 +4,9 @@
 // a freshly spawned shell into it before that shell execs procward. Absent opt-in = not run.
 #![cfg(target_os = "linux")]
 
+#[path = "support/fixture_path.rs"]
+mod fixture_path;
+
 use rustix::{
     fd::OwnedFd,
     fs::{self, AtFlags, Mode, OFlags},
@@ -19,13 +22,7 @@ use std::{
 const FALLBACK: &str = "cgroup v2 workload group unavailable";
 
 fn fixture() -> PathBuf {
-    std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples/fixture")
+    crate::fixture_path::fixture()
 }
 
 fn poll(phase: &str, mut condition: impl FnMut() -> bool) {
