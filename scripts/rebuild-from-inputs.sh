@@ -429,6 +429,35 @@ skip_if_recorded() {
 	done
 }
 
+integrate_lockfile() {
+	# package-lock.json is generated output, never authored input: textually
+	# merging two generated resolutions is meaningless, which is why squash
+	# conflicts in it are auto-resolved and chain range deltas exclude it.
+	# Rebuild the correct resolution here from the merged package.json set —
+	# upstream's dependency drift and the patches' dependency changes integrate
+	# by construction instead of by rebase toil. When the merged dependency
+	# inputs are identical to upstream's, upstream's own lockfile already is
+	# the correct resolution, so it is restored without involving npm.
+	if git diff --quiet "$UPSTREAM_SHA" HEAD -- package.json 'packages/*/package.json'; then
+		if git diff --quiet "$UPSTREAM_SHA" HEAD -- package-lock.json; then
+			say "dependency inputs unchanged; keeping upstream lockfile"
+			return
+		fi
+		say "dependency inputs identical to upstream; restoring upstream lockfile"
+		git checkout "$UPSTREAM_SHA" -- package-lock.json
+		git commit -m "restore upstream package-lock.json after integration"
+		return
+	fi
+	say "regenerating package-lock.json from merged package.json set"
+	npm install --package-lock-only --ignore-scripts
+	if git diff --quiet HEAD -- package-lock.json; then
+		say "regenerated lockfile identical to merged result"
+		return
+	fi
+	git add package-lock.json
+	git commit -m "regenerate package-lock.json after upstream integration"
+}
+
 commit_input_marker() {
 	# Record the exact input vector as a final (empty) commit so a successful
 	# snapshot is reproducible from its own history. Partial runs emit a
@@ -549,6 +578,16 @@ merge_squash() {
 	local flags="${3:-}"
 	stop_before "$name"
 	if ! git merge --squash "origin/$(label_of "$name")"; then
+		# package-lock.json is a generated artifact, so a textual merge conflict
+		# in it carries no meaning: whichever side wins, the post-merge
+		# regeneration rebuilds the true resolution from the merged package.json
+		# set. Take the patch side here so only hand-written source conflicts can
+		# fail the replay — integrate_lockfile is what makes this safe, and the
+		# pre-push npm ci gate is what proves the regenerated result consistent.
+		if git diff --name-only --diff-filter=U | grep -qx 'package-lock.json'; then
+			git checkout --theirs -- package-lock.json
+			git add package-lock.json
+		fi
 		if [[ "$flags" == *"readme-ok"* ]]; then
 			# ci's overlay deletes publish-model-catalog.yml (the fork ships its own
 			# publish-github-release.yml); when upstream touches that file it
@@ -595,11 +634,16 @@ apply_range() {
 	# apply_range <name> <msg> <predecessor-patch-name>
 	# 3-way apply of the predecessor_tip..tip delta for chain descendants.
 	# No resolvers: any conflict fails closed with a rebase instruction.
+	# package-lock.json is excluded from the delta outright: it is generated
+	# output rebuilt by integrate_lockfile from the merged package.json set, so
+	# carrying it through a range apply can only produce meaningless conflicts.
+	# A patch that needs transitive resolution control must say so in
+	# package.json overrides, not in lockfile edits.
 	local name="$1" msg="$2" pred="$3"
 	stop_before "$name"
 	require_ancestor "$pred" "$name"
 	verify_range_history "${INPUT_SHA[$pred]}" "${INPUT_SHA[$name]}" "$msg"
-	git diff --binary "${INPUT_SHA[$pred]}" "${INPUT_SHA[$name]}" -- >"$TMPDIR_WORK/$name.patch"
+	git diff --binary "${INPUT_SHA[$pred]}" "${INPUT_SHA[$name]}" -- . ':(exclude)package-lock.json' >"$TMPDIR_WORK/$name.patch"
 	if ! git apply --3way --index "$TMPDIR_WORK/$name.patch"; then
 		local conflicts
 		mapfile -t conflicts < <(git diff --name-only --diff-filter=U)
@@ -774,6 +818,7 @@ run_replay() {
 		fi
 	done
 
+	integrate_lockfile
 	commit_input_marker
 	say "rebuild complete: $(git rev-parse --short HEAD)"
 }
