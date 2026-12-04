@@ -2,8 +2,26 @@ import { uuidv7 } from "@earendil-works/pi-ai";
 import type { AgentToolResult } from "./types.ts";
 
 const MAX_WAIT_SECONDS = 1800;
+const DEFAULT_LEASE_SECONDS = 600;
+const MAX_LEASE_SECONDS = 3600;
+const LEASE_RENEWAL_TURNS = 10;
 
 const managedExecutionReplays = new WeakMap<object, boolean>();
+const managedExecutionCleanups = new WeakMap<AbortSignal, Map<string, Promise<ManagedExecutionCleanup>>>();
+
+/** Attach the native cleanup result to the exact invocation that owns it. */
+export function registerManagedExecutionCleanup(
+	signal: AbortSignal,
+	toolCallId: string,
+	cleanup: Promise<ManagedExecutionCleanup>,
+): void {
+	let invocations = managedExecutionCleanups.get(signal);
+	if (!invocations) {
+		invocations = new Map();
+		managedExecutionCleanups.set(signal, invocations);
+	}
+	invocations.set(toolCallId, cleanup);
+}
 
 export type BackgroundToolCallRule = {
 	detachAfterSeconds?: number;
@@ -12,13 +30,14 @@ export type BackgroundToolCallRule = {
 
 export type BackgroundToolCalls = Record<string, BackgroundToolCallRule>;
 
-export type ManagedExecutionStatus = "running" | "completed" | "error" | "cancel_requested";
+export type ManagedExecutionStatus = "running" | "awaiting_renewal" | "completed" | "error" | "cancel_requested";
 
 export type ManagedExecutionCancelDisposition = "requested" | "already_requested" | "already_terminal";
 
 export interface ManagedExecutionCancelResult {
 	disposition: ManagedExecutionCancelDisposition;
 	status: ManagedExecutionStatus;
+	cleanup?: ManagedExecutionCleanup;
 }
 
 export type ManagedExecutionOutcome = AgentToolResult<unknown> & {
@@ -42,8 +61,18 @@ export function getManagedExecutionReplayError(result: AgentToolResult<unknown>)
 	return managedExecutionReplays.get(result);
 }
 
+export type ManagedExecutionCancelReason = "cancelled" | "lease_expired";
+
+export interface ManagedExecutionCleanup {
+	readonly exitCode: number | undefined;
+	readonly scope: "kernel" | "best-effort" | undefined;
+	readonly unconfirmed: boolean;
+}
+
 export interface ManagedExecutionInfo {
 	id: string;
+	kind: ManagedExecutionKind["kind"];
+	remainingSeconds?: number;
 	toolCallId: string;
 	toolName: string;
 	startedAt: number;
@@ -51,6 +80,8 @@ export interface ManagedExecutionInfo {
 	completedAt?: number;
 	status: ManagedExecutionStatus;
 	cancelRequestedAt?: number;
+	cancelReason?: ManagedExecutionCancelReason;
+	cleanup?: ManagedExecutionCleanup;
 }
 
 export interface ManagedExecutionRegistration {
@@ -69,17 +100,45 @@ export interface ManagedExecutionNotification {
 	status: "completed" | "error";
 }
 
-type ManagedExecutionRecord = ManagedExecutionInfo & {
-	arguments: unknown;
-	controller: AbortController;
-	completion: Promise<ManagedExecutionOutcome>;
-	outcome?: ManagedExecutionOutcome;
+export interface ManagedExecutionLeaseExpiration {
+	id: string;
+	toolName: string;
+	leaseSequence: number;
+}
+
+type LongTurnLease = {
+	sequence: number;
+	remainingSeconds: number;
+	completedTurns?: number;
+	timer?: ReturnType<typeof setTimeout>;
 };
+
+type ManagedExecutionKind = { kind: "ordinary" } | { kind: "long_turn"; lease: LongTurnLease };
+
+type ManagedExecutionRecord = Omit<ManagedExecutionInfo, "kind" | "remainingSeconds"> &
+	ManagedExecutionKind & {
+		arguments: unknown;
+		controller: AbortController;
+		completion: Promise<ManagedExecutionOutcome>;
+		outcome?: ManagedExecutionOutcome;
+		renewalWaiters?: Set<() => void>;
+	};
+
+function validateLeaseSeconds(seconds: number): void {
+	if (!Number.isInteger(seconds) || seconds < 1 || seconds > MAX_LEASE_SECONDS) {
+		throw new Error(`running_time_sec must be an integer between 1 and ${MAX_LEASE_SECONDS}`);
+	}
+}
+
+function renewalRequired(id: string): Error {
+	return new Error(`Long-turn task ${id} requires immediate renewal or cancellation.`);
+}
 
 export class ManagedExecutionRegistry {
 	private readonly records = new Map<string, ManagedExecutionRecord>();
 	private onCompletion?: (notification: ManagedExecutionNotification) => void | Promise<void>;
-	private notificationsEnabled = true;
+	private onLeaseExpiration?: (notification: ManagedExecutionLeaseExpiration) => void | Promise<void>;
+	private disposed = false;
 
 	setCompletionHandler(
 		handler: ((notification: ManagedExecutionNotification) => void | Promise<void>) | undefined,
@@ -87,10 +146,43 @@ export class ManagedExecutionRegistry {
 		this.onCompletion = handler;
 	}
 
+	/** Set the handler that receives one expiration event per lease. */
+	setLeaseExpirationHandler(
+		handler: ((notification: ManagedExecutionLeaseExpiration) => void | Promise<void>) | undefined,
+	): void {
+		this.onLeaseExpiration = handler;
+	}
+
 	register(registration: ManagedExecutionRegistration): string {
+		return this.addRecord(registration, { kind: "ordinary" });
+	}
+
+	/** Register a session-owned execution with a renewable running budget. */
+	registerLongTurn(registration: ManagedExecutionRegistration, seconds = DEFAULT_LEASE_SECONDS): string {
+		validateLeaseSeconds(seconds);
+		if (this.disposed) throw new Error("Managed tool execution registry is disposed");
+		return this.addRecord(registration, { kind: "long_turn", lease: { sequence: 1, remainingSeconds: seconds } });
+	}
+
+	/** Replace the budget of a running long-turn execution without restarting it. */
+	renew(id: string, seconds: number): ManagedExecutionInfo {
+		validateLeaseSeconds(seconds);
+		const record = this.require(id);
+		if (record.kind !== "long_turn" || (record.status !== "running" && record.status !== "awaiting_renewal")) {
+			throw new Error(`Managed tool execution ${id} is not a renewable long-turn task`);
+		}
+		this.disarmLease(record);
+		record.status = "running";
+		record.lease = { sequence: record.lease.sequence + 1, remainingSeconds: seconds };
+		this.armLease(record);
+		return this.toInfo(record);
+	}
+
+	private addRecord(registration: ManagedExecutionRegistration, kind: ManagedExecutionKind): string {
 		const id = uuidv7();
 		const detachedAt = Date.now();
 		const record: ManagedExecutionRecord = {
+			...kind,
 			id,
 			toolCallId: registration.toolCallId,
 			toolName: registration.toolName,
@@ -102,12 +194,20 @@ export class ManagedExecutionRegistry {
 			completion: registration.completion,
 		};
 		this.records.set(id, record);
+		if (record.kind === "long_turn") this.armLease(record);
 		void registration.completion.then((outcome) => {
 			if (this.records.get(id) !== record) return;
+			this.disarmLease(record);
 			record.outcome = outcome;
 			record.completedAt = Date.now();
 			record.status = outcome.isError ? "error" : "completed";
-			if (!this.notificationsEnabled || !this.onCompletion) return;
+			const cleanup = managedExecutionCleanups.get(record.controller.signal)?.get(record.toolCallId);
+			if (cleanup && !record.cleanup) {
+				void cleanup.then((result) => {
+					record.cleanup = result;
+				});
+			}
+			if (this.disposed || record.cancelReason === "lease_expired" || !this.onCompletion) return;
 			void Promise.resolve(
 				this.onCompletion({
 					id,
@@ -118,6 +218,40 @@ export class ManagedExecutionRegistry {
 			).catch(() => {});
 		});
 		return id;
+	}
+
+	/** Whether a queued notice still belongs to a task awaiting renewal for this lease. */
+	isCurrentLeaseNotice(id: string, sequence: number): boolean {
+		const record = this.records.get(id);
+		return record?.kind === "long_turn" && record.status === "awaiting_renewal" && record.lease.sequence === sequence;
+	}
+
+	/** Observe the first actual delivery and silently cancel on entry to the eleventh model turn. */
+	beginModelTurn(getVisibleLeaseNotices: () => ReadonlyMap<string, number>): void {
+		let notices: ReadonlyMap<string, number> | undefined;
+		for (const record of this.records.values()) {
+			if (record.kind !== "long_turn" || record.status !== "awaiting_renewal") continue;
+			const { lease } = record;
+			if (lease.completedTurns === LEASE_RENEWAL_TURNS) {
+				this.cancel(record.id, "lease_expired");
+			} else if (lease.completedTurns === undefined) {
+				notices ??= getVisibleLeaseNotices();
+				if (notices.get(record.id) === lease.sequence) lease.completedTurns = 0;
+			}
+		}
+	}
+
+	/** Debit each notified lease once after a model response and its entire tool batch finish. */
+	finishModelTurn(): void {
+		for (const record of this.records.values()) {
+			if (
+				record.kind === "long_turn" &&
+				record.status === "awaiting_renewal" &&
+				record.lease.completedTurns !== undefined
+			) {
+				record.lease.completedTurns++;
+			}
+		}
 	}
 
 	list(): ManagedExecutionInfo[] {
@@ -136,26 +270,26 @@ export class ManagedExecutionRegistry {
 		const record = this.require(id);
 		if (record.outcome) return record.outcome;
 
-		let timeout: ReturnType<typeof setTimeout> | undefined;
+		if (record.status === "awaiting_renewal") throw renewalRequired(id);
+		const { promise, reject } = Promise.withResolvers<never>();
+		const requireRenewal = () => reject(renewalRequired(id));
+		if (record.kind === "long_turn") {
+			record.renewalWaiters ??= new Set();
+			record.renewalWaiters.add(requireRenewal);
+		}
+		const timeout = setTimeout(
+			() => reject(new Error(`Managed tool execution ${id} did not complete within ${timeoutSeconds} seconds`)),
+			timeoutSeconds * 1000,
+		);
 		try {
-			return await Promise.race([
-				record.completion,
-				new Promise<never>((_, reject) => {
-					timeout = setTimeout(
-						() =>
-							reject(
-								new Error(`Managed tool execution ${id} did not complete within ${timeoutSeconds} seconds`),
-							),
-						timeoutSeconds * 1000,
-					);
-				}),
-			]);
+			return await Promise.race([record.completion, promise]);
 		} finally {
-			if (timeout) clearTimeout(timeout);
+			clearTimeout(timeout);
+			record.renewalWaiters?.delete(requireRenewal);
 		}
 	}
 
-	cancel(id: string): ManagedExecutionCancelResult {
+	cancel(id: string, reason: ManagedExecutionCancelReason = "cancelled"): ManagedExecutionCancelResult {
 		const record = this.require(id);
 		if (record.outcome) return { disposition: "already_terminal", status: record.status };
 		if (record.status === "cancel_requested") {
@@ -163,21 +297,70 @@ export class ManagedExecutionRegistry {
 		}
 		record.status = "cancel_requested";
 		record.cancelRequestedAt = Date.now();
+		record.cancelReason = reason;
+		this.disarmLease(record);
 		record.controller.abort();
 		return { disposition: "requested", status: record.status };
 	}
 
+	/** Wait for the native cleanup evidence, not for tool hooks or other result processing. */
+	async cancelAndWait(id: string): Promise<ManagedExecutionCancelResult> {
+		const record = this.require(id);
+		const cancellation = this.cancel(id);
+		const completion = managedExecutionCleanups.get(record.controller.signal)?.get(record.toolCallId);
+		if (!completion) return cancellation;
+		const cleanup = await completion;
+		record.cleanup = cleanup;
+		return { ...cancellation, status: record.status, cleanup };
+	}
+
 	clear(): void {
 		for (const record of this.records.values()) {
+			this.disarmLease(record);
 			if (!record.outcome) record.controller.abort();
 		}
 		this.records.clear();
 	}
 
 	dispose(): void {
-		this.notificationsEnabled = false;
+		this.disposed = true;
 		this.onCompletion = undefined;
+		this.onLeaseExpiration = undefined;
 		this.clear();
+	}
+
+	private armLease(record: Extract<ManagedExecutionRecord, { kind: "long_turn" }>): void {
+		const { lease } = record;
+		// Debit one tick, not elapsed wall time, when the host wakes up or resumes its event loop.
+		lease.timer = setTimeout(() => {
+			lease.timer = undefined;
+			if (this.records.get(record.id) !== record || record.lease !== lease || record.status !== "running") return;
+			if (--lease.remainingSeconds > 0) {
+				this.armLease(record);
+				return;
+			}
+			record.status = "awaiting_renewal";
+			for (const wake of record.renewalWaiters ?? []) wake();
+			const notify = this.onLeaseExpiration;
+			if (!notify) return;
+			void Promise.resolve()
+				.then(() => {
+					if (
+						this.records.get(record.id) !== record ||
+						record.lease !== lease ||
+						record.status !== "awaiting_renewal"
+					)
+						return;
+					return notify({ id: record.id, toolName: record.toolName, leaseSequence: lease.sequence });
+				})
+				.catch(() => {});
+		}, 1000);
+	}
+
+	private disarmLease(record: ManagedExecutionRecord): void {
+		if (record.kind !== "long_turn" || record.lease.timer === undefined) return;
+		clearTimeout(record.lease.timer);
+		record.lease.timer = undefined;
 	}
 
 	private require(id: string): ManagedExecutionRecord {
@@ -189,6 +372,8 @@ export class ManagedExecutionRegistry {
 	private toInfo(record: ManagedExecutionRecord): ManagedExecutionInfo {
 		return {
 			id: record.id,
+			kind: record.kind,
+			...(record.kind === "long_turn" ? { remainingSeconds: record.lease.remainingSeconds } : {}),
 			toolCallId: record.toolCallId,
 			toolName: record.toolName,
 			startedAt: record.startedAt,
@@ -196,6 +381,8 @@ export class ManagedExecutionRegistry {
 			completedAt: record.completedAt,
 			status: record.status,
 			cancelRequestedAt: record.cancelRequestedAt,
+			cancelReason: record.cancelReason,
+			cleanup: record.cleanup,
 		};
 	}
 }
