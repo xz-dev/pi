@@ -21,6 +21,8 @@ const syncWorkflow = parse(syncWorkflowText);
 const escWorkflow = parse(
   readFileSync(join(ROOT, ".github", "workflows", "esc-abort-integration.yml"), "utf8"),
 );
+const scoopWorkflowText = readFileSync(join(ROOT, ".github", "workflows", "scoop-bucket.yml"), "utf8");
+const scoopWorkflow = parse(scoopWorkflowText);
 
 const syncScript = readFileSync(join(ROOT, "scripts", "rebuild-from-inputs.sh"), "utf8");
 
@@ -820,10 +822,32 @@ test("publisher stages a resumable immutable draft and rechecks main before fina
 });
 
 test("published Releases update the isolated Scoop bucket branch", () => {
-  const steps = workflow.jobs["publish-release"].steps;
-  const publishIndex = steps.findIndex((step) => step.name === "Publish immutable GitHub Release");
+  // The scoop update is a downstream consumer of the published Release, not
+  // part of the verification pipeline: a scoop push failure after the
+  // immutable publication must not paint the Release run red, so the
+  // publish-release job ends at the publication itself.
+  const publishSteps = workflow.jobs["publish-release"].steps;
+  assert.ok(publishSteps.some((step) => step.name === "Publish immutable GitHub Release"));
+  assert.ok(!publishSteps.some((step) => step.name === "Update Scoop bucket branch"));
+
+  // The dedicated workflow reruns after a successful main Release run and is
+  // manually dispatchable as the repair path. It always syncs the bucket to
+  // the latest published Release, which is the only version scoop serves.
+  const trigger = scoopWorkflow.on ?? scoopWorkflow[true];
+  assert.deepEqual(trigger.workflow_run.workflows, ["Publish GitHub Release"]);
+  assert.deepEqual(trigger.workflow_run.types, ["completed"]);
+  assert.deepEqual(trigger.workflow_run.branches, ["main"]);
+  assert.ok("workflow_dispatch" in trigger);
+  const job = scoopWorkflow.jobs.scoop;
+  assert.match(job.if, /workflow_run\.conclusion == 'success'/);
+  assert.match(job.if, /workflow_run\.head_branch == 'main'/);
+  assert.match(job.if, /workflow_dispatch/);
+  assert.equal(job.permissions.contents, "write");
+  const steps = job.steps;
+  const downloadIndex = steps.findIndex((step) => step.name === "Download the latest Release manifest");
   const scoopIndex = steps.findIndex((step) => step.name === "Update Scoop bucket branch");
-  assert.ok(publishIndex >= 0 && scoopIndex > publishIndex);
+  assert.ok(downloadIndex >= 0 && scoopIndex > downloadIndex);
+  assert.match(steps[downloadIndex].run, /releases\/latest\/download\/release-manifest\.json/);
   assert.match(steps[scoopIndex].run, /bash scripts\/publish-scoop-bucket\.sh/);
   assert.deepEqual(steps[scoopIndex].env, { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" });
   const publisher = readFileSync(join(ROOT, "scripts", "publish-scoop-bucket.sh"), "utf8");
