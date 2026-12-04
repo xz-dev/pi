@@ -222,7 +222,7 @@ test("complete marker and workflow declare the same common-first patch vector", 
 		assert.deepEqual(applied, ["ci", ...order]);
 		assert.equal(applied.filter(name => name === "session-shutdown-contract").length, 1);
 		assert.equal((marker.match(/^origin\/patch\/session-shutdown-contract /gm) ?? []).length, 1);
-		assert.equal(order.length, 47);
+		assert.equal(order.length, 48);
 		assert.equal(new Set(order).size, order.length);
 		assert.ok(order.includes("zai-pricing-test-fixture"));
 		assert.equal(order[order.indexOf("responsive-selectors") + 1], "slash-command-argument-completion");
@@ -231,7 +231,7 @@ test("complete marker and workflow declare the same common-first patch vector", 
 		assert.equal(order[0], "session-shutdown-contract");
 		assert.ok(!order.includes("openrouter-image-catalog-test"));
 		assert.ok(!order.includes("chord-registry-gc-observation"));
-		assert.ok(!order.includes("qwen-token-plan-test-fixtures"));
+		assert.equal(order[order.indexOf("zai-pricing-test-fixture") + 1], "qwen-token-plan-test-fixtures");
 		assert.ok(!order.includes("retired-model-fixtures"));
 		const workflow = readFileSync(join(ROOT, ".github/workflows/upstream-sync.yml"), "utf8");
 		const fetched = [...workflow.matchAll(/\+refs\/heads\/patch\/([^:]+):refs\/remotes\/origin\/patch\/[^\s]+/g)].map(match => match[1]);
@@ -1004,7 +1004,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(sync.includes("refs/heads/patch/env-native-test-fixtures:refs/remotes/origin/patch/env-native-test-fixtures"));
 	assert.ok(sync.includes("            env-native-test-fixtures \\\n"));
 	const order = readFileSync(SCRIPT, "utf8").match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
-	assert.equal(order.length, 47);
+	assert.equal(order.length, 48);
 	assert.equal(order[0], "session-shutdown-contract");
 	assert.equal(order.filter(name => name === "session-shutdown-contract").length, 1);
 	assert.equal(order[order.indexOf("async-compaction") + 1], "session-compression");
