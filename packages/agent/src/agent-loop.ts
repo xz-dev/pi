@@ -23,6 +23,7 @@ import {
 	createManagedExecutionOutcome,
 	getManagedExecutionReplayError,
 	type ManagedExecutionOutcome,
+	type ManagedExecutionRegistry,
 } from "./managed-executions.ts";
 import { getDefaultStreamFn } from "./stream-fn.ts";
 import type {
@@ -427,6 +428,7 @@ async function runLoop(
 				newMessages,
 			};
 			const completedTurn = lastCompletedTurn;
+			config.managedExecutions?.finishModelTurn();
 			const decision = await callAbortable(() => config.finishTurn?.(completedTurn, signal), signal);
 			await emitAbortable(emit, { type: "turn_end", message, toolResults }, signal);
 
@@ -550,16 +552,15 @@ async function streamAssistantResponse(
 		config.apiKey;
 	throwIfAborted(signal);
 
-	const response = await callAbortable(
-		() =>
-			streamFunction(config.model, llmContext, {
-				...config,
-				apiKey: resolvedApiKey,
-				identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
-				signal,
-			}),
-		signal,
-	);
+	const response = await callAbortable(() => {
+		config.beforeModelRequest?.(messages, llmContext.messages);
+		return streamFunction(config.model, llmContext, {
+			...config,
+			apiKey: resolvedApiKey,
+			identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
+			signal,
+		});
+	}, signal);
 	// Record the requested level, whichever stream function answered.
 	const result = async () =>
 		Object.assign(await callAbortable(() => response.result(), signal), { thinkingLevel: config.reasoning ?? "off" });
@@ -1136,6 +1137,47 @@ export async function runToolCall(toolCall: AgentToolCall, options: RunToolCallO
 	}
 	const executed = await executePreparedToolCall(preparation, signal, options.onUpdate ?? (() => {}));
 	return finalizeExecutedToolCall(context, assistantMessage, preparation, executed, options, signal);
+}
+
+/** Admit one validated call directly to the session registry without waiting for its outcome. */
+export async function startLongTurnToolCall(
+	toolCall: AgentToolCall,
+	options: RunToolCallOptions & { registry: ManagedExecutionRegistry; runningSeconds?: number },
+): Promise<AgentToolCallOutcome> {
+	const { assistantMessage, context, signal } = options;
+	const prepared = await prepareToolCall(context, assistantMessage, toolCall, options, signal, options.tools);
+	if (prepared.kind === "immediate") {
+		return { toolCall, result: prepared.result, isError: prepared.isError };
+	}
+	throwIfAborted(signal);
+	const controller = new AbortController();
+	const { promise, resolve } = Promise.withResolvers<ManagedExecutionOutcome>();
+	const id = options.registry.registerLongTurn(
+		{
+			toolCallId: toolCall.id,
+			toolName: toolCall.name,
+			arguments: prepared.args,
+			startedAt: Date.now(),
+			controller,
+			completion: promise,
+		},
+		options.runningSeconds,
+	);
+	void executePreparedToolCall(prepared, controller.signal, () => {})
+		.then((executed) =>
+			finalizeExecutedToolCall(context, assistantMessage, prepared, executed, options, controller.signal),
+		)
+		.then(
+			({ result, isError }) => resolve(createManagedExecutionOutcome(result, isError)),
+			(error: unknown) =>
+				resolve(
+					createManagedExecutionOutcome(
+						createErrorToolResult(error instanceof Error ? error.message : String(error)),
+						true,
+					),
+				),
+		);
+	return createSyntheticBackgroundOutcome(prepared, id);
 }
 
 async function executePreparedToolCall(

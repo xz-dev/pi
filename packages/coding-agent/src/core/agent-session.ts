@@ -26,12 +26,15 @@ import {
 	type AgentState,
 	type AgentTool,
 	type AgentToolCallOutcome,
+	type AgentToolResult,
 	type BackgroundToolCalls,
 	type BeforeToolCallContext,
 	type BeforeToolCallResult,
+	type ManagedExecutionLeaseExpiration,
 	type ManagedExecutionNotification,
 	type PrepareNextTurnContext,
 	runToolCall,
+	startLongTurnToolCall,
 	type StreamFn,
 	type ThinkingLevel,
 } from "@earendil-works/pi-agent-core";
@@ -126,6 +129,13 @@ import {
 	type ExtensionShutdownProgressListener,
 	emitSessionShutdownEvent,
 } from "./extensions/runner.ts";
+import {
+	createLongTurnToolDefinition,
+	LONG_TURN_EXPIRATION_NOTICE,
+	type LongTurnInput,
+	readLongTurnNotice,
+	visibleLongTurnNotices,
+} from "./long-turn.ts";
 import { type ContinuationPlan, planContinuation } from "./manual-retry.ts";
 import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.ts";
 import {
@@ -728,6 +738,7 @@ export class AgentSession {
 		this._installAgentBoundaryHooks();
 		this._installHiddenDeclarationsProjection();
 		this._installAgentForcedPromptProjection();
+		this._installLongTurnRequestBoundary();
 		this._syncManagedToolExecutions();
 
 		this._buildRuntime({
@@ -909,8 +920,10 @@ export class AgentSession {
 			};
 		}
 		delete backgroundToolCalls.tool_task;
+		delete backgroundToolCalls.long_turn;
 		this.agent.backgroundToolCalls = backgroundToolCalls;
 		this.agent.managedExecutions.setCompletionHandler((notification) => this._notifyManagedExecution(notification));
+		this.agent.managedExecutions.setLeaseExpirationHandler((notice) => this._notifyLongTurnExpiration(notice));
 	}
 
 	/**
@@ -938,6 +951,51 @@ export class AgentSession {
 			},
 			{ triggerTurn: true, deliverAs: this.isStreaming ? "steer" : undefined },
 		);
+	}
+
+	private async _notifyLongTurnExpiration(notice: ManagedExecutionLeaseExpiration): Promise<void> {
+		if (this._isShuttingDown) return;
+		this._activateToolTaskForManagedExecutions();
+		const { id } = notice;
+		const renew = JSON.stringify({ action: "renew", id, running_time_sec: 600 });
+		const cancel = JSON.stringify({ action: "cancel", id });
+		await this.sendCustomMessage(
+			{
+				customType: LONG_TURN_EXPIRATION_NOTICE,
+				content: [
+					{
+						type: "text",
+						text: `The runtime budget for long-turn task ${id} expired. If the task is still needed, call tool_task immediately with ${renew}. Otherwise call tool_task immediately with ${cancel}.`,
+					},
+				],
+				display: false,
+				details: notice,
+			},
+			{ triggerTurn: true },
+		);
+	}
+
+	private _installLongTurnRequestBoundary(): void {
+		const registry = this.agent.managedExecutions;
+		const previousTransform = this.agent.transformContext;
+		this.agent.transformContext = async (messages, signal) => {
+			const transformed = previousTransform ? await previousTransform(messages, signal) : messages;
+			let kept: AgentMessage[] | undefined;
+			for (const [index, message] of transformed.entries()) {
+				const notice = readLongTurnNotice(message);
+				if (notice && !registry.isCurrentLeaseNotice(notice.id, notice.leaseSequence)) {
+					kept ??= transformed.slice(0, index);
+				} else {
+					kept?.push(message);
+				}
+			}
+			return kept ?? transformed;
+		};
+		const previous = this.agent.beforeModelRequest;
+		this.agent.beforeModelRequest = (messages, projected) => {
+			previous?.(messages, projected);
+			registry.beginModelTurn(() => visibleLongTurnNotices(messages, projected));
+		};
 	}
 
 	private _installAgentToolHooks(): void {
@@ -1012,6 +1070,46 @@ export class AgentSession {
 			isError: hookResult?.isError ?? isError,
 			usage: hookResult?.usage,
 		};
+	}
+
+	private async _startLongTurn(
+		parentId: string,
+		{ func_data: call, running_time_sec }: LongTurnInput,
+		signal: AbortSignal | undefined,
+	): Promise<AgentToolResult<unknown>> {
+		this._assertNotShuttingDown();
+		const target = this._getCallableTools().find((tool) => tool.name === call.name);
+		if (!target || this._toolDefinitions.get(call.name)?.definition !== this._baseToolDefinitions.get(call.name)) {
+			throw new Error(`long_turn requires an active built-in owned ${call.name} tool.`);
+		}
+		if (
+			!this._toolRegistry.has("tool_task") ||
+			this._toolDefinitions.get("tool_task")?.definition !== this._baseToolDefinitions.get("tool_task")
+		) {
+			throw new Error("long_turn requires access to the built-in tool_task management tool.");
+		}
+		const assistantMessage = this._findLastAssistantMessage();
+		if (!assistantMessage) throw new Error("No assistant message started this long-turn task.");
+		const { result, isError } = await startLongTurnToolCall(
+			{
+				type: "toolCall",
+				id: `${parentId}/long-turn`,
+				name: call.name,
+				arguments: call.arguments,
+			},
+			{
+				tools: [target],
+				assistantMessage,
+				context: { messages: this.agent.state.messages, tools: this.agent.state.tools },
+				beforeToolCall: (context) => this._beforeToolCall(context, parentId),
+				afterToolCall: (context) => this._afterToolCall(context, parentId),
+				registry: this.agent.managedExecutions,
+				runningSeconds: running_time_sec,
+				signal,
+			},
+		);
+		if (!isError) this._activateToolTaskForManagedExecutions();
+		return { ...result, isError };
 	}
 
 	/**
@@ -5003,6 +5101,13 @@ export class AgentSession {
 			"tool_task",
 			createToolDefinitionFromAgentTool(createToolTaskTool(this.agent.managedExecutions)),
 		);
+		// The ownership overlay adds process_list only for built-in shells with a native owner.
+		if (!this._baseToolsOverride && this._baseToolDefinitions.has("process_list")) {
+			this._baseToolDefinitions.set(
+				"long_turn",
+				createLongTurnToolDefinition((id, input, signal) => this._startLongTurn(id, input, signal)),
+			);
+		}
 
 		const extensionsResult = this._resourceLoader.getExtensions();
 		if (options.flagValues) {
@@ -5029,6 +5134,7 @@ export class AgentSession {
 			? Object.keys(this._baseToolsOverride)
 			: ["read", "bash", "edit", "write"];
 		const baseActiveToolNames = options.activeToolNames ?? defaultActiveToolNames;
+		if (!options.activeToolNames && this._baseToolDefinitions.has("long_turn")) baseActiveToolNames.push("long_turn");
 		this._refreshToolRegistry({
 			activeToolNames: baseActiveToolNames,
 			includeAllExtensionTools: options.includeAllExtensionTools,
