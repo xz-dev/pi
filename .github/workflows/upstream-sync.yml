@@ -99,6 +99,7 @@ jobs:
             +refs/heads/patch/message-origin:refs/remotes/origin/patch/message-origin \
             +refs/heads/patch/model-thinking-sort:refs/remotes/origin/patch/model-thinking-sort \
             +refs/heads/patch/zai-pricing-test-fixture:refs/remotes/origin/patch/zai-pricing-test-fixture \
+            +refs/heads/patch/qwen-token-plan-test-fixtures:refs/remotes/origin/patch/qwen-token-plan-test-fixtures \
             +refs/heads/patch/env-native-test-fixtures:refs/remotes/origin/patch/env-native-test-fixtures \
             +refs/heads/patch/chord-sync-test-timeout:refs/remotes/origin/patch/chord-sync-test-timeout \
             +refs/heads/patch/preserve-tool-arguments-json:refs/remotes/origin/patch/preserve-tool-arguments-json \
@@ -161,6 +162,7 @@ jobs:
             message-origin \
             model-thinking-sort \
             zai-pricing-test-fixture \
+            qwen-token-plan-test-fixtures \
             env-native-test-fixtures \
             chord-sync-test-timeout \
             preserve-tool-arguments-json \
