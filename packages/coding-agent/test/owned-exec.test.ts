@@ -6,8 +6,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { executeBashWithOperations } from "../src/core/bash-executor.ts";
 import { execCommand } from "../src/core/exec.ts";
-import { createBashToolDefinition, createLocalBashOperations } from "../src/core/tools/bash.ts";
 import { createProcessRegistry } from "../src/core/process-registry.ts";
+import { createBashToolDefinition, createLocalBashOperations } from "../src/core/tools/bash.ts";
 import { prepareOwnedSpawn } from "../src/core/tools/owned-exec.ts";
 import { waitForChildProcess } from "../src/utils/child-process.ts";
 
@@ -239,9 +239,9 @@ describe.skipIf(process.platform === "win32")("owned command completion", () => 
 		const definition = createBashToolDefinition(process.cwd(), {
 			ownership: { procwardBinary, registry, enabled: true, purpose: "completion fixture" },
 		});
-		await expect(definition.execute("call-1", { command: "missing-c-0" }, undefined, undefined, undefined as never)).rejects.toThrow(
-			/peer stdout[\s\S]*unconfirmed cleanup; primary exit status 0/,
-		);
+		await expect(
+			definition.execute("call-1", { command: "missing-c-0" }, undefined, undefined, undefined as never),
+		).rejects.toThrow(/peer stdout[\s\S]*unconfirmed cleanup; primary exit status 0/);
 		expect(registry.list()).toMatchObject([{ status: "unconfirmed" }]);
 	});
 
@@ -285,11 +285,17 @@ describe.skipIf(process.platform === "win32")("owned command completion", () => 
 		vi.stubEnv("PI_PROCWARD_BIN", writeProtocolPeer());
 		const registry = createProcessRegistry();
 		const abort = new AbortController();
-		const execution = execCommand("never-run", ["cancel-unconfirmed"], process.cwd(), { signal: abort.signal }, {
-			registry,
-			purpose: "pi.exec completion fixture",
-			provenance: { toolName: "pi.exec", toolCallId: "exec-abort" },
-		});
+		const execution = execCommand(
+			"never-run",
+			["cancel-unconfirmed"],
+			process.cwd(),
+			{ signal: abort.signal },
+			{
+				registry,
+				purpose: "pi.exec completion fixture",
+				provenance: { toolName: "pi.exec", toolCallId: "exec-abort" },
+			},
+		);
 		await vi.waitFor(() => expect(registry.list()).toHaveLength(1));
 		abort.abort();
 		await expect(execution).resolves.toMatchObject({
