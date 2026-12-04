@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { access as fsAccess } from "node:fs/promises";
 import { constants as osConstants } from "node:os";
+import { registerManagedExecutionCleanup } from "@earendil-works/pi-agent-core";
 import { contentText } from "@earendil-works/pi-ai";
 import { spawn } from "child_process";
 import { type Static, Type } from "typebox";
@@ -171,6 +172,7 @@ export function createLocalShellOperations(
 			} catch {
 				throw new Error(`Working directory does not exist: ${cwd}\nCannot execute ${shellName} commands.`);
 			}
+			if (signal?.aborted) throw new Error("aborted");
 
 			const transport = shellConfig.commandTransport ?? "argv";
 			const commandFromStdin = transport === "stdin";
@@ -218,7 +220,10 @@ export function createLocalShellOperations(
 						stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],
 						windowsHide: true,
 					});
-			owned?.finalize(child);
+			if (owned) {
+				owned.finalize(child);
+				if (signal && provenance) registerManagedExecutionCleanup(signal, provenance.toolCallId, owned.completion);
+			}
 			if (commandFromStdin) {
 				child.stdin?.on("error", () => {});
 				child.stdin?.end(command);

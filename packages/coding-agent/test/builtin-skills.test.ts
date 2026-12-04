@@ -49,6 +49,13 @@ describe("built-in persistent background skill", () => {
 		expect(skills[0].description.length).toBeLessThanOrEqual(1024);
 		const body = readFileSync(skills[0].filePath, "utf8");
 		expect(body.split("\n").length).toBeLessThan(100);
+		const inPi = body.split("## Submit to an external owner")[0];
+		expect(inPi).toContain("Call `long_turn`");
+		expect(inPi).toContain("Use the returned task ID with `tool_task`");
+		expect(inPi).toContain("renew immediately");
+		expect(inPi).toContain("If these tools are unavailable, report the limitation.");
+		expect(inPi).not.toMatch(/\b(?:systemd|tmux)\b/i);
+		expect(body).toContain("Use this path only when the user explicitly requires work to outlive Pi.");
 		for (const text of [
 			"must keep running after Pi exits",
 			"process_list",

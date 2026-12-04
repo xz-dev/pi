@@ -1,6 +1,6 @@
 ---
 name: persistent-background-tasks
-description: Run tasks that must survive Pi exiting. Use when deciding whether background work needs an external owner, or handing such work to a service manager or an existing external tmux server.
+description: Run work concurrently inside Pi with long_turn, or hand it to an external owner only when the user explicitly requires it to outlive Pi.
 ---
 
 # Persistent background tasks
@@ -8,24 +8,39 @@ description: Run tasks that must survive Pi exiting. Use when deciding whether b
 ## Decide who owns the task
 
 Ask whether the task must keep running after Pi exits. Background execution
-alone does not require persistence. An owned shell reaps its descendants when
-it exits; `cmd &` does not keep work alive across calls. For a Pi-managed
-background execution, keep the command in the foreground of its shell and use
-Pi's managed task handle when available. Use `process_list` to find live
-owned processes and `process_kill` to cancel their trees.
-Read each cancellation result: `unconfirmed` is not proof of cleanup, and
-`best-effort` scope is not a kernel guarantee. Ownership-disabled sessions do
-not expose these tools.
+alone does not require persistence. Unless the user explicitly requires work
+to outlive Pi, keep it in Pi. An owned shell reaps its descendants when it exits;
+`cmd &` does not keep work alive across calls.
 
-For work that must survive Pi, hand execution to an owner already outside Pi's
-cleanup scope. Record the command, absolute working directory, required
-environment, log destination, and intended stop condition before submission.
+## Run work concurrently in Pi
+
+Call `long_turn` with the original shell tool name and arguments. Keep the
+command in the foreground of its shell:
+
+```json
+{"func_data":{"name":"bash","arguments":{"command":"npm run build"}}}
+```
+
+Use the returned task ID with `tool_task`. Use `list` with `status: "running"`
+to see active tasks, `info` to inspect one, and `wait` with `timeoutSeconds`
+to get its output. On an expiry notice, renew immediately with `renew` and
+`running_time_sec`, or use `cancel` if the task is no longer needed.
+
+If these tools are unavailable, report the limitation. Do not substitute an
+external owner for work that only needs to run inside Pi. For native process
+trees, `process_list` and `process_kill` use different IDs. Cleanup reported as
+`unconfirmed` is not proof of cleanup.
+`best-effort` scope is not a kernel guarantee.
+
+## Submit to an external owner
+
+Use this path only when the user explicitly requires work to outlive Pi.
+Record the command, absolute working directory, required environment, log
+destination, and intended stop condition before submission.
 
 `nohup`, `setsid`, and setting `PI_NO_PROCESS_OWNERSHIP=1` inside an owned child
 do not escape an outer owner. The variable prevents additional local wrapping;
 it does not revoke ownership already imposed by Pi or another owner.
-
-## Submit to an external owner
 
 Choose an available service manager or an already-running external tmux server.
 Use the platform's manager rather than starting a new supervisor beneath Pi.

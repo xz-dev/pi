@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
 import { getModel } from "@earendil-works/pi-ai/compat";
 import { McpClient } from "@earendil-works/pi-mcp";
 import { Type } from "typebox";
@@ -80,8 +80,15 @@ control.on("data", data => {
  clearTimeout(timer);
  if (mode === "no-S") return control.end(() => process.exit(0));
  if (!started) start();
- if (!primary) control.write("PROCWARD/1 X 143\\n");
- control.end(incomplete ? "" : "PROCWARD/1 C kernel\\n", () => process.exit(0));
+ if (!primary) { primary = true; control.write("PROCWARD/1 X 143\\n"); }
+ const finish = () => control.end(incomplete ? "" : "PROCWARD/1 C kernel\\n", () => process.exit(0));
+ const cleanupRelease = process.env.PI_TEST_PEER_CLEANUP_RELEASE_FILE;
+ if (!cleanupRelease) finish();
+ else {
+  const fs = require("node:fs");
+  fs.appendFileSync(cleanupRelease + ".requested", "cancel\\n");
+  fs.watchFile(cleanupRelease, {interval:20}, stat => { if (stat.size) finish(); });
+ }
 });
 control.on("end", () => process.exit(0));
 `,
@@ -312,7 +319,7 @@ describe("default session process ownership (Node-only protocol peer)", () => {
 		vi.stubEnv("PI_NO_PROCESS_OWNERSHIP", "1");
 		vi.stubEnv("PI_PROCWARD_BIN", join(directory, "does-not-exist"));
 		const s = await session();
-		expect(s.getAllTools().some((item) => item.name.startsWith("process_"))).toBe(false);
+		expect(s.getAllTools().some((item) => item.name.startsWith("process_") || item.name === "long_turn")).toBe(false);
 		const result = await tool(s, "bash").execute("direct", { command: "printf direct" });
 		expect(result.content).toEqual([{ type: "text", text: "direct" }]);
 	});
@@ -386,6 +393,242 @@ describe("default session process ownership (Node-only protocol peer)", () => {
 			}
 		},
 	);
+
+	test.for([
+		{ expected: "confirmed", launch: "bash" },
+		{ expected: "unconfirmed", launch: "bash" },
+		{ expected: "confirmed", launch: "long_turn" },
+		{ expected: "unconfirmed", launch: "long_turn" },
+	] as const)("tool_task cancel waits for $launch owned cleanup: $expected", async ({ expected, launch }, context) => {
+		const harness = await createHarness();
+		const release = join(directory, "release-cleanup");
+		vi.stubEnv("PI_TEST_PEER_CLEANUP_RELEASE_FILE", release);
+		try {
+			const s = await session({
+				model: harness.getModel(),
+				modelRuntime: harness.session.modelRuntime,
+				settingsManager: SettingsManager.inMemory(
+					JSON.parse('{"backgroundToolCalls":{"bash":{"detachAfterSeconds":0.2}}}'),
+				),
+			});
+			if (!("managedExecutions" in s.agent)) return context.skip();
+			const command = expected === "confirmed" ? "wait-cancel" : "wait-cancel incomplete";
+			const args: JsonObject =
+				launch === "bash" ? { command } : { func_data: { name: "bash", arguments: { command } } };
+			harness.setResponses([
+				fauxAssistantMessage(fauxToolCall(launch, args, { id: "owned-background-call" })),
+				fauxAssistantMessage("detached"),
+			]);
+			await s.prompt("Run the long job");
+			expect(s.getActiveToolNames()).toContain("tool_task");
+			const tasks = (await tool(s, "tool_task").execute("tasks", { action: "list" })).details as {
+				tasks: { id: string; kind: string }[];
+			};
+			expect(tasks.tasks).toMatchObject([{ kind: launch === "bash" ? "ordinary" : "long_turn" }]);
+			const [{ id }] = tasks.tasks;
+			await vi.waitFor(async () => expect(await processes(s)).toHaveLength(1));
+			const [shell] = await processes(s);
+			expect(shell.provenance?.toolCallId).toBe(
+				launch === "bash" ? "owned-background-call" : "owned-background-call/long-turn",
+			);
+
+			let returned = false;
+			const cancel = tool(s, "tool_task")
+				.execute("cancel", { action: "cancel", id })
+				.finally(() => {
+					returned = true;
+				});
+			const repeat = tool(s, "tool_task").execute("repeat", { action: "cancel", id });
+			await vi.waitFor(() => expect(existsSync(`${release}.requested`)).toBe(true));
+			expect(returned).toBe(false);
+			writeFileSync(release, "finish");
+
+			const cleanup = { exitCode: 143, scope: "kernel", unconfirmed: expected === "unconfirmed" };
+			expect((await cancel).details).toMatchObject({ id, cleanup, disposition: "requested" });
+			expect((await repeat).details).toMatchObject({ id, cleanup, disposition: "already_requested" });
+			expect(readFileSync(`${release}.requested`, "utf8")).toBe("cancel\n");
+			const output = await tool(s, "tool_task").execute("output", { action: "wait", id, timeoutSeconds: 1 });
+			expect(output.content).toEqual(
+				expect.arrayContaining([
+					{
+						type: "text",
+						text: expect.stringContaining("peer stdout"),
+					},
+				]),
+			);
+			const info = await tool(s, "tool_task").execute("info", { action: "info", id });
+			expect(info.details).toMatchObject({ task: { id, cleanup, cancelReason: "cancelled" } });
+		} finally {
+			writeFileSync(release, "finish");
+			await harness.cleanup();
+		}
+	});
+
+	test.for([
+		{ tools: ["long_turn", "tool_task", "process_list"], error: "active built-in owned bash" },
+		{ tools: ["long_turn", "bash", "process_list"], error: "access to the built-in tool_task" },
+	] as const)("long_turn does not spawn when blocked: $error", async ({ tools, error }) => {
+		const harness = await createHarness();
+		try {
+			const s = await session({
+				model: harness.getModel(),
+				modelRuntime: harness.session.modelRuntime,
+				tools: [...tools],
+			});
+			harness.setResponses([
+				fauxAssistantMessage(
+					fauxToolCall("long_turn", { func_data: { name: "bash", arguments: { command: "wait-cancel" } } }),
+				),
+				fauxAssistantMessage("blocked"),
+			]);
+			await s.prompt("Run the job");
+			expect(s.messages).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						role: "toolResult",
+						toolName: "long_turn",
+						isError: true,
+						content: [expect.objectContaining({ text: expect.stringContaining(error) })],
+					}),
+				]),
+			);
+			expect(await processes(s)).toEqual([]);
+		} finally {
+			await harness.cleanup();
+		}
+	});
+
+	test.for(["override", "hook", "arguments"] as const)("long_turn respects target admission: %s", async (reason) => {
+		const override = vi.fn(async () => ({ content: [{ type: "text" as const, text: "override" }], details: {} }));
+		const hook = vi.fn();
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					if (reason === "override") {
+						pi.registerTool({
+							name: "bash",
+							label: "bash",
+							description: "test-only override",
+							parameters: Type.Object({ command: Type.String() }),
+							execute: override,
+						});
+					} else if (reason === "hook") {
+						pi.on("tool_call", (event) => {
+							if (event.toolName === "bash") {
+								hook(event.parentToolCallId);
+								return { block: true, reason: "Shell denied by the hook" };
+							}
+						});
+					}
+				},
+			],
+		});
+		const s = harness.session;
+		try {
+			await s.bindExtensions({});
+			harness.setResponses([
+				fauxAssistantMessage(
+					fauxToolCall(
+						"long_turn",
+						{
+							func_data: { name: "bash", arguments: reason === "arguments" ? {} : { command: "wait-cancel" } },
+						},
+						{ id: "blocked-long-turn" },
+					),
+				),
+				fauxAssistantMessage("blocked"),
+			]);
+			await s.prompt("Try the long job");
+			expect(s.messages).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						role: "toolResult",
+						toolName: "long_turn",
+						isError: true,
+					}),
+				]),
+			);
+			if (reason === "hook") expect(hook).toHaveBeenCalledExactlyOnceWith("blocked-long-turn");
+			expect(override).not.toHaveBeenCalled();
+			expect(await processes(s)).toEqual([]);
+		} finally {
+			await s.dispose();
+			harness.cleanup();
+		}
+	});
+
+	test("an automatic background rule never detaches long_turn itself during target admission", async () => {
+		vi.useFakeTimers();
+		const reached = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const harness = await createHarness({
+			settings: { backgroundToolCalls: { long_turn: { detachAfterSeconds: 0.01 } } },
+			extensionFactories: [
+				(pi) => {
+					pi.on("tool_call", async (event) => {
+						if (event.toolName === "bash") {
+							reached.resolve();
+							await release.promise;
+							return { block: true, reason: "declined" };
+						}
+					});
+				},
+			],
+		});
+		try {
+			await harness.session.bindExtensions({});
+			harness.setResponses([
+				fauxAssistantMessage(
+					fauxToolCall("long_turn", { func_data: { name: "bash", arguments: { command: "wait-cancel" } } }),
+				),
+				fauxAssistantMessage("declined"),
+			]);
+			const run = harness.session.prompt("Try to run a long job");
+			await reached.promise;
+			await vi.advanceTimersByTimeAsync(100);
+			expect(harness.session.agent.managedExecutions.list()).toEqual([]);
+			release.resolve();
+			await run;
+			expect(harness.session.agent.managedExecutions.list()).toEqual([]);
+		} finally {
+			release.resolve();
+			await harness.session.dispose();
+			harness.cleanup();
+			vi.useRealTimers();
+		}
+	});
+
+	test("long_turn keeps the shell's original timeout independent of the runtime budget", async () => {
+		const harness = await createHarness();
+		try {
+			const s = await session({ model: harness.getModel(), modelRuntime: harness.session.modelRuntime });
+			s.agent.managedExecutions.setCompletionHandler(undefined);
+			harness.setResponses([
+				fauxAssistantMessage(
+					fauxToolCall("long_turn", {
+						func_data: { name: "bash", arguments: { command: "wait-cancel", timeout: 0.2 } },
+						running_time_sec: 600,
+					}),
+				),
+				fauxAssistantMessage("detached"),
+			]);
+			await s.prompt("Run a shell with a hard timeout");
+			const [task] = s.agent.managedExecutions.list();
+			const output = await tool(s, "tool_task").execute("result", {
+				action: "wait",
+				id: task.id,
+				timeoutSeconds: 2,
+			});
+			expect(output.content).toEqual([
+				expect.objectContaining({
+					text: expect.stringContaining("Command timed out after 0.2 seconds"),
+				}),
+			]);
+			expect(await processes(s)).toEqual([]);
+		} finally {
+			await harness.cleanup();
+		}
+	});
 
 	test("user_bash preserves foreground output and tracks the triggering user command", async () => {
 		const s = await session();
