@@ -11,9 +11,17 @@ import { type Static, Type } from "typebox";
 // constrained sampling and stripped by OpenAI-compatible gateways, which made
 // models emit {} and loop on validation errors.
 const toolTaskSchema = Type.Object({
-	action: Type.Union([Type.Literal("list"), Type.Literal("info"), Type.Literal("wait"), Type.Literal("cancel")]),
+	action: Type.Union([
+		Type.Literal("list"),
+		Type.Literal("info"),
+		Type.Literal("wait"),
+		Type.Literal("cancel"),
+		Type.Literal("renew"),
+	]),
 	id: Type.Optional(Type.String()),
+	status: Type.Optional(Type.Literal("running")),
 	timeoutSeconds: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: 1800 })),
+	running_time_sec: Type.Optional(Type.Integer({ minimum: 1, maximum: 3600 })),
 });
 
 type ToolTaskInput = Static<typeof toolTaskSchema>;
@@ -33,26 +41,34 @@ function requireTimeoutSeconds(input: ToolTaskInput): number {
 }
 
 function formatTask(task: ManagedExecutionInfo): string {
-	return `${task.id} ${task.status} ${task.toolName} (tool call ${task.toolCallId})`;
+	return `${task.id} ${task.kind} ${task.status} ${task.toolName} (tool call ${task.toolCallId})`;
 }
 
 export function createToolTaskTool(managedExecutions: {
 	list(): ManagedExecutionInfo[];
 	info(id: string): ManagedExecutionInfo | undefined;
 	wait(id: string, timeoutSeconds: number): Promise<ManagedExecutionOutcome>;
-	cancel(id: string): ManagedExecutionCancelResult;
+	cancelAndWait(id: string): Promise<ManagedExecutionCancelResult>;
+	renew(id: string, seconds: number): ManagedExecutionInfo;
 }): AgentTool<typeof toolTaskSchema> {
 	return {
 		name: "tool_task",
 		label: "tool_task",
 		description:
-			"List, inspect, wait for, or request cancellation of managed background tool executions. Actions: list (no other arguments), info/cancel (also requires id), wait (also requires id and timeoutSeconds).",
+			"List, inspect, wait for, renew, or cancel managed background tool executions. list optionally accepts status: running, including tasks awaiting renewal or still stopping. info/cancel require id; cancel waits for cleanup if the task has a native owner, otherwise only requests cancellation. wait also requires timeoutSeconds; renew also requires running_time_sec (1–3600 seconds) and applies only to long_turn tasks.",
 		parameters: toolTaskSchema,
 		executionMode: "sequential",
 		async execute(_toolCallId, input: Static<typeof toolTaskSchema>) {
 			switch (input.action) {
 				case "list": {
-					const tasks = managedExecutions.list();
+					const all = managedExecutions.list();
+					const tasks =
+						input.status === "running"
+							? all.filter(
+									({ status }) =>
+										status === "running" || status === "awaiting_renewal" || status === "cancel_requested",
+								)
+							: all;
 					return {
 						content: [
 							{
@@ -66,7 +82,30 @@ export function createToolTaskTool(managedExecutions: {
 				case "info": {
 					const task = managedExecutions.info(requireId(input));
 					if (!task) throw new Error(`Unknown managed tool execution: ${input.id}`);
-					return { content: [{ type: "text", text: formatTask(task) }], details: { task } };
+					const lines = [formatTask(task), `Started: ${new Date(task.startedAt).toISOString()}`];
+					if (task.completedAt !== undefined) lines.push(`Finished: ${new Date(task.completedAt).toISOString()}`);
+					if (task.cancelReason) lines.push(`Cancellation reason: ${task.cancelReason}`);
+					if (task.cleanup) {
+						lines.push(
+							task.cleanup.unconfirmed
+								? "Process-tree cleanup unconfirmed."
+								: `Process-tree cleanup confirmed (${task.cleanup.scope}).`,
+						);
+					}
+					return { content: [{ type: "text", text: lines.join("\n") }], details: { task } };
+				}
+				case "renew": {
+					const id = requireId(input);
+					if (input.running_time_sec === undefined) {
+						throw new Error('action "renew" requires argument "running_time_sec" (integer between 1 and 3600).');
+					}
+					const task = managedExecutions.renew(id, input.running_time_sec);
+					return {
+						content: [
+							{ type: "text", text: `Renewed long_turn task ${id} for ${input.running_time_sec} seconds.` },
+						],
+						details: { task },
+					};
 				}
 				case "wait": {
 					return createManagedExecutionReplay(
@@ -75,7 +114,7 @@ export function createToolTaskTool(managedExecutions: {
 				}
 				case "cancel": {
 					const id = requireId(input);
-					const cancellation = managedExecutions.cancel(id);
+					const cancellation = await managedExecutions.cancelAndWait(id);
 					const cancellationRequested = cancellation.disposition === "requested";
 					let text: string;
 					switch (cancellation.disposition) {
@@ -88,6 +127,11 @@ export function createToolTaskTool(managedExecutions: {
 						case "already_terminal":
 							text = `Managed tool execution ${id} is already ${cancellation.status}; no cancellation request was sent.`;
 							break;
+					}
+					if (cancellation.cleanup) {
+						text = cancellation.cleanup.unconfirmed
+							? `Process-tree cleanup unconfirmed for managed tool execution ${id}.`
+							: `Process-tree cleanup confirmed (${cancellation.cleanup.scope}) for managed tool execution ${id}.`;
 					}
 					return {
 						content: [{ type: "text", text }],
