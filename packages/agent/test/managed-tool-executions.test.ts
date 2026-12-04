@@ -7,6 +7,10 @@ import {
 	type AgentTool,
 	type AgentToolResult,
 	type ManagedExecutionCancelResult,
+	type ManagedExecutionInfo,
+	type ManagedExecutionOutcome,
+	ManagedExecutionRegistry,
+	registerManagedExecutionCleanup,
 	type StreamFn,
 } from "../src/index.ts";
 
@@ -61,15 +65,6 @@ function createDeferred<T = void>(): {
 }
 
 const emptySchema = Type.Object({});
-
-type ManagedExecutionStatus = "running" | "completed" | "error" | "cancel_requested";
-
-type ManagedExecutionInfo = {
-	id: string;
-	toolName: string;
-	toolCallId: string;
-	status: ManagedExecutionStatus;
-};
 
 type ManagedWaitResult = {
 	content: Array<{ type: string; text?: string }>;
@@ -180,6 +175,175 @@ function streamToolCallsThenStop(calls: ToolCallContent[]): StreamFn {
 }
 
 const hangCleanups: Array<() => void> = [];
+
+function registerExecutionInput() {
+	const finish = createDeferred<ManagedExecutionOutcome>();
+	const controller = new AbortController();
+	return {
+		finish,
+		controller,
+		registration: {
+			toolCallId: "shell-call",
+			toolName: "bash",
+			arguments: {},
+			startedAt: Date.now(),
+			controller,
+			completion: finish.promise,
+		},
+	};
+}
+
+describe("long-turn managed records", () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it("renews the same execution and retains its original completion", async () => {
+		const registry = new ManagedExecutionRegistry();
+		const input = registerExecutionInput();
+		const id = registry.registerLongTurn(input.registration, 60);
+
+		expect(registry.info(id)).toMatchObject({ id, kind: "long_turn", remainingSeconds: 60 });
+		expect(registry.renew(id, 90)).toMatchObject({ id, remainingSeconds: 90 });
+		expect(registry.list()).toHaveLength(1);
+		expect(input.controller.signal.aborted).toBe(false);
+
+		const outcome: ManagedExecutionOutcome = {
+			content: [{ type: "text", text: "original output" }],
+			details: {},
+			isError: false,
+		};
+		input.finish.resolve(outcome);
+		expect(await registry.wait(id, 1)).toBe(outcome);
+		expect(registry.info(id)?.status).toBe("completed");
+		expect(() => registry.renew(id, 90)).toThrow("not a renewable long-turn task");
+	});
+
+	it("rejects renewal for ordinary, unknown and cancelled tasks and preserves the first cancellation reason", async () => {
+		const registry = new ManagedExecutionRegistry();
+		const ordinaryId = registry.register(registerExecutionInput().registration);
+		const input = registerExecutionInput();
+		const longId = registry.registerLongTurn(input.registration);
+		expect(registry.info(ordinaryId)).toMatchObject({ kind: "ordinary" });
+		expect(() => registry.renew(ordinaryId, 60)).toThrow("not a renewable long-turn task");
+		expect(() => registry.renew("missing", 60)).toThrow("Unknown managed tool execution");
+
+		expect(registry.cancel(longId, "lease_expired").disposition).toBe("requested");
+		expect(registry.cancel(longId).disposition).toBe("already_requested");
+		expect(input.controller.signal.aborted).toBe(true);
+		expect(() => registry.renew(longId, 60)).toThrow("not a renewable long-turn task");
+		input.finish.resolve({ content: [], details: {}, isError: true });
+		await registry.wait(longId, 1);
+		expect(registry.info(longId)).toMatchObject({ status: "error", cancelReason: "lease_expired" });
+	});
+
+	it("does not borrow a nested tool's native cleanup evidence", async () => {
+		const registry = new ManagedExecutionRegistry();
+		const input = registerExecutionInput();
+		const cleanup = createDeferred<{ exitCode: number; scope: "kernel"; unconfirmed: false }>();
+		registerManagedExecutionCleanup(input.controller.signal, "nested-call", cleanup.promise);
+		const id = registry.register(input.registration);
+		await expect(registry.cancelAndWait(id)).resolves.toEqual({
+			disposition: "requested",
+			status: "cancel_requested",
+		});
+		registry.dispose();
+	});
+
+	it("keeps automatic cancellation silent while native cleanup completes independently", async () => {
+		const registry = new ManagedExecutionRegistry();
+		const notify = vi.fn();
+		registry.setCompletionHandler(notify);
+		const input = registerExecutionInput();
+		const cleanup = createDeferred<{ exitCode: number; scope: "kernel"; unconfirmed: false }>();
+		registerManagedExecutionCleanup(input.controller.signal, input.registration.toolCallId, cleanup.promise);
+		const id = registry.registerLongTurn(input.registration);
+		expect(registry.cancel(id, "lease_expired").disposition).toBe("requested");
+		expect(registry.info(id)).toMatchObject({ status: "cancel_requested", cleanup: undefined });
+		cleanup.resolve({ exitCode: 143, scope: "kernel", unconfirmed: false });
+		input.finish.resolve({ content: [], details: {}, isError: true });
+		await registry.wait(id, 1);
+		expect(registry.info(id)).toMatchObject({ cleanup: { exitCode: 143, scope: "kernel", unconfirmed: false } });
+		expect(notify).not.toHaveBeenCalled();
+		registry.dispose();
+	});
+
+	it("debits awake ticks without catching up after a suspended clock or a clock change", async () => {
+		vi.useFakeTimers();
+		const registry = new ManagedExecutionRegistry();
+		const notify = vi.fn();
+		registry.setLeaseExpirationHandler(notify);
+		const id = registry.registerLongTurn(registerExecutionInput().registration);
+		expect(registry.info(id)?.remainingSeconds).toBe(600);
+		vi.advanceTimersByTime(420_000);
+		vi.setSystemTime(Date.now() + 8 * 60 * 60 * 1000);
+		expect(registry.info(id)?.remainingSeconds).toBe(180);
+		vi.setSystemTime(Date.now() - 24 * 60 * 60 * 1000);
+		vi.advanceTimersByTime(179_000);
+		expect(registry.info(id)?.remainingSeconds).toBe(1);
+		expect(notify).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(notify).toHaveBeenCalledExactlyOnceWith({ id, toolName: "bash", leaseSequence: 1 });
+		expect(registry.info(id)).toMatchObject({ status: "awaiting_renewal", remainingSeconds: 0 });
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(notify).toHaveBeenCalledTimes(1);
+	});
+
+	it("replaces the lease and only the new deadline expires", async () => {
+		vi.useFakeTimers();
+		const registry = new ManagedExecutionRegistry();
+		const notify = vi.fn();
+		registry.setLeaseExpirationHandler(notify);
+		const id = registry.registerLongTurn(registerExecutionInput().registration, 3600);
+		vi.advanceTimersByTime(900);
+		expect(registry.renew(id, 1).remainingSeconds).toBe(1);
+		expect(vi.getTimerCount()).toBe(1);
+		await vi.advanceTimersByTimeAsync(999);
+		expect(notify).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(notify).toHaveBeenCalledExactlyOnceWith({ id, toolName: "bash", leaseSequence: 2 });
+		registry.renew(id, 1);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(notify).toHaveBeenLastCalledWith({ id, toolName: "bash", leaseSequence: 3 });
+	});
+
+	it("rejects invalid budgets without adding or changing a timer", () => {
+		vi.useFakeTimers();
+		const registry = new ManagedExecutionRegistry();
+		const id = registry.registerLongTurn(registerExecutionInput().registration, 1);
+		for (const seconds of [0, 3601, 1.5, Infinity, NaN]) {
+			expect(() => registry.registerLongTurn(registerExecutionInput().registration, seconds)).toThrow("integer");
+			expect(() => registry.renew(id, seconds)).toThrow("integer");
+		}
+		expect(registry.info(id)?.remainingSeconds).toBe(1);
+		expect(registry.list()).toHaveLength(1);
+		expect(vi.getTimerCount()).toBe(1);
+		registry.dispose();
+	});
+
+	it("disarms the timer when the task completes or is cancelled and when the session clears or disposes", async () => {
+		vi.useFakeTimers();
+		const registry = new ManagedExecutionRegistry();
+		const notify = vi.fn();
+		registry.setLeaseExpirationHandler(notify);
+		const settled = registerExecutionInput();
+		registry.registerLongTurn(settled.registration, 1);
+		settled.finish.resolve({ content: [], details: {}, isError: false });
+		await settled.finish.promise;
+		expect(vi.getTimerCount()).toBe(0);
+		const cancelledId = registry.registerLongTurn(registerExecutionInput().registration, 1);
+		registry.cancel(cancelledId);
+		expect(vi.getTimerCount()).toBe(0);
+		registry.registerLongTurn(registerExecutionInput().registration, 1);
+		registry.clear();
+		expect(vi.getTimerCount()).toBe(0);
+		registry.registerLongTurn(registerExecutionInput().registration, 1);
+		registry.dispose();
+		expect(vi.getTimerCount()).toBe(0);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(notify).not.toHaveBeenCalled();
+	});
+});
 
 describe("managed tool executions", () => {
 	afterEach(() => {

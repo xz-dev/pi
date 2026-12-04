@@ -77,15 +77,37 @@ Use `!!` when you want to run a command without sending its output to the model.
 
 ## Manage long-running tool calls
 
-Long AI tool calls can detach from the conversation according to `backgroundToolCalls` rules in [Settings](settings.md#tools). The detached call returns a background task ID in place of its result, and the work continues under its original timeout.
+Use `long_turn` when a built-in, process-owned `bash` or `powershell` command should run while the agent does other work. It returns a session task ID immediately. Keep the command in the foreground of its shell; do not append `&`.
 
-Once a call detaches, Pi adds the `tool_task` tool to the model's tools for the rest of the session:
+Default budget, then an explicit budget:
 
-- `list` and `info` inspect managed executions.
-- `wait` returns the final output. `timeoutSeconds` is required, greater than 0, and at most 1800. Repeated waits return the cached outcome without re-running the tool.
-- `cancel` requests cancellation through the tool call's abort signal. It does not prove that a tool ignoring the signal has stopped.
+```json
+{"func_data":{"name":"bash","arguments":{"command":"npm run build"}}}
+```
 
-Escape does not cancel a detached execution; use `tool_task cancel`. Completion notifications carry task metadata only; raw output comes from `tool_task wait`. Executions survive `/reload`; `/new`, `/resume`, `/fork`, and shutdown cancel the executions owned by the replaced session. `--tools` is a strict allowlist, so include `tool_task` there to keep management controls. User-entered `!` and `!!` commands never become managed executions.
+```json
+{"running_time_sec":1200,"func_data":{"name":"bash","arguments":{"command":"npm run build"}}}
+```
+
+The default budget is 600 seconds. Start and renewal accept 1–3600 seconds per lease. Sleep does not consume the budget. Renewal replaces the remaining budget without restarting the shell. The inner shell's `timeout`, if supplied, remains a separate execution limit.
+
+Pi exposes `tool_task` as soon as a task starts. Example arguments (replace `<id>` with the returned task ID):
+
+| Action | Arguments |
+| --- | --- |
+| List running tasks, including those awaiting renewal or still stopping | `{"action":"list","status":"running"}` |
+| Inspect a task | `{"action":"info","id":"<id>"}` |
+| Renew a long-turn task | `{"action":"renew","id":"<id>","running_time_sec":600}` |
+| Cancel | `{"action":"cancel","id":"<id>"}` |
+| Retrieve retained output | `{"action":"wait","id":"<id>","timeoutSeconds":1}` |
+
+Plain `list` also shows retained terminal records. Listings distinguish `long_turn` from `ordinary` managed executions. `wait` takes a positive `timeoutSeconds` of at most 1800; it does not change the runtime budget, and repeated calls return the cached outcome without rerunning. If the budget expires while waiting, `wait` returns early so the agent can act on the expiry notice.
+
+At expiry, Pi sends one notice asking the agent to renew immediately or cancel. The round that actually sees the notice is round one. Renewal through round ten is accepted; only entering round eleven without renewal silently requests cancellation. Idle time does not use rounds. `info` and `wait` remain available after automatic cancellation.
+
+Ordinary AI tool calls can still detach according to `backgroundToolCalls` in [Settings](settings.md#tools), retaining their original execution timeout. Manual `tool_task cancel` waits for the native cleanup result on process-owned tasks and reports its scope or `unconfirmed`; other tools still report the cancellation request only. Tool task IDs are not the process tree IDs used by [process ownership tools](../../../docs/process-ownership.md#process-tools).
+
+Escape does not cancel a detached execution. Executions survive `/reload`; `/new`, `/resume`, `/fork`, and shutdown cancel the replaced session's tasks. An explicit `--tools` allowlist must include the target shell, `long_turn`, and `tool_task` to use all three. User-entered `!` and `!!` commands do not become managed executions.
 
 ## Copy, export, or share results
 
