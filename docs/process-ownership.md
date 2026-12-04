@@ -44,7 +44,9 @@ procward run                                        session owner
 
 ## Work that must outlive Pi
 
-Work started by an ordinary command stops with that command; explicitly detached work stays owned and stops when it finishes, is cancelled, or Pi exits. For a service that must keep running after Pi exits, the built-in `persistent-background-tasks` skill tells the model to hand it to an external service manager or an already running tmux server outside Pi's tree. `nohup` and `setsid` do not escape ownership.
+For concurrent work inside the same session, use [`long_turn` and `tool_task`](../packages/coding-agent/docs/usage.md#manage-long-running-tool-calls). The shell stays owned by Pi. `tool_task` uses the session's string task ID, not the numeric process tree ID from `process_list`. On an owned shell, manual `tool_task cancel` waits for the same native cleanup result as `process_kill`. Both report `unconfirmed` if the evidence is missing.
+
+Explicitly detached work stops when it finishes, is cancelled, or Pi exits. Only for work the user explicitly wants to keep running after Pi exits, the built-in `persistent-background-tasks` skill explains how to hand it to an external service manager or an already running tmux server outside Pi's tree. `nohup` and `setsid` do not escape ownership.
 
 ## Platform guarantees
 
