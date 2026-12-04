@@ -149,6 +149,7 @@ PATCH_ORDER=(
 	collapse-expanded-input
 	prompt-invocation-cards
 	plugin-dependency-updates
+	long-turn-runner
 	process-ownership
 )
 
@@ -187,6 +188,7 @@ CHAIN_EDGES=(
 	session-compression:message-origin
 	message-origin:collapse-expanded-input
 	collapse-expanded-input:prompt-invocation-cards
+	prompt-invocation-cards:long-turn-runner
 	compact-input-dock:responsive-selectors
 )
 
