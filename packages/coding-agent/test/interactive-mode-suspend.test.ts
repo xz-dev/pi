@@ -126,7 +126,7 @@ describe("InteractiveMode.handleCtrlZ", () => {
 				isShuttingDown: pending === "isShuttingDown",
 				shutdownRequested: pending === "shutdownRequested",
 			};
-			vi.spyOn(procward, "processShutdownPending").mockReturnValue(pending === "owner-loss");
+			vi.spyOn(procward, "processMayResumeInput").mockResolvedValue(pending !== "owner-loss");
 			vi.spyOn(process, "kill").mockReturnValue(true);
 			let resume: ProcessSignalHandler | undefined;
 			vi.spyOn(process, "once").mockImplementation(((event: string, listener: () => void) => {
@@ -144,7 +144,7 @@ describe("InteractiveMode.handleCtrlZ", () => {
 	test("does not resume when a queued shutdown signal is dispatched after CONT", async () => {
 		const ui: FakeUi = { start: vi.fn(), stop: vi.fn(), requestRender: vi.fn() };
 		let shutdownPending = false;
-		vi.spyOn(procward, "processShutdownPending").mockImplementation(() => shutdownPending);
+		vi.spyOn(procward, "processMayResumeInput").mockImplementation(async () => !shutdownPending);
 		vi.spyOn(process, "kill").mockReturnValue(true);
 		let resume: ProcessSignalHandler | undefined;
 		vi.spyOn(process, "once").mockImplementation(((event: string, listener: () => void) => {

@@ -198,6 +198,12 @@ describe.skipIf(process.platform === "win32")("runtime PID-preserving exec with 
 				expect(after.args).toEqual([
 					"run",
 					"--quiet",
+					"--grace",
+					"6s",
+					"--fatal-grace",
+					"3s",
+					"--cleanup-deadline",
+					"7500ms",
 					"--",
 					runtime === "compiled-bun"
 						? compiled
