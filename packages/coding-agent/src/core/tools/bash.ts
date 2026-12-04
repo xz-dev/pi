@@ -1,9 +1,13 @@
 import { constants } from "node:fs";
 import { access as fsAccess } from "node:fs/promises";
 import { constants as osConstants } from "node:os";
+import { registerManagedExecutionCleanup } from "@earendil-works/pi-agent-core";
+import { contentText } from "@earendil-works/pi-ai";
 import { spawn } from "child_process";
 import { type Static, Type } from "typebox";
+import { resolveProcwardBinary } from "../../config.ts";
 import { waitForChildProcess } from "../../utils/child-process.ts";
+import { CONTRACT_ENV_KEYS } from "../../utils/managed-child.ts";
 import {
 	getShellConfig,
 	getShellEnv,
@@ -14,7 +18,9 @@ import {
 	untrackDetachedChildPid,
 } from "../../utils/shell.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
+import type { OwnedSession, OwnedTaskProvenance } from "../process-registry.ts";
 import { OutputAccumulator, type OutputSnapshot } from "./output-accumulator.ts";
+import { type OwnedSpawn, prepareOwnedSpawn } from "./owned-exec.ts";
 import { BASH_UPDATE_THROTTLE_MS, createShellRenderers } from "./renderers/bash.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult } from "./truncate.ts";
@@ -94,8 +100,33 @@ export interface BashOperations {
 			signal?: AbortSignal;
 			timeout?: number;
 			env?: NodeJS.ProcessEnv;
+			provenance?: OwnedTaskProvenance;
 		},
 	) => Promise<{ exitCode: number | null }>;
+}
+
+export type CleanupTermination =
+	| { readonly kind: "exit" }
+	| { readonly kind: "aborted" }
+	| { readonly kind: "timeout"; readonly seconds: number | undefined };
+
+/** The command result is known, but its owned tree did not prove cleanup. */
+export class CleanupUnconfirmedError extends Error {
+	readonly primaryExitCode: number | undefined;
+	readonly termination: CleanupTermination;
+
+	constructor(primaryExitCode: number | undefined, termination: CleanupTermination) {
+		const cause =
+			termination.kind === "aborted"
+				? " after abort"
+				: termination.kind === "timeout"
+					? ` after timeout ${termination.seconds} seconds`
+					: "";
+		const primary = primaryExitCode === undefined ? "unknown" : String(primaryExitCode);
+		super(`unconfirmed cleanup${cause}; primary exit status ${primary}`);
+		this.primaryExitCode = primaryExitCode;
+		this.termination = termination;
+	}
 }
 
 /**
@@ -113,9 +144,24 @@ class ShellTimeoutError extends Error {
 }
 
 /** Shared process execution used by the built-in shell tools. */
-export function createLocalShellOperations(shellName: string, resolveShellConfig: () => ShellConfig): BashOperations {
+export interface ShellOwnershipOptions {
+	/** Resolved vendored procward binary; undefined disables wrapping. */
+	readonly procwardBinary: string | undefined;
+	/** Registry that tracks owned tasks for process_list/process_kill. */
+	readonly registry: OwnedSession;
+	/** Whether pi runs with process ownership enabled. */
+	readonly enabled: boolean;
+	/** Reason recorded in the registry ("bash tool", "user_bash", ...). */
+	readonly purpose: string;
+}
+
+export function createLocalShellOperations(
+	shellName: string,
+	resolveShellConfig: () => ShellConfig,
+	ownership?: ShellOwnershipOptions,
+): BashOperations {
 	return {
-		exec: async (command, cwd, { onData, signal, timeout, env }) => {
+		exec: async (command, cwd, { onData, signal, timeout, env, provenance }) => {
 			const timeoutMs = resolveTimeoutMs(timeout);
 			if (signal?.aborted) {
 				throw new Error("aborted");
@@ -126,37 +172,101 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 			} catch {
 				throw new Error(`Working directory does not exist: ${cwd}\nCannot execute ${shellName} commands.`);
 			}
+			if (signal?.aborted) throw new Error("aborted");
 
 			const transport = shellConfig.commandTransport ?? "argv";
 			const commandFromStdin = transport === "stdin";
 			const shellEnv = env ?? getShellEnv();
-			const child = spawn(
-				shellConfig.shell,
-				transport === "argv" ? [...shellConfig.args, command] : shellConfig.args,
-				{
-					cwd,
-					detached: process.platform !== "win32",
-					env: transport === "env" ? { ...shellEnv, [SHELL_COMMAND_ENV_VAR]: command } : shellEnv,
-					stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],
-					windowsHide: true,
-				},
-			);
+			// env transport carries the command in the environment, not argv; ownership wraps whichever form.
+			const shellArgs = transport === "argv" ? [...shellConfig.args, command] : shellConfig.args;
+			const spawnEnv = transport === "env" ? { ...shellEnv, [SHELL_COMMAND_ENV_VAR]: command } : shellEnv;
+			let owned: OwnedSpawn | undefined;
+			if (ownership?.enabled) {
+				const binary = ownership.procwardBinary ?? resolveProcwardBinary();
+				if (!binary)
+					throw new Error(
+						"pi: process-ownership helper is missing; use --no-process-ownership or PI_NO_PROCESS_OWNERSHIP=1 to opt out",
+					);
+				owned = prepareOwnedSpawn(
+					{
+						procwardBinary: binary,
+						registry: ownership.registry,
+						purpose: provenance ? `${provenance.toolName} tool call ${provenance.toolCallId}` : ownership.purpose,
+						provenance,
+						displayCommand: transport === "argv" ? undefined : command,
+					},
+					shellConfig.shell,
+					shellArgs,
+				);
+			}
+			if (owned && commandFromStdin) owned.stdio[0] = "pipe";
+			// spawnEnv carries the env-transport command; ownership then strips its own contract keys.
+			const childEnv = { ...spawnEnv };
+			if (owned) {
+				for (const key of CONTRACT_ENV_KEYS) delete childEnv[key];
+				delete childEnv.PI_PROCWARD_BOOTSTRAP_NONCE;
+			}
+			const child = owned
+				? spawn(owned.command, owned.args, {
+						cwd,
+						env: childEnv,
+						stdio: owned.stdio,
+						windowsHide: true,
+					})
+				: spawn(shellConfig.shell, shellArgs, {
+						cwd,
+						detached: process.platform !== "win32",
+						env: childEnv,
+						stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],
+						windowsHide: true,
+					});
+			if (owned) {
+				owned.finalize(child);
+				if (signal && provenance) registerManagedExecutionCleanup(signal, provenance.toolCallId, owned.completion);
+			}
 			if (commandFromStdin) {
 				child.stdin?.on("error", () => {});
 				child.stdin?.end(command);
 			}
-			if (child.pid) trackDetachedChildPid(child.pid);
+			if (!owned && child.pid) trackDetachedChildPid(child.pid);
 			const startedAt = performance.now();
 			let shellExitedAfterMs: number | undefined;
-			child.once("exit", () => {
+			const recordShellExit = () => {
 				shellExitedAfterMs = performance.now() - startedAt;
-			});
+			};
 			let timedOut = false;
+			let primaryExited = false;
+			let terminationRequested: "aborted" | "timeout" | undefined;
 			let exitedBeforeDeadlineAfterMs: number | undefined;
 			let timeoutHandle: NodeJS.Timeout | undefined;
-			const onAbort = () => {
+			if (owned) {
+				void owned.primaryExit.then((code) => {
+					if (code === undefined) return;
+					primaryExited = true;
+					recordShellExit();
+					// Primary exit starts native cleanup; it is no longer ongoing foreground
+					// work for the command timeout. Cleanup has its own bounded evidence wait.
+					if (!timedOut && timeoutHandle) {
+						clearTimeout(timeoutHandle);
+						timeoutHandle = undefined;
+					}
+				});
+			} else {
+				child.once("exit", recordShellExit);
+			}
+			const terminate = (cause: "aborted" | "timeout") => {
+				if (owned) {
+					if (!primaryExited) {
+						terminationRequested ??= cause;
+						// Cancellation goes through the control endpoint; the owner's
+						// grace/fatal-grace ladder replaces the local tree kill.
+						void owned.cancel();
+					}
+					return;
+				}
 				if (child.pid) killProcessTree(child.pid);
 			};
+			const onAbort = () => terminate("aborted");
 
 			try {
 				// Set timeout if provided.
@@ -166,7 +276,7 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 						exitedBeforeDeadlineAfterMs = shellExitedAfterMs;
 						// Also when the shell already exited: on Unix the group kill still reaches background
 						// processes holding the pipes. Windows cannot find them once the shell pid is gone.
-						if (child.pid) killProcessTree(child.pid);
+						terminate("timeout");
 					}, timeoutMs);
 				}
 				// Stream stdout and stderr.
@@ -178,16 +288,36 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 					else signal.addEventListener("abort", onAbort, { once: true });
 				}
 				// Handle shell spawn errors and wait for the process to terminate without hanging
-				// on inherited stdio handles held by detached descendants.
-				const exitCode = await waitForChildProcess(child);
-				if (signal?.aborted) {
-					throw new Error("aborted");
+				// on inherited stdio handles held by descendants during their bounded cleanup.
+				let exitCode: number | null = null;
+				let waitError: unknown;
+				try {
+					exitCode = await waitForChildProcess(child, owned?.primaryExit);
+				} catch (error) {
+					waitError = error;
 				}
+				// X is only the primary result. A successful terminal state also needs C,
+				// transport EOF and helper close; owned.completion itself is bounded after
+				// cleanup starts, so this cannot confuse a slow running command with a leak.
+				const completion = owned ? await owned.completion : undefined;
 				// A signal-killed shell has no exit code. Use the standard shell convention so
 				// callers do not mistake the termination for a successful command.
 				const signalCode = child.signalCode;
 				const resolvedExitCode = exitCode ?? (signalCode ? 128 + (osConstants.signals[signalCode] ?? 0) : 1);
-				if (timedOut) {
+				if (completion?.unconfirmed) {
+					const primaryExitCode = exitCode === null ? completion.exitCode : exitCode;
+					const termination: CleanupTermination =
+						terminationRequested === "aborted"
+							? { kind: "aborted" }
+							: terminationRequested === "timeout"
+								? { kind: "timeout", seconds: timeout }
+								: { kind: "exit" };
+					throw new CleanupUnconfirmedError(primaryExitCode, termination);
+				}
+				if (owned ? terminationRequested === "aborted" : signal?.aborted) {
+					throw new Error("aborted");
+				}
+				if (owned ? terminationRequested === "timeout" : timedOut) {
 					throw new ShellTimeoutError(
 						timeout,
 						exitedBeforeDeadlineAfterMs !== undefined
@@ -195,9 +325,12 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 							: undefined,
 					);
 				}
+				if (waitError) throw waitError;
 				return { exitCode: resolvedExitCode };
 			} finally {
-				if (child.pid) untrackDetachedChildPid(child.pid);
+				// Only the task-control transcript can confirm owned-tree cleanup.
+				// PID probes and wrapper exit alone are not completion evidence.
+				if (!owned && child.pid) untrackDetachedChildPid(child.pid);
 				if (timeoutHandle) clearTimeout(timeoutHandle);
 				if (signal) signal.removeEventListener("abort", onAbort);
 			}
@@ -211,8 +344,11 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
  * This is useful for extensions that intercept user_bash and still want pi's
  * standard local shell behavior while wrapping or rewriting commands.
  */
-export function createLocalBashOperations(options?: { shellPath?: string }): BashOperations {
-	return createLocalShellOperations("bash", () => getShellConfig(options?.shellPath));
+export function createLocalBashOperations(options?: {
+	shellPath?: string;
+	ownership?: ShellOwnershipOptions;
+}): BashOperations {
+	return createLocalShellOperations("bash", () => getShellConfig(options?.shellPath), options?.ownership);
 }
 
 export interface BashSpawnContext {
@@ -262,6 +398,8 @@ export interface BashToolOptions {
 	exposeSessionEnvironment?: boolean;
 	/** Hook to adjust command, cwd, or env before execution */
 	spawnHook?: BashSpawnHook;
+	/** Session-local ownership for the built-in local backend. */
+	ownership?: ShellOwnershipOptions;
 }
 
 export type BashRenderState = {
@@ -285,26 +423,55 @@ export function createShellToolDefinition(
 	config: ShellToolConfig,
 	options?: BashToolOptions,
 ): ToolDefinition<typeof bashSchema, BashToolDetails | undefined, BashRenderState> {
-	const ops = options?.operations ?? createLocalBashOperations({ shellPath: options?.shellPath });
+	const ops =
+		options?.operations ??
+		createLocalBashOperations({ shellPath: options?.shellPath, ownership: options?.ownership });
 	const commandPrefix = options?.commandPrefix;
 	const exposeSessionEnvironment = options?.exposeSessionEnvironment ?? true;
 	const spawnHook = options?.spawnHook;
+	const ownershipNote = options?.ownership?.enabled
+		? " Shell background syntax does not create persistent background work: owned descendants are reaped before the command returns."
+		: "";
 	return {
 		name: config.name,
 		label: config.label,
-		description: `Execute a ${config.shellName} command in the current working directory. Returns stdout and stderr. Output is truncated to last ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.`,
+		description: `Execute a ${config.shellName} command in the current working directory. Returns stdout and stderr. Output is truncated to last ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.${ownershipNote}`,
 		promptSnippet: config.promptSnippet,
 		promptGuidelines: exposeSessionEnvironment && config.promptGuidelines ? [...config.promptGuidelines] : undefined,
 		parameters: bashSchema,
 		outputSchema: bashOutputSchema,
 		constrainedSampling: { type: "json_schema", strict: "prefer" },
 		async execute(
-			_toolCallId,
+			toolCallId,
 			{ command, timeout }: { command: string; timeout?: number },
 			signal?: AbortSignal,
 			onUpdate?,
 			ctx?: ExtensionContext,
 		) {
+			// Tool callers may pass a context with only cwd (SDK and tests); provenance is then unknown.
+			const branch = ctx?.sessionManager?.getBranch() ?? [];
+			// Anchor at this persisted call so later messages cannot replace its trigger.
+			const callIndex = branch.findLastIndex(
+				(entry) =>
+					entry.type === "message" &&
+					entry.message.role === "assistant" &&
+					entry.message.content.some((part) => part.type === "toolCall" && part.id === toolCallId),
+			);
+			const source = (callIndex < 0 ? branch : branch.slice(0, callIndex)).findLast(
+				(entry) => entry.type === "custom_message" || (entry.type === "message" && entry.message.role === "user"),
+			);
+			let messageSummary: string | undefined;
+			if (source?.type === "custom_message") {
+				messageSummary = contentText(source.content).slice(0, 160);
+			} else if (source?.type === "message" && source.message.role === "user") {
+				messageSummary = contentText(source.message.content).slice(0, 160);
+			}
+			const provenance: OwnedTaskProvenance = {
+				toolName: config.name,
+				toolCallId,
+				messageId: source?.id,
+				messageSummary,
+			};
 			const resolvedCommand = commandPrefix ? `${commandPrefix}\n${command}` : command;
 			const spawnContext = resolveSpawnContext(
 				resolvedCommand,
@@ -411,11 +578,15 @@ export function createShellToolDefinition(
 						signal,
 						timeout,
 						env: spawnContext.env,
+						provenance,
 					});
 					exitCode = result.exitCode;
 				} catch (err) {
 					const snapshot = await finishOutput();
 					const { text } = formatOutput(snapshot, "");
+					if (err instanceof CleanupUnconfirmedError) {
+						throw new Error(appendStatus(text, err.message));
+					}
 					if (err instanceof Error && err.message === "aborted") {
 						throw new Error(appendStatus(text, "Command aborted"));
 					}
