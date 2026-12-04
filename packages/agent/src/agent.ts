@@ -248,6 +248,7 @@ export class Agent {
 	public finishTurn?: FinishTurn;
 	public prepareInput?: PrepareInput;
 	public prepareRequest?: PrepareRequest;
+	public beforeModelRequest?: AgentLoopConfig["beforeModelRequest"];
 	public prepareNextTurn?: (
 		signal?: AbortSignal,
 	) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
@@ -544,6 +545,7 @@ export class Agent {
 			finishTurn: this.finishTurn,
 			prepareInput: this.prepareInput,
 			prepareRequest: this.prepareRequest,
+			beforeModelRequest: this.beforeModelRequest,
 			prepareNextTurn:
 				this.prepareNextTurnWithContext || this.prepareNextTurn
 					? async (context) => {

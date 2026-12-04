@@ -288,6 +288,9 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 */
 	prepareRequest?: PrepareRequest;
 
+	/** Observe the projected input immediately before calling the conversational stream function. */
+	beforeModelRequest?: (messages: readonly AgentMessage[], projected: readonly Message[]) => void;
+
 	/**
 	 * Called after `turn_end` when the loop will continue, immediately before the next turn starts.
 	 * Return replacement context/model/thinking state or messages to append to affect that turn.
