@@ -318,6 +318,27 @@ test("upstream sync retires the obsolete OpenCode completions fixture patch", ()
   assert.doesNotMatch(syncWorkflowText, /patch\/opencode-completions-test-narrowing/);
 });
 
+test("upstream sync regenerates package-lock.json instead of merging it", () => {
+  // package-lock.json is generated output: textual merge conflicts in it are
+  // auto-resolved for the patch side, then the true resolution is regenerated
+  // from the merged package.json set. Upstream lockfile drift (the recurring
+  // patch/single-executable conflict class) therefore cannot block the sync;
+  // only hand-written source conflicts still fail closed for a rebase.
+  const script = readFileSync(join(ROOT, "scripts", "rebuild-from-inputs.sh"), "utf8");
+  assert.match(script, /git checkout --theirs -- package-lock\.json/);
+  assert.match(script, /npm install --package-lock-only --ignore-scripts/);
+  assert.match(script, /git commit -m "regenerate package-lock\.json after upstream integration"/);
+  // The regeneration must land before the input marker commit so the pushed
+  // tree carries the consistent lockfile.
+  assert.match(script, /\tintegrate_lockfile\n\tcommit_input_marker/);
+  // npm resolves with the pinned toolchain, so the workflow must select Node
+  // before the rebuild, not only before the gates.
+  const syncSteps = syncWorkflow.jobs["sync-main-with-squash-branches"].steps;
+  const nodeIndex = syncSteps.findIndex((step) => step.name === "Select supported Node for the rebuild and pre-push gates");
+  const rebuildIndex = syncSteps.findIndex((step) => step.name === "Rebuild main from upstream and squash branches");
+  assert.ok(nodeIndex >= 0 && rebuildIndex > nodeIndex, "setup-node must precede the rebuild");
+});
+
 test("upstream sync requires ci to merge cleanly without source rewriting", () => {
   const script = readFileSync(join(ROOT, "scripts", "rebuild-from-inputs.sh"), "utf8");
   assert.match(script, /git merge --squash "origin\/\$\(label_of "\$name"\)"/);
