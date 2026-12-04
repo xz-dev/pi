@@ -32,6 +32,11 @@ export type BackgroundToolCalls = Record<string, BackgroundToolCallRule>;
 
 export type ManagedExecutionStatus = "running" | "awaiting_renewal" | "completed" | "error" | "cancel_requested";
 
+/** Whether a managed execution is still running, waiting for renewal, or stopping. */
+export function isManagedExecutionActive({ status }: Pick<ManagedExecutionInfo, "status">): boolean {
+	return status === "running" || status === "awaiting_renewal" || status === "cancel_requested";
+}
+
 export type ManagedExecutionCancelDisposition = "requested" | "already_requested" | "already_terminal";
 
 export interface ManagedExecutionCancelResult {
@@ -136,6 +141,7 @@ function renewalRequired(id: string): Error {
 
 export class ManagedExecutionRegistry {
 	private readonly records = new Map<string, ManagedExecutionRecord>();
+	private readonly activeTaskListeners = new Set<() => void>();
 	private onCompletion?: (notification: ManagedExecutionNotification) => void | Promise<void>;
 	private onLeaseExpiration?: (notification: ManagedExecutionLeaseExpiration) => void | Promise<void>;
 	private disposed = false;
@@ -151,6 +157,12 @@ export class ManagedExecutionRegistry {
 		handler: ((notification: ManagedExecutionLeaseExpiration) => void | Promise<void>) | undefined,
 	): void {
 		this.onLeaseExpiration = handler;
+	}
+
+	/** Observe additions and removals from the active set, independently of model notices. */
+	subscribeToActiveTasks(listener: () => void): () => void {
+		this.activeTaskListeners.add(listener);
+		return () => this.activeTaskListeners.delete(listener);
 	}
 
 	register(registration: ManagedExecutionRegistration): string {
@@ -207,6 +219,7 @@ export class ManagedExecutionRegistry {
 					record.cleanup = result;
 				});
 			}
+			for (const listener of this.activeTaskListeners) listener();
 			if (this.disposed || record.cancelReason === "lease_expired" || !this.onCompletion) return;
 			void Promise.resolve(
 				this.onCompletion({
@@ -217,6 +230,7 @@ export class ManagedExecutionRegistry {
 				}),
 			).catch(() => {});
 		});
+		for (const listener of this.activeTaskListeners) listener();
 		return id;
 	}
 
@@ -315,11 +329,18 @@ export class ManagedExecutionRegistry {
 	}
 
 	clear(): void {
+		let hadActiveTasks = false;
 		for (const record of this.records.values()) {
 			this.disarmLease(record);
-			if (!record.outcome) record.controller.abort();
+			if (!record.outcome) {
+				hadActiveTasks = true;
+				record.controller.abort();
+			}
 		}
 		this.records.clear();
+		if (hadActiveTasks) {
+			for (const listener of this.activeTaskListeners) listener();
+		}
 	}
 
 	dispose(): void {
@@ -327,6 +348,7 @@ export class ManagedExecutionRegistry {
 		this.onCompletion = undefined;
 		this.onLeaseExpiration = undefined;
 		this.clear();
+		this.activeTaskListeners.clear();
 	}
 
 	private armLease(record: Extract<ManagedExecutionRecord, { kind: "long_turn" }>): void {
