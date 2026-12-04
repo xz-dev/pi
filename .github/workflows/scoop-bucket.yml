@@ -1,0 +1,61 @@
+name: Scoop Bucket
+
+# The Scoop bucket is a downstream consumer of a published Release, not part of
+# the release verification pipeline. Keeping its update inside the Release run
+# meant a Scoop push failure after the immutable publication painted the whole
+# Release run red even though the release itself was fine — and the failure was
+# unretryable, because the release cannot be published again. This workflow runs
+# after a successful Release run instead, so a Scoop failure is red here and
+# nowhere else. The update is idempotent and self-guarding (the script skips
+# releases whose commit is no longer main), so manual dispatch is a safe repair
+# path and a superseded run can never overwrite the bucket with a stale version.
+# The bucket always carries the latest Release: the manifest is downloaded from
+# releases/latest, not from the triggering run, so back-to-back runs converge
+# instead of racing each other.
+on:
+  workflow_run:
+    workflows: [Publish GitHub Release]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: scoop-bucket
+  cancel-in-progress: false
+
+jobs:
+  scoop:
+    # Manual dispatch always qualifies as the repair path. A Release run
+    # qualifies only when it succeeded for a main push or main dispatch;
+    # non-main probes and failed runs never touch the bucket.
+    if: >-
+      github.repository == 'xz-dev/pi' &&
+      (github.event_name == 'workflow_dispatch' || (
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == 'xz-dev/pi' &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')))
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Empty outside workflow_run, which selects the event's own commit.
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with: { node-version: "^22.22.2" }
+
+      - name: Download the latest Release manifest
+        run: >-
+          curl -fLsS --retry 2 -o "$RUNNER_TEMP/release-manifest.json"
+          "https://github.com/xz-dev/pi/releases/latest/download/release-manifest.json"
+
+      - name: Update Scoop bucket branch
+        env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: bash scripts/publish-scoop-bucket.sh "$RUNNER_TEMP/release-manifest.json"
