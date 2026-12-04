@@ -45,6 +45,10 @@ When an explicitly authorized commit touches `ci`-owned files:
 3. If failures are confined to the stale-model-ID/catalog drift class documented in `AGENTS.md` and are unrelated to the change, the commit may use `git commit --no-verify`. Downstream does not wait for upstream: fix the drifted fixtures on their owning downstream branch (see `AGENTS.md`), rather than leaving them for a later upstream sync.
 4. Any other failure must be fixed or reported as a blocker before committing. Do not swap whole product directories to upstream, clean untracked source files, or alter Git identity/signing to bypass a failure.
 
+## Dependency integration in the rebuild
+
+`package-lock.json` is generated output, never authored input: textual merges of two generated resolutions are meaningless, so the rebuild auto-resolves lockfile-only squash conflicts, excludes the lockfile from chain range deltas, and then rebuilds the correct resolution from the merged `package.json` set (`npm install --package-lock-only --ignore-scripts`). When the merged dependency inputs are identical to upstream's, upstream's own lockfile is restored verbatim instead. A patch that needs transitive resolution control must express it in `package.json` `overrides`, never in lockfile edits. Supply-chain scrutiny is unchanged: the pre-push gates audit production dependencies and verify their signatures over the regenerated result.
+
 ## README synchronization checklist
 
 Run this checklist whenever a downstream feature, fix, default, command, installation requirement, release target, or patch activation/retirement changes. README updates belong on `ci`, alongside the corresponding integration change.
