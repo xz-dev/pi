@@ -32,6 +32,12 @@ type EmergencyExitThis = {
 	agent: { managedExecutions: { dispose: () => void } };
 };
 
+type TerminalLostThis = EmergencyExitThis & {
+	terminalLost: boolean;
+	recordCrash: (kind: string, error: unknown) => boolean;
+	runtimeHost: { dispose: () => Promise<void> };
+};
+
 type UncaughtCrashThis = EmergencyExitThis & {
 	ui: { stop: () => void };
 	recordCrash(kind: "uncaught_exception" | "fatal_error", error: unknown): boolean;
@@ -41,7 +47,7 @@ type UncaughtCrashThis = EmergencyExitThis & {
 
 type InteractiveModePrototypeWithShutdown = {
 	shutdown(this: ShutdownThis, options?: { fromSignal?: boolean }): Promise<void>;
-	emergencyTerminalExit(this: EmergencyExitThis): never;
+	handleTerminalLost(this: TerminalLostThis, error: Error): void;
 	uncaughtCrash(this: UncaughtCrashThis, error: Error): never;
 };
 
@@ -119,12 +125,8 @@ async function callShutdown(context: ShutdownThis, options?: { fromSignal?: bool
 	}
 }
 
-function callEmergencyTerminalExit(context: EmergencyExitThis): void {
-	try {
-		(interactiveModePrototype as InteractiveModePrototypeWithShutdown).emergencyTerminalExit.call(context);
-	} catch (error) {
-		if (!(error instanceof ProcessExitError)) throw error;
-	}
+function callHandleTerminalLost(context: TerminalLostThis, error: Error): void {
+	(interactiveModePrototype as InteractiveModePrototypeWithShutdown).handleTerminalLost.call(context, error);
 }
 
 function callUncaughtCrash(context: UncaughtCrashThis, error: Error): void {
@@ -221,21 +223,32 @@ describe("InteractiveMode.shutdown ordering (#5080)", () => {
 		expect(context.runtimeHost.dispose).not.toHaveBeenCalled();
 	});
 
-	test("emergency terminal exit cancels managed executions before exiting", () => {
-		vi.spyOn(process, "exit").mockImplementation((() => {
-			throw new ProcessExitError();
-		}) as typeof process.exit);
+	test("a lost terminal cancels managed executions before cleanup", async () => {
+		vi.useFakeTimers();
+		const exit = vi.spyOn(process, "exit").mockImplementation((() => {}) as typeof process.exit);
 		const dispose = vi.fn();
-		const context: EmergencyExitThis = {
+		const recordCrash = vi.fn(() => true);
+		const runtimeDispose = vi.fn(async () => {});
+		const context: TerminalLostThis = {
+			terminalLost: false,
 			isShuttingDown: false,
 			unregisterSignalHandlers: vi.fn(),
+			recordCrash,
 			agent: { managedExecutions: { dispose } },
+			runtimeHost: { dispose: runtimeDispose },
 		};
 
-		callEmergencyTerminalExit(context);
+		callHandleTerminalLost(context, new Error("write EPIPE"));
+		await vi.advanceTimersByTimeAsync(0);
 
 		expect(dispose).toHaveBeenCalledOnce();
 		expect(context.isShuttingDown).toBe(true);
+		expect(context.terminalLost).toBe(true);
+		expect(recordCrash).toHaveBeenCalledExactlyOnceWith("terminal_lost", expect.any(Error));
+		expect(runtimeDispose).toHaveBeenCalledOnce();
+		expect(exit).toHaveBeenCalledWith(129);
+		vi.useRealTimers();
+		vi.restoreAllMocks();
 	});
 
 	test("uncaught crash cancels managed executions before exiting", () => {
