@@ -138,6 +138,13 @@ Pi owns every subprocess it starts and stops the whole tree, including `cmd &`, 
 - Details: [Process ownership](process-ownership.md): integration, process tools, platform guarantees and verification.
 - Patch branch: [`patch/process-ownership`](https://github.com/xz-dev/pi/tree/patch/process-ownership)
 
+## Long-turn runner
+
+Run a built-in owned shell concurrently without leaving the Pi session. `long_turn` returns a task ID immediately; `tool_task` renews, lists, cancels, and returns retained output. Manual cancellation of an owned shell waits for native cleanup evidence rather than treating a signal as proof of cleanup.
+
+- Details: [Manage long-running tool calls](../packages/coding-agent/docs/usage.md#manage-long-running-tool-calls)
+- Patch branch: [`patch/long-turn-runner`](https://github.com/xz-dev/pi/tree/patch/long-turn-runner)
+
 ## TUI and display
 
 Interactive input, layout, selectors, thinking display, and startup screen.
