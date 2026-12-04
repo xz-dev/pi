@@ -211,7 +211,7 @@ test("complete vectors require the shared shutdown owner", () => {
 	}
 });
 
-test("complete marker and workflow declare exactly the common-first 46-owner vector", () => {
+test("complete marker and workflow declare the same common-first patch vector", () => {
 	const fixture = buildFixture();
 	const order = readFileSync(SCRIPT, "utf8").match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
 	try {
@@ -222,8 +222,8 @@ test("complete marker and workflow declare exactly the common-first 46-owner vec
 		assert.deepEqual(applied, ["ci", ...order]);
 		assert.equal(applied.filter(name => name === "session-shutdown-contract").length, 1);
 		assert.equal((marker.match(/^origin\/patch\/session-shutdown-contract /gm) ?? []).length, 1);
-		assert.equal(order.length, 46);
-		assert.equal(new Set(order).size, 46);
+		assert.equal(order.length, 47);
+		assert.equal(new Set(order).size, order.length);
 		assert.ok(order.includes("zai-pricing-test-fixture"));
 		assert.equal(order[order.indexOf("responsive-selectors") + 1], "slash-command-argument-completion");
 		assert.equal(order[order.indexOf("slash-command-argument-completion") + 1], "thinking-preview");
@@ -236,8 +236,8 @@ test("complete marker and workflow declare exactly the common-first 46-owner vec
 		const workflow = readFileSync(join(ROOT, ".github/workflows/upstream-sync.yml"), "utf8");
 		const fetched = [...workflow.matchAll(/\+refs\/heads\/patch\/([^:]+):refs\/remotes\/origin\/patch\/[^\s]+/g)].map(match => match[1]);
 		const resolved = workflow.match(/          for ref in \\\n([\s\S]*?)          ; do/)[1].trim().split(/\s*\\\s*/).filter(Boolean);
-		assert.equal(fetched.length, 46);
-		assert.equal(resolved.length, 46);
+		assert.equal(fetched.length, order.length);
+		assert.equal(resolved.length, order.length);
 		assert.equal(fetched[0], "session-shutdown-contract");
 		assert.equal(resolved[0], "session-shutdown-contract");
 		assert.deepEqual([...fetched].sort(), [...order].sort());
@@ -1004,7 +1004,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(sync.includes("refs/heads/patch/env-native-test-fixtures:refs/remotes/origin/patch/env-native-test-fixtures"));
 	assert.ok(sync.includes("            env-native-test-fixtures \\\n"));
 	const order = readFileSync(SCRIPT, "utf8").match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
-	assert.equal(order.length, 46);
+	assert.equal(order.length, 47);
 	assert.equal(order[0], "session-shutdown-contract");
 	assert.equal(order.filter(name => name === "session-shutdown-contract").length, 1);
 	assert.equal(order[order.indexOf("async-compaction") + 1], "session-compression");
@@ -1027,15 +1027,19 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(!sync.includes("            chord-registry-gc-observation \\\n"));
 	assert.ok(!order.includes("mimo-thinking-toggle-test"));
 	assert.ok(!sync.includes("refs/heads/patch/mimo-thinking-toggle-test"));
-	assert.equal(order.at(-9), "env-native-test-fixtures");
-	assert.equal(order.at(-8), "chord-sync-test-timeout");
-	assert.equal(order.at(-7), "preserve-tool-arguments-json");
-	assert.equal(order.at(-6), "responses-background-replay");
-	assert.equal(order.at(-5), "ws-retry-jitter");
-	assert.equal(order.at(-4), "collapse-expanded-input");
-	assert.equal(order.at(-3), "prompt-invocation-cards");
-	assert.equal(order.at(-2), "plugin-dependency-updates");
-	for (const name of ["env-process-output-drain", "chord-sync-test-timeout", "collapse-expanded-input", "prompt-invocation-cards", "plugin-dependency-updates"]) {
+	assert.deepEqual(order.slice(-10), [
+		"env-native-test-fixtures",
+		"chord-sync-test-timeout",
+		"preserve-tool-arguments-json",
+		"responses-background-replay",
+		"ws-retry-jitter",
+		"collapse-expanded-input",
+		"prompt-invocation-cards",
+		"plugin-dependency-updates",
+		"long-turn-runner",
+		"process-ownership",
+	]);
+	for (const name of ["env-process-output-drain", "chord-sync-test-timeout", "collapse-expanded-input", "prompt-invocation-cards", "plugin-dependency-updates", "long-turn-runner"]) {
 		assert.ok(sync.includes(`refs/heads/patch/${name}:refs/remotes/origin/patch/${name}`));
 		assert.ok(sync.includes(`            ${name} \\\n`));
 		assert.ok(downstreamChanges.includes(`patch/${name}`));
