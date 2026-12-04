@@ -107,6 +107,10 @@ At expiry, Pi sends one notice asking the agent to renew immediately or cancel. 
 
 Ordinary AI tool calls can still detach according to `backgroundToolCalls` in [Settings](settings.md#tools), retaining their original execution timeout. Manual `tool_task cancel` waits for the native cleanup result on process-owned tasks and reports its scope or `unconfirmed`; other tools still report the cancellation request only. Tool task IDs are not the process tree IDs used by [process ownership tools](../../../docs/process-ownership.md#process-tools).
 
+In the interactive UI, `Working(SSE) | 2 tasks / 1 long-turn task` shows two ordinary background tasks and one long-turn task. After the foreground run ends, `Working | 1 long-turn task` stays visible while the remaining task is active; you can still send new messages.
+
+Run `/tool_call_tasks` to list active tasks in the current session, including tasks waiting for renewal or still stopping. Run `/tool_call_tasks inactive` to list retained tasks that have ended. After completing the command name, press `Tab` again to see the `inactive` option. Neither query invokes the model or changes a task's lease.
+
 Escape does not cancel a detached execution. Executions survive `/reload`; `/new`, `/resume`, `/fork`, and shutdown cancel the replaced session's tasks. An explicit `--tools` allowlist must include the target shell, `long_turn`, and `tool_task` to use all three. User-entered `!` and `!!` commands do not become managed executions.
 
 ## Copy, export, or share results

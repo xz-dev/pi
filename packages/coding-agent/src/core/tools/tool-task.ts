@@ -1,6 +1,7 @@
 import {
 	type AgentTool,
 	createManagedExecutionReplay,
+	isManagedExecutionActive,
 	type ManagedExecutionCancelResult,
 	type ManagedExecutionInfo,
 	type ManagedExecutionOutcome,
@@ -40,7 +41,7 @@ function requireTimeoutSeconds(input: ToolTaskInput): number {
 	return input.timeoutSeconds;
 }
 
-function formatTask(task: ManagedExecutionInfo): string {
+export function formatManagedTask(task: ManagedExecutionInfo): string {
 	return `${task.id} ${task.kind} ${task.status} ${task.toolName} (tool call ${task.toolCallId})`;
 }
 
@@ -62,18 +63,13 @@ export function createToolTaskTool(managedExecutions: {
 			switch (input.action) {
 				case "list": {
 					const all = managedExecutions.list();
-					const tasks =
-						input.status === "running"
-							? all.filter(
-									({ status }) =>
-										status === "running" || status === "awaiting_renewal" || status === "cancel_requested",
-								)
-							: all;
+					const tasks = input.status === "running" ? all.filter(isManagedExecutionActive) : all;
 					return {
 						content: [
 							{
 								type: "text",
-								text: tasks.length > 0 ? tasks.map(formatTask).join("\n") : "No managed tool executions.",
+								text:
+									tasks.length > 0 ? tasks.map(formatManagedTask).join("\n") : "No managed tool executions.",
 							},
 						],
 						details: { tasks },
@@ -82,7 +78,7 @@ export function createToolTaskTool(managedExecutions: {
 				case "info": {
 					const task = managedExecutions.info(requireId(input));
 					if (!task) throw new Error(`Unknown managed tool execution: ${input.id}`);
-					const lines = [formatTask(task), `Started: ${new Date(task.startedAt).toISOString()}`];
+					const lines = [formatManagedTask(task), `Started: ${new Date(task.startedAt).toISOString()}`];
 					if (task.completedAt !== undefined) lines.push(`Finished: ${new Date(task.completedAt).toISOString()}`);
 					if (task.cancelReason) lines.push(`Cancellation reason: ${task.cancelReason}`);
 					if (task.cleanup) {
