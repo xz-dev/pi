@@ -107,6 +107,7 @@ jobs:
             +refs/heads/patch/collapse-expanded-input:refs/remotes/origin/patch/collapse-expanded-input \
             +refs/heads/patch/prompt-invocation-cards:refs/remotes/origin/patch/prompt-invocation-cards \
             +refs/heads/patch/plugin-dependency-updates:refs/remotes/origin/patch/plugin-dependency-updates \
+            +refs/heads/patch/long-turn-runner:refs/remotes/origin/patch/long-turn-runner \
             +refs/heads/patch/process-ownership:refs/remotes/origin/patch/process-ownership
 
           # Driver source: the replay script comes
@@ -168,6 +169,7 @@ jobs:
             collapse-expanded-input \
             prompt-invocation-cards \
             plugin-dependency-updates \
+            long-turn-runner \
             process-ownership \
           ; do
             rebuild_args+=(--patch "$ref=$(git rev-parse "origin/patch/$ref")")
