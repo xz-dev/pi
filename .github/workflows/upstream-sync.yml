@@ -204,6 +204,15 @@ jobs:
       - name: Install dependencies for pre-push gates
         run: npm ci --ignore-scripts
 
+      - name: Refresh the install lock from the rebuilt dependency lock
+        run: |
+          # The standalone installer uses a projection of the rebuilt root lock.
+          node scripts/generate-coding-agent-install-lock.mjs
+          if ! git diff --quiet -- packages/coding-agent/install-lock/package.json packages/coding-agent/install-lock/package-lock.json; then
+            git add -- packages/coding-agent/install-lock/package.json packages/coding-agent/install-lock/package-lock.json
+            git commit -m "regenerate coding-agent install lock after upstream integration"
+          fi
+
       - name: Hydrate model data for pre-push gates
         run: npm run hydrate:model-data
 
@@ -234,8 +243,8 @@ jobs:
             git diff --name-status
             exit 1
           fi
-          # A formatting commit must not hide the exact complete-vector skip
-          # marker. Re-record it only after the formatted tree passes check.
+          # Generated-lock and formatting commits must not hide the exact
+          # complete-vector skip marker. Re-record it after the tree passes check.
           if [[ "$(git show -s --format=%B HEAD)" != "$(< "$RUNNER_TEMP/rebuilt-inputs-marker.txt")" ]]; then
             git commit --allow-empty -F "$RUNNER_TEMP/rebuilt-inputs-marker.txt"
           fi
