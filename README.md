@@ -37,7 +37,7 @@ Features:
 - WebSocket recovery and incremental context for OpenAI Responses and Codex
 - [Response checkpoints](docs/downstream-changes.md#response-checkpoints) across reconnects and session restarts
 - Lossless [request-body compression](docs/request-compression.md) for model JSON posts and Responses WebSocket frames, with the active algorithm beside the protocol
-- [Process ownership](docs/downstream-changes.md#process-ownership): every subprocess tree Pi starts stops with its task or with Pi, with `process_list`/`process_kill` tools and `--no-process-ownership` to opt out
+- [Process ownership](docs/downstream-changes.md#process-ownership) with [procward](https://github.com/xz-dev/procward): Pi stops owned process trees when their task or Pi exits. Cleanup is best effort on macOS. Use `process_list` and `process_kill` to manage tasks, or `--no-process-ownership` to opt out.
 - Custom fail-fast patterns for terminal gateway errors
 - Actual connection and request mode beside Working (`SSE`, `WS/full`, `WS/continuation`, or another reported protocol)
 - Detach long tool calls, keep chatting (`tool_task`)

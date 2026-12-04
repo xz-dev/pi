@@ -6,6 +6,17 @@ import { hasBootstrapNonce, ownCliProcess, ownershipDisabled } from "../src/util
 vi.mock("node:child_process", () => ({ spawnSync: vi.fn() }));
 
 const launchId = "a".repeat(32);
+const sessionOwnerOptions = [
+	"run",
+	"--quiet",
+	"--grace",
+	"6s",
+	"--fatal-grace",
+	"3s",
+	"--cleanup-deadline",
+	"7500ms",
+	"--",
+];
 const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
 const spawnOwner = vi.mocked(spawnSync);
 const execOwner = vi.fn<NonNullable<typeof process.execve>>(() => {
@@ -118,9 +129,7 @@ describe("ownCliProcess", () => {
 				"/explicit/helper",
 				[
 					"/explicit/helper",
-					"run",
-					"--quiet",
-					"--",
+					...sessionOwnerOptions,
 					process.execPath,
 					...process.execArgv,
 					process.argv[1],
@@ -152,7 +161,7 @@ describe("ownCliProcess", () => {
 		);
 		expect(execOwner).toHaveBeenCalledWith(
 			"/helper",
-			["/helper", "run", "--quiet", "--", process.execPath, "--help"],
+			["/helper", ...sessionOwnerOptions, process.execPath, "--help"],
 			expect.any(Object),
 		);
 		expect(spawnOwner).not.toHaveBeenCalled();
@@ -163,7 +172,7 @@ describe("ownCliProcess", () => {
 		ownCliProcess(["--help"], { resolveBinary: () => "/helper", standalone: true });
 		expect(spawnOwner).toHaveBeenCalledWith(
 			"/helper",
-			["run", "--quiet", "--", process.execPath, "--help"],
+			[...sessionOwnerOptions, process.execPath, "--help"],
 			expect.any(Object),
 		);
 	});

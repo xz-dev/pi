@@ -59,7 +59,11 @@ Explicitly detached work stops when it finishes, is cancelled, or Pi exits. Only
 
 When Pi's own owner disappears, Pi runs its shutdown hooks for at most five seconds from the first observation, and a separate watchdog ends it after seven. On Windows, closing the Job can end Pi before hooks run.
 
-A repeated termination signal from a user or process manager still ends Pi without waiting for hooks, after at most 250 ms in which Pi checks whether the signals came from owner loss. Known limitation: if Pi is suspended with Ctrl+Z when its owner disappears, the interactive UI can resume for a moment before the bounded shutdown, because Pi can handle the resume signal before it reads the loss.
+A repeated termination signal from a user or process manager still ends Pi without waiting for hooks, after at most 250 ms in which Pi checks whether the signals came from owner loss. A native cleanup wake does not restart a suspended terminal: Pi checks the Unix lifecycle pipe before reopening input. Ordinary Ctrl+Z and `fg` still suspend and resume Pi.
+
+## Rollback
+
+Roll back Pi and its procward helper together. For an installed executable, restore the previous verified Pi release or a [backup of that executable](updating.md#verification-backups-and-managed-installs). The executable contains the helper built for that release. For a source or npm build, use the previous Pi revision and rebuild its matching helper from that revision's pinned `vendor/procward` source. Do not mix an older adapter with a newer helper or replace only the helper. Rolling back Pi does not require downgrading the standalone `procward` you run independently.
 
 ## Verification
 
