@@ -141,7 +141,6 @@ PATCH_ORDER=(
 	message-origin
 	model-thinking-sort
 	zai-pricing-test-fixture
-	qwen-token-plan-test-fixtures
 	env-native-test-fixtures
 	chord-sync-test-timeout
 	preserve-tool-arguments-json
