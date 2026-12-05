@@ -21,6 +21,7 @@ on:
       - 'nix/**'
       - 'scripts/lib/bun-targets.mjs'
       - 'scripts/lib/github-release.mjs'
+      - 'scripts/ci-platform-matrix.mjs'
       - 'scripts/nix-workflow.test.mjs'
       - 'scripts/publish-nix-flake.sh'
       - 'scripts/publish-nix-flake.test.mjs'
@@ -76,6 +77,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    outputs:
+      matrix: ${{ steps.matrix.outputs.build }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -83,6 +86,10 @@ jobs:
           # Empty outside workflow_run, which selects the event's own commit.
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
+
+      - name: Select native build runners
+        id: matrix
+        run: node scripts/ci-platform-matrix.mjs nix "${{ github.event_name == 'pull_request' && 'non-macos' || 'all' }}" >> "$GITHUB_OUTPUT"
 
       - name: Assemble the distributed three-file flake
         run: |
@@ -127,16 +134,7 @@ jobs:
     needs: flake
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-latest
-            system: x86_64-linux
-          - runner: ubuntu-24.04-arm
-            system: aarch64-linux
-          - runner: macos-latest
-            system: aarch64-darwin
-          - runner: macos-15-intel
-            system: x86_64-darwin
+      matrix: ${{ fromJSON(needs.flake.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
