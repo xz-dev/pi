@@ -62,6 +62,7 @@ jobs:
           fi
           git fetch origin \
             +refs/heads/ci:refs/remotes/origin/ci \
+            +refs/heads/openspec:refs/remotes/origin/openspec \
             +refs/heads/patch/session-shutdown-contract:refs/remotes/origin/patch/session-shutdown-contract \
             +refs/heads/patch/model-refresh:refs/remotes/origin/patch/model-refresh \
             +refs/heads/patch/model-refresh-session-rebind:refs/remotes/origin/patch/model-refresh-session-rebind \
@@ -125,6 +126,7 @@ jobs:
           rebuild_args=(
             --upstream "$upstream_sha"
             --ci "$(git rev-parse origin/ci)"
+            --openspec "$(git rev-parse origin/openspec)"
           )
           for ref in \
             session-shutdown-contract \
