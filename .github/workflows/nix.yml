@@ -21,7 +21,6 @@ on:
       - 'nix/**'
       - 'scripts/lib/bun-targets.mjs'
       - 'scripts/lib/github-release.mjs'
-      - 'scripts/ci-platform-matrix.mjs'
       - 'scripts/nix-workflow.test.mjs'
       - 'scripts/publish-nix-flake.sh'
       - 'scripts/publish-nix-flake.test.mjs'
@@ -89,7 +88,21 @@ jobs:
 
       - name: Select native build runners
         id: matrix
-        run: node scripts/ci-platform-matrix.mjs nix "${{ github.event_name == 'pull_request' && 'non-macos' || 'all' }}" >> "$GITHUB_OUTPUT"
+        # A Release may refer to a commit older than this workflow's matrix policy.
+        run: |
+          node <<'NODE' >> "$GITHUB_OUTPUT"
+          const include = [
+            { runner: "ubuntu-latest", system: "x86_64-linux" },
+            { runner: "ubuntu-24.04-arm", system: "aarch64-linux" },
+          ];
+          if (process.env.GITHUB_EVENT_NAME !== "pull_request") {
+            include.push(
+              { runner: "macos-latest", system: "aarch64-darwin" },
+              { runner: "macos-15-intel", system: "x86_64-darwin" },
+            );
+          }
+          console.log(`build=${JSON.stringify({ include })}`);
+          NODE
 
       - name: Assemble the distributed three-file flake
         run: |
