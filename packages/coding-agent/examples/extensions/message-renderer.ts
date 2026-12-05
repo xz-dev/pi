@@ -31,7 +31,7 @@ export default function (pi: ExtensionAPI) {
 		// Use Box with customMessageBg for consistent styling
 		const box = new Box(outputPad, 1, (t) => theme.bg("customMessageBg", t));
 		box.addChild(new Text(text, 0, 0));
-		return box;
+		return Object.assign(box, { canExpand: details?.timestamp !== undefined });
 	});
 
 	// Command to send status messages
