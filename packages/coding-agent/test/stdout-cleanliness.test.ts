@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ENV_AGENT_DIR } from "../src/config.ts";
+import { DISTRIBUTION_PACKAGES } from "../src/core/distribution-packages.ts";
 import { allowNetwork } from "./test-network-env.ts";
 
 const cliPath = resolve(__dirname, "../src/cli.ts");
@@ -36,6 +37,12 @@ async function runCli(args: string[]): Promise<{ stdout: string; stderr: string;
 	const projectConfigDir = join(projectDir, ".pi");
 	mkdirSync(agentDir, { recursive: true });
 	mkdirSync(projectConfigDir, { recursive: true });
+	writeFileSync(
+		join(agentDir, "settings.json"),
+		JSON.stringify({
+			disabledPackages: DISTRIBUTION_PACKAGES.map((pkg) => (typeof pkg === "string" ? pkg : pkg.source)),
+		}),
+	);
 
 	const fakeNpmPath = join(tempRoot, "fake-npm.mjs");
 	writeFileSync(
