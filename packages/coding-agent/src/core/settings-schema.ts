@@ -65,6 +65,7 @@ const RetrySettingsSchema = Type.Object({
 	nonRetryableErrorPatterns: Type.Optional(
 		Type.Array(Type.String(), {
 			description: "Additional case-insensitive error message substrings that skip automatic retry.",
+			default: SETTINGS_DEFAULTS.retry.nonRetryableErrorPatterns,
 		}),
 	),
 	provider: Type.Optional(ProviderRetrySettingsSchema),
