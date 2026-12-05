@@ -1,0 +1,1337 @@
+diff --git a/packages/coding-agent/docs/session-format.md b/packages/coding-agent/docs/session-format.md
+index a0b344ad2..f8de3706d 100644
+--- a/packages/coding-agent/docs/session-format.md
++++ b/packages/coding-agent/docs/session-format.md
+@@ -96,6 +96,12 @@ Sessions created before system messages existed have no leading system message;
+ 
+ Assistant messages name the model that produced them. Newer messages also record `thinkingLevel`, the Pi thinking level requested for that response.
+ 
++A user message entry can have an optional `__raw_inputText` string. Pi writes it only when an interactive prompt-template command expanded into different text. It holds the command as typed, with arguments. The terminal UI uses it for display (see `collapseExpandedInput` in [Settings](settings.md)). It is never sent to the model, and `message.content` still holds the full expansion. The field is absent for all other messages.
++
++```json
++{"type":"message","id":"e5f6a7b8","parentId":"c3d4e5f6","timestamp":"2024-12-03T14:05:00.000Z","__raw_inputText":"/review src/a.ts","message":{"role":"user","content":[{"type":"text","text":"Review this code: src/a.ts"}],"origin":{"type":"interactive"},"timestamp":1733234700000}}
++```
++
+ ### ModelChangeEntry
+ 
+ Emitted when the user switches models mid-session. The latest entry is the selected model, which may be a [virtual model](virtual-models.md); assistant messages then name the physical model that answered.
+diff --git a/packages/coding-agent/docs/settings.md b/packages/coding-agent/docs/settings.md
+index 90a0b7a45..a08249a7e 100644
+--- a/packages/coding-agent/docs/settings.md
++++ b/packages/coding-agent/docs/settings.md
+@@ -218,6 +218,9 @@ Resource paths in user settings resolve from the agent directory. Paths in proje
+ | `prompts` | `string[]` | `[]` | Prompt-template files or directories. |
+ | `themes` | `string[]` | `[]` | Theme files or directories. |
+ | `enableSkillCommands` | boolean | `true` | Register skills as `/skill:name` commands. |
++| `collapseExpandedInput` | boolean | `true` | In the terminal UI, show the prompt-template or skill command you typed instead of its expansion. See below. |
++
++`collapseExpandedInput` changes only what the terminal UI shows for your interactive messages: chat messages, session restore, `/tree` preview, search, copy and refill, the `/fork` list and refill, input history, and the queued-message list. The model still receives the full expansion, and the session file still stores it as the message content. For a prompt template, Pi also stores the typed command as the `__raw_inputText` field on that message entry. For a skill, Pi rebuilds `/skill:name` from the stored skill block. Older messages without this information show their stored text. The skill card in the chat keeps its current look with either value.
+ 
+ Resource arrays support glob exclusions with `!pattern`, exact inclusion with `+path`, and exact exclusion with `-path`. Pi loads resources listed in both user-level and project settings.
+ 
+diff --git a/packages/coding-agent/schemas/settings.schema.json b/packages/coding-agent/schemas/settings.schema.json
+index 19d8d4146..4f8dea30f 100644
+--- a/packages/coding-agent/schemas/settings.schema.json
++++ b/packages/coding-agent/schemas/settings.schema.json
+@@ -481,6 +481,11 @@
+       "description": "Register skills as /skill:name commands.",
+       "default": true
+     },
++    "collapseExpandedInput": {
++      "type": "boolean",
++      "description": "Show submitted prompt-template and skill commands instead of their expansion in the terminal UI transcript, tree, fork list, history, and queue. The model still receives the expansion.",
++      "default": true
++    },
+     "terminal": {
+       "type": "object",
+       "properties": {
+diff --git a/packages/coding-agent/src/core/agent-session.ts b/packages/coding-agent/src/core/agent-session.ts
+index 054db6f20..9bb9e38a4 100644
+--- a/packages/coding-agent/src/core/agent-session.ts
++++ b/packages/coding-agent/src/core/agent-session.ts
+@@ -138,6 +138,7 @@ import { ModelRegistry } from "./model-registry.ts";
+ import type { ModelRuntime } from "./model-runtime.ts";
+ import { NestedToolCallRunner } from "./nested-tool-calls.ts";
+ import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts";
++import { setRawInputText } from "./raw-input-text.ts";
+ import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
+ import { exportSessionToJsonl } from "./session-export.ts";
+ import {
+@@ -2398,12 +2399,16 @@ export class AgentSession {
+ 	 * starting another, and an abort requested meanwhile aborts the run as soon as it exists.
+ 	 * @param onStarted Called once the run's messages are prepared, before the first request.
+ 	 */
+-	private async _startRun(trigger: BeforeAgentStartTrigger, onStarted?: () => void): Promise<void> {
++	private async _startRun(
++		trigger: BeforeAgentStartTrigger,
++		onStarted?: () => void,
++		rawInputText?: string,
++	): Promise<void> {
+ 		this._isAgentRunActive = true;
+ 		this._agentRunAbortRequested = false;
+ 		let messages: AgentMessage[];
+ 		try {
+-			messages = await this._prepareRun(trigger);
++			messages = await this._prepareRun(trigger, rawInputText);
+ 		} catch (error) {
+ 			this._isAgentRunActive = false;
+ 			this._flushPendingBashMessages();
+@@ -2455,7 +2460,7 @@ export class AgentSession {
+ 	 * message followed by pending nextTurn messages (consumed here) and handler messages, with a
+ 	 * system patch first when the prompt changed.
+ 	 */
+-	private async _prepareRun(trigger: BeforeAgentStartTrigger): Promise<AgentMessage[]> {
++	private async _prepareRun(trigger: BeforeAgentStartTrigger, rawInputText?: string): Promise<AgentMessage[]> {
+ 		// Check overflow recovery before sending (including aborted responses). Threshold
+ 		// checks wait for prepareInput, where pending input and the routed model are known.
+ 		// The starting message is sent below, so do not call agent.continue() here.
+@@ -2483,12 +2488,14 @@ export class AgentSession {
+ 			const normalized = await this._normalizePromptImages(trigger.images);
+ 			const text =
+ 				normalized.hints.length > 0 ? `${trigger.prompt}\n\n${normalized.hints.join("\n")}` : trigger.prompt;
+-			messages.push({
++			const message: UserMessage = {
+ 				role: "user",
+ 				content: [{ type: "text", text }, ...normalized.images],
+ 				origin: trigger.origin,
+ 				timestamp: Date.now(),
+-			});
++			};
++			setRawInputText(message, rawInputText);
++			messages.push(message);
+ 		}
+ 		// Inject any pending "nextTurn" messages as context alongside the starting message
+ 		messages.push(...this._pendingNextTurnMessages);
+@@ -2800,11 +2807,9 @@ export class AgentSession {
+ 		const { text: currentText, images: currentImages } = processedInput;
+ 
+ 		// Expand skill commands (/skill:name args) and prompt templates (/template args)
+-		let expandedText = currentText;
+-		if (expandPromptTemplates) {
+-			expandedText = this._expandSkillCommand(expandedText);
+-			expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
+-		}
++		const { text: expandedText, rawInputText } = expandPromptTemplates
++			? this._expandInputCommands(currentText, currentText === text, origin)
++			: { text: currentText, rawInputText: undefined };
+ 
+ 		// If streaming, queue via steer() or followUp() based on option
+ 		if (this.isStreaming) {
+@@ -2814,9 +2819,9 @@ export class AgentSession {
+ 				);
+ 			}
+ 			if (options.streamingBehavior === "followUp") {
+-				await this._queueFollowUp(expandedText, currentImages, origin);
++				await this._queueFollowUp(expandedText, currentImages, origin, rawInputText);
+ 			} else {
+-				await this._queueSteer(expandedText, currentImages, origin);
++				await this._queueSteer(expandedText, currentImages, origin, rawInputText);
+ 			}
+ 			preflightResult?.("queued");
+ 			return;
+@@ -2842,11 +2847,29 @@ export class AgentSession {
+ 			throw new Error(formatNoApiKeyFoundMessage(this.model.provider));
+ 		}
+ 
+-		await this._startRun({ messageType: "user", prompt: expandedText, images: currentImages, origin }, () =>
+-			preflightResult?.("started"),
++		await this._startRun(
++			{ messageType: "user", prompt: expandedText, images: currentImages, origin },
++			() => preflightResult?.("started"),
++			rawInputText,
+ 		);
+ 	}
+ 
++	/**
++	 * Expand a skill command, then a prompt template. Returns the raw interactive command only when a
++	 * prompt template actually changed it: skill blocks keep their invocation in the stored content.
++	 * @param unchangedInput Whether input handlers left the submitted text untouched.
++	 */
++	private _expandInputCommands(
++		text: string,
++		unchangedInput: boolean,
++		origin: MessageOrigin,
++	): { text: string; rawInputText: string | undefined } {
++		const afterSkill = this._expandSkillCommand(text);
++		const expanded = expandPromptTemplate(afterSkill, [...this.promptTemplates]);
++		const recordRaw = expanded !== afterSkill && unchangedInput && origin.type === "interactive";
++		return { text: expanded, rawInputText: recordRaw ? text : undefined };
++	}
++
+ 	/**
+ 	 * Try to execute an extension command. Returns true if command was found and executed.
+ 	 */
+@@ -2927,13 +2950,16 @@ export class AgentSession {
+ 		);
+ 		if (!processedInput) return "handled";
+ 
+-		let expandedText = this._expandSkillCommand(processedInput.text);
+-		expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
++		const { text: expandedText, rawInputText } = this._expandInputCommands(
++			processedInput.text,
++			processedInput.text === text,
++			origin,
++		);
+ 
+ 		if (behavior === "steer") {
+-			await this._queueSteer(expandedText, processedInput.images, origin);
++			await this._queueSteer(expandedText, processedInput.images, origin, rawInputText);
+ 		} else {
+-			await this._queueFollowUp(expandedText, processedInput.images, origin);
++			await this._queueFollowUp(expandedText, processedInput.images, origin, rawInputText);
+ 		}
+ 		return "queued";
+ 	}
+@@ -2974,13 +3000,19 @@ export class AgentSession {
+ 	/**
+ 	 * Internal: Queue a steering message (already expanded, no extension command check).
+ 	 */
+-	private async _queueSteer(text: string, images?: ImageContent[], origin?: MessageOrigin): Promise<void> {
++	private async _queueSteer(
++		text: string,
++		images?: ImageContent[],
++		origin?: MessageOrigin,
++		rawInputText?: string,
++	): Promise<void> {
+ 		const message: UserMessage = {
+ 			role: "user",
+ 			content: [{ type: "text", text }, ...(images ?? [])],
+ 			origin,
+ 			timestamp: Date.now(),
+ 		};
++		setRawInputText(message, rawInputText);
+ 		this._steeringMessages.push(message);
+ 		this.agent.steer(message);
+ 		this._emitQueueUpdate();
+@@ -2989,13 +3021,19 @@ export class AgentSession {
+ 	/**
+ 	 * Internal: Queue a follow-up message (already expanded, no extension command check).
+ 	 */
+-	private async _queueFollowUp(text: string, images?: ImageContent[], origin?: MessageOrigin): Promise<void> {
++	private async _queueFollowUp(
++		text: string,
++		images?: ImageContent[],
++		origin?: MessageOrigin,
++		rawInputText?: string,
++	): Promise<void> {
+ 		const message: UserMessage = {
+ 			role: "user",
+ 			content: [{ type: "text", text }, ...(images ?? [])],
+ 			origin,
+ 			timestamp: Date.now(),
+ 		};
++		setRawInputText(message, rawInputText);
+ 		this._followUpMessages.push(message);
+ 		this.agent.followUp(message);
+ 		this._emitQueueUpdate();
+@@ -3185,6 +3223,15 @@ export class AgentSession {
+ 
+ 	/** Retrieve only terminal drafts; plugin/custom messages and image attachments stay queued. */
+ 	takeInteractiveDrafts(): { steering: string[]; followUp: string[] } {
++		const { steering, followUp } = this.takeInteractiveDraftMessages();
++		return {
++			steering: steering.map((message) => contentText(message.content, "")),
++			followUp: followUp.map((message) => contentText(message.content, "")),
++		};
++	}
++
++	/** Like takeInteractiveDrafts(), but returns the queued message objects instead of their text. */
++	takeInteractiveDraftMessages(): { steering: UserMessage[]; followUp: UserMessage[] } {
+ 		const isDraft = (message: UserMessage) =>
+ 			message.origin?.type === "interactive" &&
+ 			(typeof message.content === "string" || !message.content.some((part) => part.type === "image"));
+@@ -3195,10 +3242,7 @@ export class AgentSession {
+ 		this._steeringMessages = this._steeringMessages.filter((message) => !selected.has(message));
+ 		this._followUpMessages = this._followUpMessages.filter((message) => !selected.has(message));
+ 		this._emitQueueUpdate();
+-		return {
+-			steering: steering.map((message) => contentText(message.content, "")),
+-			followUp: followUp.map((message) => contentText(message.content, "")),
+-		};
++		return { steering, followUp };
+ 	}
+ 
+ 	get resourceLoader(): ResourceLoader {
+diff --git a/packages/coding-agent/src/core/session-manager.ts b/packages/coding-agent/src/core/session-manager.ts
+index d175d084a..ede36b197 100644
+--- a/packages/coding-agent/src/core/session-manager.ts
++++ b/packages/coding-agent/src/core/session-manager.ts
+@@ -43,6 +43,7 @@ import {
+ 	createCompactionSummaryMessage,
+ 	createCustomMessage,
+ } from "./messages.ts";
++import { getRawInputText, normalizeRawInputText, setRawInputText } from "./raw-input-text.ts";
+ export const CURRENT_SESSION_VERSION = 3;
+ 
+ export interface SessionHeader {
+@@ -68,6 +69,11 @@ export interface SessionEntryBase {
+ 
+ export interface SessionMessageEntry extends SessionEntryBase {
+ 	type: "message";
++	/**
++	 * Interactive command behind an expanded prompt-template user message, for display only.
++	 * Present only when that command cannot be recovered from `message`; never sent to the model.
++	 */
++	__raw_inputText?: string;
+ 	message: AgentMessage;
+ }
+ 
+@@ -1191,6 +1197,9 @@ export class SessionManager {
+ 			if (entry.type === "session" || entry.type === "run_state") continue;
+ 			this.byId.set(entry.id, entry);
+ 			this.leafId = entry.id;
++			if (entry.type === "message" && typeof entry.message === "object" && entry.message !== null) {
++				setRawInputText(entry.message, normalizeRawInputText(entry.__raw_inputText));
++			}
+ 			if (entry.type === "compaction") {
+ 				this.latestCompactionTime = Math.max(this.latestCompactionTime, Date.parse(entry.timestamp) || 0);
+ 			}
+@@ -1467,11 +1476,13 @@ export class SessionManager {
+ 	 * These need to be appended via appendCompaction() and appendBranchSummary() methods.
+ 	 */
+ 	appendMessage(message: Message | CustomMessage | BashExecutionMessage): string {
++		const rawInputText = getRawInputText(message);
+ 		const entry: SessionMessageEntry = {
+ 			type: "message",
+ 			id: generateId(this.byId),
+ 			parentId: this.leafId,
+ 			timestamp: this._entryTimestamp(),
++			...(rawInputText ? { __raw_inputText: rawInputText } : {}),
+ 			message,
+ 		};
+ 		this._appendEntry(entry);
+diff --git a/packages/coding-agent/src/core/settings-defaults.ts b/packages/coding-agent/src/core/settings-defaults.ts
+index 6426bdfc7..218190026 100644
+--- a/packages/coding-agent/src/core/settings-defaults.ts
++++ b/packages/coding-agent/src/core/settings-defaults.ts
+@@ -37,6 +37,7 @@ export const SETTINGS_DEFAULTS = {
+ 	enableInstallTelemetry: true,
+ 	enableAnalytics: false,
+ 	enableSkillCommands: true,
++	collapseExpandedInput: true,
+ 	terminal: {
+ 		showImages: true,
+ 		imageWidthCells: 60,
+diff --git a/packages/coding-agent/src/core/settings-manager.ts b/packages/coding-agent/src/core/settings-manager.ts
+index 169035094..94c70296e 100644
+--- a/packages/coding-agent/src/core/settings-manager.ts
++++ b/packages/coding-agent/src/core/settings-manager.ts
+@@ -1357,6 +1357,16 @@ export class SettingsManager {
+ 		this.save();
+ 	}
+ 
++	getCollapseExpandedInput(): boolean {
++		return this.settings.collapseExpandedInput ?? SETTINGS_DEFAULTS.collapseExpandedInput;
++	}
++
++	setCollapseExpandedInput(enabled: boolean): void {
++		this.globalSettings.collapseExpandedInput = enabled;
++		this.markModified("collapseExpandedInput");
++		this.save();
++	}
++
+ 	getThinkingBudgets(): ThinkingBudgetsSettings | undefined {
+ 		return this.settings.thinkingBudgets;
+ 	}
+diff --git a/packages/coding-agent/src/core/settings-schema.ts b/packages/coding-agent/src/core/settings-schema.ts
+index 52808df00..13d480beb 100644
+--- a/packages/coding-agent/src/core/settings-schema.ts
++++ b/packages/coding-agent/src/core/settings-schema.ts
+@@ -409,6 +409,13 @@ export const SettingsSchema = Type.Object(
+ 				default: SETTINGS_DEFAULTS.enableSkillCommands,
+ 			}),
+ 		),
++		collapseExpandedInput: Type.Optional(
++			Type.Boolean({
++				description:
++					"Show submitted prompt-template and skill commands instead of their expansion in the terminal UI transcript, tree, fork list, history, and queue. The model still receives the expansion.",
++				default: SETTINGS_DEFAULTS.collapseExpandedInput,
++			}),
++		),
+ 		terminal: Type.Optional(TerminalSettingsSchema),
+ 		images: Type.Optional(ImageSettingsSchema),
+ 		enabledModels: Type.Optional(
+diff --git a/packages/coding-agent/src/modes/interactive/components/settings-selector.ts b/packages/coding-agent/src/modes/interactive/components/settings-selector.ts
+index f31e6e93d..a61e491d5 100644
+--- a/packages/coding-agent/src/modes/interactive/components/settings-selector.ts
++++ b/packages/coding-agent/src/modes/interactive/components/settings-selector.ts
+@@ -73,6 +73,7 @@ export interface SettingsConfig {
+ 	autoResizeImages: boolean;
+ 	blockImages: boolean;
+ 	enableSkillCommands: boolean;
++	collapseExpandedInput: boolean;
+ 	steeringMode: "all" | "one-at-a-time";
+ 	followUpMode: "all" | "one-at-a-time";
+ 	transport: Transport;
+@@ -117,6 +118,7 @@ export interface SettingsCallbacks {
+ 	onAutoResizeImagesChange: (enabled: boolean) => void;
+ 	onBlockImagesChange: (blocked: boolean) => void;
+ 	onEnableSkillCommandsChange: (enabled: boolean) => void;
++	onCollapseExpandedInputChange: (enabled: boolean) => void;
+ 	onSteeringModeChange: (mode: "all" | "one-at-a-time") => void;
+ 	onFollowUpModeChange: (mode: "all" | "one-at-a-time") => void;
+ 	onTransportChange: (transport: Transport) => void;
+@@ -836,9 +838,19 @@ export class SettingsSelectorComponent extends SelectorPanel {
+ 			values: ["true", "false"],
+ 		});
+ 
+-		// Hardware cursor toggle (insert after skill-commands)
++		// Collapsed command display toggle (insert after skill-commands)
+ 		const skillCommandsIndex = items.findIndex((item) => item.id === "skill-commands");
+ 		items.splice(skillCommandsIndex + 1, 0, {
++			id: "collapse-expanded-input",
++			label: "Show submitted commands",
++			description: "Show prompt-template and skill commands instead of their expansion (the model still gets it)",
++			currentValue: config.collapseExpandedInput ? "true" : "false",
++			values: ["true", "false"],
++		});
++
++		// Hardware cursor toggle (insert after collapse-expanded-input)
++		const collapseInputIndex = items.findIndex((item) => item.id === "collapse-expanded-input");
++		items.splice(collapseInputIndex + 1, 0, {
+ 			id: "show-hardware-cursor",
+ 			label: "Show hardware cursor",
+ 			description: "Use the terminal cursor instead of Pi's drawn cursor",
+@@ -937,6 +949,9 @@ export class SettingsSelectorComponent extends SelectorPanel {
+ 					case "skill-commands":
+ 						callbacks.onEnableSkillCommandsChange(newValue === "true");
+ 						break;
++					case "collapse-expanded-input":
++						callbacks.onCollapseExpandedInputChange(newValue === "true");
++						break;
+ 					case "steering-mode":
+ 						callbacks.onSteeringModeChange(newValue as "all" | "one-at-a-time");
+ 						break;
+diff --git a/packages/coding-agent/src/modes/interactive/components/tree-selector.ts b/packages/coding-agent/src/modes/interactive/components/tree-selector.ts
+index 5041c5137..40bf113dc 100644
+--- a/packages/coding-agent/src/modes/interactive/components/tree-selector.ts
++++ b/packages/coding-agent/src/modes/interactive/components/tree-selector.ts
+@@ -1,3 +1,4 @@
++import type { AgentMessage } from "@earendil-works/pi-agent-core";
+ import {
+ 	type Component,
+ 	Container,
+@@ -19,6 +20,9 @@ import { DynamicBorder } from "./dynamic-border.ts";
+ import { formatKeyText, keyHint } from "./keybinding-hints.ts";
+ import { compactSelector, SelectorPanel } from "./selector-panel.ts";
+ 
++/** Display text override for a user message; undefined keeps the stored content. */
++export type UserMessageTextResolver = (message: AgentMessage) => string | undefined;
++
+ /** Gutter info: position (displayIndent where connector was) and whether to show │ */
+ interface GutterInfo {
+ 	position: number; // displayIndent level where the connector was shown
+@@ -122,6 +126,7 @@ class TreeList implements Component {
+ 	private visibleChildrenMap: Map<string | null, string[]> = new Map();
+ 	private lastSelectedId: string | null = null;
+ 	private foldedNodes: Set<string> = new Set();
++	private resolveUserMessageText?: UserMessageTextResolver;
+ 
+ 	public onSelect?: (entryId: string) => void;
+ 	public onCancel?: () => void;
+@@ -134,7 +139,9 @@ class TreeList implements Component {
+ 		maxVisibleLines: number,
+ 		initialSelectedId?: string,
+ 		initialFilterMode?: FilterMode,
++		resolveUserMessageText?: UserMessageTextResolver,
+ 	) {
++		this.resolveUserMessageText = resolveUserMessageText;
+ 		this.currentLeafId = currentLeafId;
+ 		this.maxVisibleLines = maxVisibleLines;
+ 		this.renderedMaxVisibleLines = maxVisibleLines;
+@@ -582,7 +589,7 @@ class TreeList implements Component {
+ 				const msg = entry.message;
+ 				parts.push(msg.role);
+ 				if ("content" in msg && msg.content) {
+-					parts.push(this.extractContent(msg.content));
++					parts.push(this.getMessageText(msg).slice(0, 200));
+ 				}
+ 				if (msg.role === "bashExecution") {
+ 					const bashMsg = msg as { command?: string };
+@@ -802,8 +809,7 @@ class TreeList implements Component {
+ 				const msg = entry.message;
+ 				const role = msg.role;
+ 				if (role === "user") {
+-					const msgWithContent = msg as { content?: unknown };
+-					const content = normalize(this.extractContent(msgWithContent.content));
++					const content = normalize(this.getMessageText(msg).slice(0, 200));
+ 					result = theme.fg("accent", "user: ") + content;
+ 				} else if (role === "assistant") {
+ 					const msgWithContent = msg as { content?: unknown; stopReason?: string; errorMessage?: string };
+@@ -909,6 +915,12 @@ class TreeList implements Component {
+ 		return this.extractFullContent(content).slice(0, 200);
+ 	}
+ 
++	/** Full text of a message with content, using the user-message display override when present. */
++	private getMessageText(message: AgentMessage): string {
++		const override = message.role === "user" ? this.resolveUserMessageText?.(message) : undefined;
++		return override ?? ("content" in message ? this.extractFullContent(message.content) : "");
++	}
++
+ 	private extractFullContent(content: unknown): string {
+ 		if (typeof content === "string") return content;
+ 		if (!Array.isArray(content)) return "";
+@@ -931,7 +943,7 @@ class TreeList implements Component {
+ 				if (entry.message.role === "bashExecution") {
+ 					text = entry.message.command;
+ 				} else if ("content" in entry.message) {
+-					text = this.extractFullContent(entry.message.content);
++					text = this.getMessageText(entry.message);
+ 					if (!text && entry.message.role === "assistant") {
+ 						text = entry.message.errorMessage;
+ 					}
+@@ -1379,13 +1391,21 @@ export class TreeSelectorComponent extends SelectorPanel implements Focusable {
+ 		onLabelChange?: (entryId: string, label: string | undefined) => void,
+ 		initialSelectedId?: string,
+ 		initialFilterMode?: FilterMode,
++		resolveUserMessageText?: UserMessageTextResolver,
+ 	) {
+ 		super();
+ 
+ 		this.onLabelChangeCallback = onLabelChange;
+ 		const maxVisibleLines = Math.max(5, Math.floor(terminalHeight / 2));
+ 
+-		this.treeList = new TreeList(tree, currentLeafId, maxVisibleLines, initialSelectedId, initialFilterMode);
++		this.treeList = new TreeList(
++			tree,
++			currentLeafId,
++			maxVisibleLines,
++			initialSelectedId,
++			initialFilterMode,
++			resolveUserMessageText,
++		);
+ 		this.treeList.onSelect = onSelect;
+ 		this.treeList.onCancel = onCancel;
+ 		this.treeList.onCopy = (text) => this.onCopy?.(text);
+diff --git a/packages/coding-agent/src/modes/interactive/interactive-mode.ts b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
+index c1dcc8e80..904105ea6 100644
+--- a/packages/coding-agent/src/modes/interactive/interactive-mode.ts
++++ b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
+@@ -110,6 +110,7 @@ import {
+ import { CredentialSynchronizationError } from "../../core/model-runtime.ts";
+ import { DefaultPackageManager } from "../../core/package-manager.ts";
+ import { RADIUS_MCP_URL, RADIUS_PROVIDER_ID } from "../../core/radius.ts";
++import { getRawInputText } from "../../core/raw-input-text.ts";
+ import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
+ import { formatMissingSessionCwdPrompt, MissingSessionCwdError } from "../../core/session-cwd.ts";
+ import {
+@@ -192,6 +193,7 @@ import { TrustSelectorComponent } from "./components/trust-selector.ts";
+ import { UserMessageComponent } from "./components/user-message.ts";
+ import { UserMessageSelectorComponent } from "./components/user-message-selector.ts";
+ import { editInExternalEditor } from "./external-editor.ts";
++import { getSubmittedCommandText } from "./input-presentation.ts";
+ import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
+ import { getModelSearchText } from "./model-search.ts";
+ import { type BlockedStatus, ProgramStatusReporter } from "./program-status-reporter.ts";
+@@ -2102,9 +2104,10 @@ export class InteractiveMode {
+ 				},
+ 				fork: async (entryId, options) => {
+ 					try {
++						const commandText = this.getEntrySubmittedCommandText(entryId);
+ 						const result = await this.runtimeHost.fork(entryId, options);
+ 						if (!result.cancelled) {
+-							this.editor.setText(result.selectedText ?? "");
++							this.editor.setText(result.selectedText === undefined ? "" : (commandText ?? result.selectedText));
+ 							this.showStatus("Forked to new session");
+ 						}
+ 						return { cancelled: result.cancelled };
+@@ -2126,7 +2129,7 @@ export class InteractiveMode {
+ 					this.chatContainer.clear();
+ 					this.renderInitialMessages();
+ 					if (result.editorText && !this.editor.getText().trim()) {
+-						this.editor.setText(result.editorText);
++						this.editor.setText(this.getEntrySubmittedCommandText(targetId) ?? result.editorText);
+ 					}
+ 					this.showStatus("Navigated to selected point");
+ 					void this.flushCompactionQueue({ willRetry: false });
+@@ -4141,6 +4144,26 @@ export class InteractiveMode {
+ 		}
+ 	}
+ 
++	/**
++	 * Submitted command for an interactive user message when the collapsed base presentation is on.
++	 * Only stored data is used: the recorded raw command or a stored skill block.
++	 */
++	private getSubmittedCommandTextFor(message: AgentMessage): string | undefined {
++		if (!this.settingsManager.getCollapseExpandedInput()) return undefined;
++		if (message.role !== "user" || message.origin?.type !== "interactive") return undefined;
++		return getSubmittedCommandText(this.getUserMessageText(message), getRawInputText(message));
++	}
++
++	private getEntrySubmittedCommandText(entryId: string): string | undefined {
++		const entry = this.sessionManager.getEntry(entryId);
++		return entry?.type === "message" ? this.getSubmittedCommandTextFor(entry.message) : undefined;
++	}
++
++	/** User message text as the TUI shows, copies, and refills it. */
++	private getUserMessageDisplayText(message: Message): string {
++		return this.getSubmittedCommandTextFor(message) ?? this.getUserMessageText(message);
++	}
++
+ 	/** Extract text content from a user message */
+ 	private getUserMessageText(message: Message): string {
+ 		if (message.role !== "user") return "";
+@@ -4367,7 +4390,7 @@ export class InteractiveMode {
+ 						}
+ 					} else {
+ 						const userComponent = new UserMessageComponent(
+-							textContent,
++							this.getUserMessageDisplayText(message),
+ 							this.getMarkdownThemeWithSettings(),
+ 							this.outputPad,
+ 							this.getMarkdownTransformers(),
+@@ -4375,7 +4398,7 @@ export class InteractiveMode {
+ 						this.chatContainer.addChild(userComponent);
+ 					}
+ 					if (options?.populateHistory && message.origin?.type === "interactive") {
+-						this.editor.addToHistory?.(textContent);
++						this.editor.addToHistory?.(this.getUserMessageDisplayText(message));
+ 					}
+ 				}
+ 				break;
+@@ -5166,7 +5189,7 @@ export class InteractiveMode {
+ 	private getAllQueuedMessages(): { steering: string[]; followUp: string[] } {
+ 		const inputs = this.session.getQueuedInputs();
+ 		const label = (message: (typeof inputs.steering)[number]) => {
+-			const text = this.getUserMessageText(message);
++			const text = this.getUserMessageDisplayText(message);
+ 			return message.origin?.type === "interactive" ? text : `[${formatMessageOrigin(message.origin)}] ${text}`;
+ 		};
+ 		return {
+@@ -5186,7 +5209,9 @@ export class InteractiveMode {
+ 	 * Clears both session queue and compaction queue.
+ 	 */
+ 	private clearAllQueues(): { steering: string[]; followUp: string[] } {
+-		const { steering, followUp } = this.session.takeInteractiveDrafts();
++		const drafts = this.session.takeInteractiveDraftMessages();
++		const steering = drafts.steering.map((message) => this.getUserMessageDisplayText(message));
++		const followUp = drafts.followUp.map((message) => this.getUserMessageDisplayText(message));
+ 		const compactionSteering = this.compactionQueuedMessages
+ 			.filter((msg) => msg.mode === "steer")
+ 			.map((msg) => msg.text);
+@@ -5410,6 +5435,7 @@ export class InteractiveMode {
+ 					autoResizeImages: this.settingsManager.getImageAutoResize(),
+ 					blockImages: this.settingsManager.getBlockImages(),
+ 					enableSkillCommands: this.settingsManager.getEnableSkillCommands(),
++					collapseExpandedInput: this.settingsManager.getCollapseExpandedInput(),
+ 					steeringMode: this.session.steeringMode,
+ 					followUpMode: this.session.followUpMode,
+ 					transport: this.settingsManager.getTransport(),
+@@ -5479,6 +5505,11 @@ export class InteractiveMode {
+ 						this.settingsManager.setEnableSkillCommands(enabled);
+ 						this.setupAutocompleteProvider();
+ 					},
++					onCollapseExpandedInputChange: (enabled) => {
++						this.settingsManager.setCollapseExpandedInput(enabled);
++						this.rebuildChatFromMessages();
++						this.updatePendingMessagesDisplay();
++					},
+ 					onSteeringModeChange: (mode) => {
+ 						this.session.setSteeringMode(mode);
+ 					},
+@@ -6021,17 +6052,18 @@ export class InteractiveMode {
+ 
+ 		this.showSelector((done) => {
+ 			const selector = new UserMessageSelectorComponent(
+-				userMessages.map((m) => ({ id: m.entryId, text: m.text })),
++				userMessages.map((m) => ({ id: m.entryId, text: this.getEntrySubmittedCommandText(m.entryId) ?? m.text })),
+ 				async (entryId) => {
+ 					done();
+ 					try {
++						const commandText = this.getEntrySubmittedCommandText(entryId);
+ 						const result = await this.runtimeHost.fork(entryId);
+ 						if (result.cancelled) {
+ 							this.ui.requestRender();
+ 							return;
+ 						}
+ 
+-						this.editor.setText(result.selectedText ?? "");
++						this.editor.setText(commandText ?? result.selectedText ?? "");
+ 						this.showStatus("Forked to new session");
+ 					} catch (error: unknown) {
+ 						this.showError(error instanceof Error ? error.message : String(error));
+@@ -6177,7 +6209,7 @@ export class InteractiveMode {
+ 						this.chatContainer.clear();
+ 						this.renderInitialMessages();
+ 						if (result.editorText && !this.editor.getText().trim()) {
+-							this.editor.setText(result.editorText);
++							this.editor.setText(this.getEntrySubmittedCommandText(entryId) ?? result.editorText);
+ 						}
+ 						this.showStatus("Navigated to selected point");
+ 						void this.flushCompactionQueue({ willRetry: false });
+@@ -6200,6 +6232,7 @@ export class InteractiveMode {
+ 				},
+ 				initialSelectedId,
+ 				initialFilterMode,
++				(message) => this.getSubmittedCommandTextFor(message),
+ 			);
+ 			selector.onCopy = async (text) => {
+ 				if (!text) {
+diff --git a/packages/coding-agent/test/message-origin-rendering.test.ts b/packages/coding-agent/test/message-origin-rendering.test.ts
+index 81f973554..4ba7552eb 100644
+--- a/packages/coding-agent/test/message-origin-rendering.test.ts
++++ b/packages/coding-agent/test/message-origin-rendering.test.ts
+@@ -51,6 +51,8 @@ const controller = InteractiveMode.prototype as unknown as {
+ 	addMessageToChat(this: object, message: AgentMessage, options?: { populateHistory?: boolean }): void;
+ };
+ 
++const proto = InteractiveMode.prototype as unknown as Record<string, unknown>;
++
+ describe("message origin rendering", () => {
+ 	const harnesses: Harness[] = [];
+ 	afterEach(() => {
+@@ -315,8 +317,14 @@ describe("message origin rendering", () => {
+ 			outputPad: 1,
+ 			toolOutputExpanded: false,
+ 			session: { extensionRunner: { getMessageRenderer: () => undefined } },
+-			settingsManager: { getShowImages: () => false, getImageWidthCells: () => 60 },
++			settingsManager: {
++				getShowImages: () => false,
++				getImageWidthCells: () => 60,
++				getCollapseExpandedInput: () => true,
++			},
+ 			getUserMessageText: () => "human input",
++			getUserMessageDisplayText: proto.getUserMessageDisplayText,
++			getSubmittedCommandTextFor: proto.getSubmittedCommandTextFor,
+ 			getMarkdownThemeWithSettings: () => undefined,
+ 			getMarkdownTransformers: () => [],
+ 			editor: { addToHistory: history },
+diff --git a/packages/coding-agent/test/settings-manager.test.ts b/packages/coding-agent/test/settings-manager.test.ts
+index 49bdc5ef7..7e6ded575 100644
+--- a/packages/coding-agent/test/settings-manager.test.ts
++++ b/packages/coding-agent/test/settings-manager.test.ts
+@@ -427,6 +427,30 @@ describe("SettingsManager", () => {
+ 		});
+ 	});
+ 
++	describe("collapseExpandedInput", () => {
++		it("defaults to true", () => {
++			expect(SettingsManager.create(projectDir, agentDir).getCollapseExpandedInput()).toBe(true);
++		});
++
++		it("applies trusted project settings over user settings, but not untrusted ones", () => {
++			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ collapseExpandedInput: true }));
++			writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ collapseExpandedInput: false }));
++
++			expect(SettingsManager.create(projectDir, agentDir).getCollapseExpandedInput()).toBe(false);
++			expect(
++				SettingsManager.create(projectDir, agentDir, { projectTrusted: false }).getCollapseExpandedInput(),
++			).toBe(true);
++		});
++
++		it("persists the user setting", async () => {
++			const manager = SettingsManager.create(projectDir, agentDir);
++			manager.setCollapseExpandedInput(false);
++			await manager.flush();
++			expect(manager.getCollapseExpandedInput()).toBe(false);
++			expect(JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf-8")).collapseExpandedInput).toBe(false);
++		});
++	});
++
+ 	describe("httpIdleTimeoutMs", () => {
+ 		it("should default to 5 minutes", () => {
+ 			const manager = SettingsManager.create(projectDir, agentDir);
+diff --git a/packages/coding-agent/test/settings-selector.test.ts b/packages/coding-agent/test/settings-selector.test.ts
+index 920b7fad0..67d00ad20 100644
+--- a/packages/coding-agent/test/settings-selector.test.ts
++++ b/packages/coding-agent/test/settings-selector.test.ts
+@@ -148,6 +148,34 @@ describe("SettingsSelectorComponent", () => {
+ 		expect(onAutoCompactChange).not.toHaveBeenCalled();
+ 	});
+ 
++	it("toggles collapsed command display through its own callback", () => {
++		const onCollapseExpandedInputChange = vi.fn();
++		const onEnableSkillCommandsChange = vi.fn();
++		const config = {
++			collapseExpandedInput: true,
++			enableSkillCommands: true,
++			warnings: {},
++			defaultModel: "not set",
++			availableDefaultModels: [],
++			availableThinkingLevels: [],
++			modelThinkingLevels: {},
++			availableThemes: [],
++		} as unknown as SettingsConfig;
++		const callbacks = { onCollapseExpandedInputChange, onEnableSkillCommandsChange } as unknown as SettingsCallbacks;
++		const list = new SettingsSelectorComponent(config, callbacks).getSettingsList();
++		const items = (list as unknown as { items: Array<{ id: string; currentValue: string }> }).items;
++		const item = items.find((i) => i.id === "collapse-expanded-input");
++		expect(item?.currentValue).toBe("true");
++		expect(items.findIndex((i) => i.id === "collapse-expanded-input")).toBe(
++			items.findIndex((i) => i.id === "skill-commands") + 1,
++		);
++
++		list.selectItem("collapse-expanded-input");
++		list.handleInput("\r");
++		expect(onCollapseExpandedInputChange.mock.calls.flat()).toEqual([false]);
++		expect(onEnableSkillCommandsChange).not.toHaveBeenCalled();
++	});
++
+ 	it("keeps the Background compaction row adjacent to Auto-compact after all splices", () => {
+ 		// Reviewer finding: background compaction must land next to its master row,
+ 		// not at the bottom of a spliced list.
+diff --git a/packages/coding-agent/test/tree-selector.test.ts b/packages/coding-agent/test/tree-selector.test.ts
+index 15e2650c7..f305df4a9 100644
+--- a/packages/coding-agent/test/tree-selector.test.ts
++++ b/packages/coding-agent/test/tree-selector.test.ts
+@@ -354,6 +354,43 @@ describe("TreeSelectorComponent", () => {
+ 		});
+ 	});
+ 
++	describe("user message text resolver", () => {
++		test("uses resolved command text for preview, search, and copy", () => {
++			const entries = [
++				userMessage("user-1", null, "Review this code: src"),
++				assistantMessage("asst-1", "user-1", "done"),
++			];
++			const commandMessage = (entries[0] as SessionMessageEntry).message;
++			const selector = new TreeSelectorComponent(
++				buildTree(entries),
++				"user-1",
++				24,
++				() => {},
++				() => {},
++				undefined,
++				undefined,
++				undefined,
++				(message) => (message === commandMessage ? "/review a.ts" : undefined),
++			);
++			const list = selector.getTreeList();
++			let copied: string | undefined;
++			selector.onCopy = (text) => {
++				copied = text;
++			};
++
++			const rendered = stripVTControlCharacters(list.render(200).join("\n"));
++			expect(rendered).toContain("user: /review a.ts");
++			expect(rendered).not.toContain("Review this code");
++
++			selector.handleInput("\x18");
++			expect(copied).toBe("/review a.ts");
++
++			for (const char of "a.ts") selector.handleInput(char);
++			expect(list.getSelectedNode()?.entry.id).toBe("user-1");
++			expect(stripVTControlCharacters(list.render(200).join("\n"))).not.toContain("assistant: done");
++		});
++	});
++
+ 	describe("copy", () => {
+ 		test("copies the full selected message with ctrl+x", () => {
+ 			const message = `${"long message ".repeat(30)}\nsecond line`;
+diff --git a/packages/coding-agent/src/core/raw-input-text.ts b/packages/coding-agent/src/core/raw-input-text.ts
+new file mode 100644
+index 000000000..705fecac3
+--- /dev/null
++++ b/packages/coding-agent/src/core/raw-input-text.ts
+@@ -0,0 +1,22 @@
++import type { AgentMessage } from "@earendil-works/pi-agent-core";
++
++// The interactive command behind an expanded prompt-template message. Persisted as the
++// downstream-only `__raw_inputText` session entry field; the message content keeps the expansion.
++// Keyed by message identity: agent state, queues, events, and session entries share message objects.
++const rawInputTexts = new WeakMap<AgentMessage, string>();
++
++/** Return the value when it is a usable raw input text, otherwise undefined. */
++export function normalizeRawInputText(value: unknown): string | undefined {
++	return typeof value === "string" && value.length > 0 ? value : undefined;
++}
++
++/** Associate the raw interactive command with the message built from its expansion. */
++export function setRawInputText(message: AgentMessage, rawInputText: string | undefined): void {
++	const value = normalizeRawInputText(rawInputText);
++	if (value) rawInputTexts.set(message, value);
++}
++
++/** Raw interactive command recorded for a message, if its expansion was recorded. */
++export function getRawInputText(message: AgentMessage): string | undefined {
++	return rawInputTexts.get(message);
++}
+diff --git a/packages/coding-agent/src/modes/interactive/input-presentation.ts b/packages/coding-agent/src/modes/interactive/input-presentation.ts
+new file mode 100644
+index 000000000..2cacfad34
+--- /dev/null
++++ b/packages/coding-agent/src/modes/interactive/input-presentation.ts
+@@ -0,0 +1,12 @@
++import { parseSkillBlock } from "../../core/agent-session.ts";
++
++/**
++ * Command the user submitted for an expanded user message, or undefined when the text is not a
++ * recoverable expansion. Uses only stored data: the recorded raw command, else a stored skill block.
++ */
++export function getSubmittedCommandText(text: string, rawInputText: string | undefined): string | undefined {
++	if (rawInputText) return rawInputText;
++	const skillBlock = parseSkillBlock(text);
++	if (!skillBlock) return undefined;
++	return skillBlock.userMessage ? `/skill:${skillBlock.name} ${skillBlock.userMessage}` : `/skill:${skillBlock.name}`;
++}
+diff --git a/packages/coding-agent/test/interactive-input-presentation.test.ts b/packages/coding-agent/test/interactive-input-presentation.test.ts
+new file mode 100644
+index 000000000..fb0aad397
+--- /dev/null
++++ b/packages/coding-agent/test/interactive-input-presentation.test.ts
+@@ -0,0 +1,115 @@
++import { stripVTControlCharacters } from "node:util";
++import type { AgentMessage } from "@earendil-works/pi-agent-core";
++import { Container } from "@earendil-works/pi-tui";
++import { beforeAll, describe, expect, it, vi } from "vitest";
++import { setRawInputText } from "../src/core/raw-input-text.ts";
++import { SessionManager } from "../src/core/session-manager.ts";
++import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
++import { initTheme } from "../src/modes/interactive/theme/theme.ts";
++
++const proto = InteractiveMode.prototype as unknown as Record<string, (...args: never[]) => unknown>;
++const controller = InteractiveMode.prototype as unknown as {
++	addMessageToChat(this: object, message: AgentMessage, options?: { populateHistory?: boolean }): void;
++	getEntrySubmittedCommandText(this: object, entryId: string): string | undefined;
++	getUserMessageDisplayText(this: object, message: AgentMessage): string;
++};
++
++const SKILL_TEXT =
++	'<skill name="review" location="/x/SKILL.md">\nReferences are relative to /x.\n\nSkill body\n</skill>\n\nplease check';
++
++function userMessage(text: string, origin: "interactive" | "sdk" = "interactive", raw?: string): AgentMessage {
++	const message: AgentMessage = {
++		role: "user",
++		content: [{ type: "text", text }],
++		origin: origin === "interactive" ? { type: "interactive" } : { type: "sdk" },
++		timestamp: 1,
++	};
++	setRawInputText(message, raw);
++	return message;
++}
++
++function createHost(collapse: boolean, sessionManager = SessionManager.inMemory()) {
++	const history = vi.fn();
++	const host = {
++		chatContainer: new Container(),
++		outputPad: 1,
++		toolOutputExpanded: false,
++		sessionManager,
++		session: { extensionRunner: { getMessageRenderer: () => undefined } },
++		settingsManager: {
++			getShowImages: () => false,
++			getImageWidthCells: () => 60,
++			getCollapseExpandedInput: () => collapse,
++		},
++		getUserMessageText: proto.getUserMessageText,
++		getUserMessageDisplayText: proto.getUserMessageDisplayText,
++		getSubmittedCommandTextFor: proto.getSubmittedCommandTextFor,
++		getMarkdownThemeWithSettings: () => undefined,
++		getMarkdownTransformers: () => [],
++		editor: { addToHistory: history },
++	};
++	return { host, history };
++}
++
++function rendered(container: Container): string {
++	return container.render(100).map(stripVTControlCharacters).join("\n");
++}
++
++describe("collapsed expanded input presentation", () => {
++	beforeAll(() => initTheme("dark"));
++
++	it("shows and records the template command when enabled", () => {
++		const { host, history } = createHost(true);
++		controller.addMessageToChat.call(host, userMessage("Review this code: a.ts", "interactive", "/review a.ts"), {
++			populateHistory: true,
++		});
++		expect(rendered(host.chatContainer)).toContain("/review a.ts");
++		expect(rendered(host.chatContainer)).not.toContain("Review this code");
++		expect(history).toHaveBeenCalledWith("/review a.ts");
++	});
++
++	it("keeps the expanded body when disabled", () => {
++		const { host, history } = createHost(false);
++		controller.addMessageToChat.call(host, userMessage("Review this code: a.ts", "interactive", "/review a.ts"), {
++			populateHistory: true,
++		});
++		expect(rendered(host.chatContainer)).toContain("Review this code: a.ts");
++		expect(history).toHaveBeenCalledWith("Review this code: a.ts");
++	});
++
++	it("keeps the skill card in chat and uses the skill command for history", () => {
++		for (const collapse of [true, false]) {
++			const { host, history } = createHost(collapse);
++			controller.addMessageToChat.call(host, userMessage(SKILL_TEXT), { populateHistory: true });
++			expect(rendered(host.chatContainer)).toContain("[skill] review");
++			expect(rendered(host.chatContainer)).not.toContain("Skill body");
++			expect(history).toHaveBeenCalledWith(collapse ? "/skill:review please check" : SKILL_TEXT);
++		}
++	});
++
++	it("does not present non-interactive messages as commands", () => {
++		const { host } = createHost(true);
++		const message = userMessage(SKILL_TEXT, "sdk", "/review spoof");
++		expect(controller.getUserMessageDisplayText.call(host, message)).toBe(SKILL_TEXT);
++	});
++
++	it("resolves fork and tree refill text from the selected entry", () => {
++		const sessionManager = SessionManager.inMemory();
++		const templateId = sessionManager.appendMessage(
++			userMessage("Review this code: a.ts", "interactive", "/review a.ts") as Parameters<
++				SessionManager["appendMessage"]
++			>[0],
++		);
++		const plainId = sessionManager.appendMessage(
++			userMessage("hello") as Parameters<SessionManager["appendMessage"]>[0],
++		);
++		expect(sessionManager.getEntry(templateId)).toMatchObject({ __raw_inputText: "/review a.ts" });
++
++		const enabled = createHost(true, sessionManager).host;
++		expect(controller.getEntrySubmittedCommandText.call(enabled, templateId)).toBe("/review a.ts");
++		expect(controller.getEntrySubmittedCommandText.call(enabled, plainId)).toBeUndefined();
++
++		const disabled = createHost(false, sessionManager).host;
++		expect(controller.getEntrySubmittedCommandText.call(disabled, templateId)).toBeUndefined();
++	});
++});
+diff --git a/packages/coding-agent/test/suite/raw-input-text.test.ts b/packages/coding-agent/test/suite/raw-input-text.test.ts
+new file mode 100644
+index 000000000..59d03fabc
+--- /dev/null
++++ b/packages/coding-agent/test/suite/raw-input-text.test.ts
+@@ -0,0 +1,344 @@
++import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
++import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
++import { Type } from "typebox";
++import { afterEach, describe, expect, it } from "vitest";
++import type { ExtensionAPI } from "../../src/core/extensions/index.ts";
++import type { PromptTemplate } from "../../src/core/prompt-templates.ts";
++import { getRawInputText } from "../../src/core/raw-input-text.ts";
++import { type SessionEntry, SessionManager, type SessionMessageEntry } from "../../src/core/session-manager.ts";
++import { createSyntheticSourceInfo } from "../../src/core/source-info.ts";
++import { getSubmittedCommandText } from "../../src/modes/interactive/input-presentation.ts";
++import { createTestExtensionsResult, createTestResourceLoader } from "../utilities.ts";
++import { createHarness, getMessageText, type Harness, type HarnessOptions } from "./harness.ts";
++
++function template(name: string, content: string): PromptTemplate {
++	const filePath = `/virtual/${name}.md`;
++	return {
++		name,
++		description: name,
++		content,
++		filePath,
++		sourceInfo: createSyntheticSourceInfo(filePath, { source: "local", scope: "temporary", origin: "top-level" }),
++	};
++}
++
++const TEMPLATES = [
++	template("review", "Review this code: $1"),
++	template("same1", "Same body"),
++	template("same2", "Same body"),
++	template("noop", "/noop"),
++];
++
++function userEntries(entries: readonly SessionEntry[]): SessionMessageEntry[] {
++	return entries.filter(
++		(entry): entry is SessionMessageEntry => entry.type === "message" && entry.message.role === "user",
++	);
++}
++
++describe("__raw_inputText session metadata", () => {
++	const harnesses: Harness[] = [];
++	const tempDirs: string[] = [];
++
++	afterEach(() => {
++		while (harnesses.length > 0) harnesses.pop()?.cleanup();
++		while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
++	});
++
++	async function setup(options: HarnessOptions & { skillFile?: "present" | "missing" } = {}): Promise<Harness> {
++		const skillDir = join(tmpdir(), `pi-raw-input-${Date.now()}-${Math.random().toString(36).slice(2)}`);
++		mkdirSync(skillDir, { recursive: true });
++		tempDirs.push(skillDir);
++		const skillPath = join(skillDir, "SKILL.md");
++		if (options.skillFile !== "missing") writeFileSync(skillPath, "# Review skill\n\nSkill body.");
++		const extensionsResult = options.extensionFactories
++			? await createTestExtensionsResult(options.extensionFactories, skillDir)
++			: undefined;
++		const resourceLoader = {
++			...createTestResourceLoader(extensionsResult ? { extensionsResult } : undefined),
++			getPrompts: () => ({ prompts: TEMPLATES, diagnostics: [] }),
++			getSkills: () => ({
++				skills: [
++					{
++						name: "review",
++						description: "Review skill",
++						filePath: skillPath,
++						disableModelInvocation: false,
++						baseDir: skillDir,
++						sourceInfo: createSyntheticSourceInfo(skillPath, {
++							source: "local",
++							scope: "project",
++							origin: "top-level",
++							baseDir: skillDir,
++						}),
++					},
++				],
++				diagnostics: [],
++			}),
++		};
++		const { extensionFactories: _, skillFile: __, ...rest } = options;
++		const harness = await createHarness({ ...rest, resourceLoader });
++		harnesses.push(harness);
++		return harness;
++	}
++
++	it("records the full interactive template command on the entry, not in the model message", async () => {
++		const harness = await setup();
++		let modelText = "";
++		const seenAtMessageStart: Array<{ raw: string | undefined; persisted: number }> = [];
++		harness.session.subscribe((event) => {
++			if (event.type === "message_start" && event.message.role === "user") {
++				seenAtMessageStart.push({
++					raw: getRawInputText(event.message),
++					persisted: userEntries(harness.sessionManager.getEntries()).length,
++				});
++			}
++		});
++		harness.setResponses([
++			(context) => {
++				const user = context.messages.find((message) => message.role === "user");
++				modelText = user ? getMessageText(user) : "";
++				return fauxAssistantMessage("ok");
++			},
++		]);
++
++		await harness.session.prompt('/review "src/a b.ts"', { source: "interactive" });
++
++		expect(modelText).toBe("Review this code: src/a b.ts");
++		// The TUI sees the command at message_start, before the entry exists.
++		expect(seenAtMessageStart).toEqual([{ raw: '/review "src/a b.ts"', persisted: 0 }]);
++		const [entry] = userEntries(harness.sessionManager.getEntries());
++		expect(entry?.__raw_inputText).toBe('/review "src/a b.ts"');
++		expect(getMessageText(entry!.message)).toBe("Review this code: src/a b.ts");
++		expect(JSON.stringify(entry!.message)).not.toContain("__raw_inputText");
++	});
++
++	it("records metadata regardless of the presentation setting", async () => {
++		const harness = await setup({ settings: { collapseExpandedInput: false } });
++		harness.setResponses([fauxAssistantMessage("ok")]);
++		await harness.session.prompt("/review x", { source: "interactive" });
++		expect(userEntries(harness.sessionManager.getEntries())[0]?.__raw_inputText).toBe("/review x");
++	});
++
++	it.each([
++		["plain text", "hello there"],
++		["unknown command", "/missing arg"],
++		["template output identical to input", "/noop"],
++		["skill command", "/skill:review look at this"],
++	])("does not write the field for %s", async (_label, input) => {
++		const harness = await setup();
++		harness.setResponses([fauxAssistantMessage("ok")]);
++		await harness.session.prompt(input, { source: "interactive" });
++		const entries = userEntries(harness.sessionManager.getEntries());
++		expect(entries).toHaveLength(1);
++		expect("__raw_inputText" in entries[0]!).toBe(false);
++	});
++
++	it("does not write the field when the skill file cannot be read", async () => {
++		const harness = await setup({ skillFile: "missing" });
++		harness.setResponses([fauxAssistantMessage("ok")]);
++		await harness.session.prompt("/skill:review x", { source: "interactive" }).catch(() => {});
++		for (const entry of userEntries(harness.sessionManager.getEntries())) {
++			expect("__raw_inputText" in entry).toBe(false);
++		}
++	});
++
++	it("does not write the field for SDK input, extension-consumed commands, or rewritten input", async () => {
++		const commandRuns: string[] = [];
++		let api: ExtensionAPI | undefined;
++		const harness = await setup({
++			extensionFactories: [
++				(pi) => {
++					api = pi;
++					pi.registerCommand("testcmd", {
++						description: "t",
++						handler: async (args) => void commandRuns.push(args),
++					});
++					pi.on("input", (event) =>
++						event.text === "/review rewrite-me" ? { action: "transform", text: "/review rewritten" } : undefined,
++					);
++				},
++			],
++		});
++		harness.setResponses([fauxAssistantMessage("a"), fauxAssistantMessage("b"), fauxAssistantMessage("c")]);
++
++		await harness.session.prompt("/testcmd hi", { source: "interactive" });
++		await harness.session.sendUserMessage("/review sdk", { expandPromptTemplates: true });
++		await harness.session.prompt("/review rewrite-me", { source: "interactive" });
++		expect(api).toBeDefined();
++
++		expect(commandRuns).toEqual(["hi"]);
++		const entries = userEntries(harness.sessionManager.getEntries());
++		expect(entries.map((entry) => getMessageText(entry.message))).toEqual([
++			expect.stringMatching(/Review this code: sdk$/),
++			"Review this code: rewritten",
++		]);
++		for (const entry of entries) expect("__raw_inputText" in entry).toBe(false);
++	});
++
++	it("round-trips through JSONL and omits the key when absent", async () => {
++		const harness = await setup({
++			sessionManagerFactory: (dir) => SessionManager.create(dir, dir, { id: "raw-input-roundtrip" }),
++		});
++		harness.setResponses([fauxAssistantMessage("a"), fauxAssistantMessage("b")]);
++		await harness.session.prompt("/review src/x.ts", { source: "interactive" });
++		await harness.session.prompt("plain", { source: "interactive" });
++
++		const file = harness.sessionManager.getSessionFile()!;
++		const lines = readFileSync(file, "utf8").trim().split("\n");
++		const raw = lines.filter((line) => line.includes("__raw_inputText"));
++		expect(raw).toHaveLength(1);
++		expect(JSON.parse(raw[0]!).__raw_inputText).toBe("/review src/x.ts");
++		expect(lines.join("\n")).not.toMatch(/"__raw_inputText":(null|"")/);
++
++		const reopened = SessionManager.open(file, harness.tempDir);
++		const [template, plain] = userEntries(reopened.getEntries());
++		expect(template?.__raw_inputText).toBe("/review src/x.ts");
++		expect(getRawInputText(template!.message)).toBe("/review src/x.ts");
++		expect(getMessageText(template!.message)).toBe("Review this code: src/x.ts");
++		expect(getRawInputText(plain!.message)).toBeUndefined();
++
++		// Fork copies keep the field.
++		const forkFile = reopened.createBranchedSession(template!.id);
++		const forked = SessionManager.open(forkFile!, harness.tempDir);
++		expect(userEntries(forked.getEntries())[0]?.__raw_inputText).toBe("/review src/x.ts");
++	});
++
++	it("ignores invalid stored metadata", async () => {
++		const harness = await setup({
++			sessionManagerFactory: (dir) => SessionManager.create(dir, dir, { id: "raw-input-invalid" }),
++		});
++		harness.setResponses([fauxAssistantMessage("a"), fauxAssistantMessage("b")]);
++		await harness.session.prompt("first", { source: "interactive" });
++		await harness.session.prompt("second", { source: "interactive" });
++		const file = harness.sessionManager.getSessionFile()!;
++		const invalid: unknown[] = [123, ""];
++		const lines = readFileSync(file, "utf8")
++			.trim()
++			.split("\n")
++			.map((line) => {
++				const entry = JSON.parse(line);
++				if (entry.type === "message" && entry.message.role === "user") entry.__raw_inputText = invalid.shift();
++				return JSON.stringify(entry);
++			});
++		writeFileSync(file, `${lines.join("\n")}\n`);
++
++		const reopened = SessionManager.open(file, harness.tempDir);
++		const messages: AgentMessage[] = userEntries(reopened.getEntries()).map((entry) => entry.message);
++		expect(messages.map((message) => getRawInputText(message))).toEqual([undefined, undefined]);
++		expect(messages.map((message) => getMessageText(message))).toEqual(["first", "second"]);
++	});
++
++	it("keeps queued commands with identical expansions matched by identity", async () => {
++		let release: () => void = () => {};
++		const released = new Promise<void>((resolve) => {
++			release = resolve;
++		});
++		const waitTool: AgentTool = {
++			name: "wait",
++			label: "Wait",
++			description: "Wait",
++			parameters: Type.Object({}),
++			execute: async () => {
++				await released;
++				return { content: [{ type: "text", text: "done" }], details: {} };
++			},
++		};
++		const harness = await setup({ tools: [waitTool] });
++		const toolStarted = new Promise<void>((resolve) => {
++			harness.session.subscribe((event) => {
++				if (event.type === "tool_execution_start") resolve();
++			});
++		});
++		harness.setResponses([
++			fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
++			fauxAssistantMessage("a"),
++			fauxAssistantMessage("b"),
++			fauxAssistantMessage("c"),
++		]);
++
++		const run = harness.session.prompt("start", { source: "interactive" });
++		await toolStarted;
++		await harness.session.prompt("/same1", { streamingBehavior: "followUp", source: "interactive" });
++		await harness.session.prompt("/same2", { streamingBehavior: "followUp", source: "interactive" });
++		await harness.session.followUp("/same1", undefined, { source: "sdk" });
++
++		const queued = harness.session.getQueuedInputs().followUp;
++		expect(queued.map((message) => getRawInputText(message))).toEqual(["/same1", "/same2", undefined]);
++
++		release();
++		await run;
++		await harness.session.agent.waitForIdle();
++
++		const entries = userEntries(harness.sessionManager.getEntries()).filter((entry) =>
++			getMessageText(entry.message).endsWith("Same body"),
++		);
++		expect(entries.map((entry) => entry.__raw_inputText)).toEqual(["/same1", "/same2", undefined]);
++	});
++
++	it("TUI draft retrieval keeps identity, filtering, and the SDK text API", async () => {
++		let release: () => void = () => {};
++		const released = new Promise<void>((resolve) => {
++			release = resolve;
++		});
++		const waitTool: AgentTool = {
++			name: "wait",
++			label: "Wait",
++			description: "Wait",
++			parameters: Type.Object({}),
++			execute: async () => {
++				await released;
++				return { content: [{ type: "text", text: "done" }], details: {} };
++			},
++		};
++		const harness = await setup({ tools: [waitTool] });
++		const toolStarted = new Promise<void>((resolve) => {
++			harness.session.subscribe((event) => {
++				if (event.type === "tool_execution_start") resolve();
++			});
++		});
++		harness.setResponses([
++			fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
++			fauxAssistantMessage("a"),
++			fauxAssistantMessage("b"),
++		]);
++
++		const run = harness.session.prompt("start", { source: "interactive" });
++		await toolStarted;
++		await harness.session.prompt("/review a", { streamingBehavior: "steer", source: "interactive" });
++		await harness.session.followUp("/review sdk", undefined, { source: "sdk" });
++
++		const drafts = harness.session.takeInteractiveDraftMessages();
++		expect(drafts.steering.map((message) => getRawInputText(message))).toEqual(["/review a"]);
++		expect(drafts.followUp).toEqual([]);
++		expect(harness.session.getQueuedInputs().followUp).toHaveLength(1);
++
++		await harness.session.prompt("/review b", { streamingBehavior: "steer", source: "interactive" });
++		expect(harness.session.takeInteractiveDrafts().steering).toEqual(["Review this code: b"]);
++
++		release();
++		await run;
++		await harness.session.agent.waitForIdle();
++	});
++});
++
++describe("getSubmittedCommandText", () => {
++	const skill = (body: string, user?: string) =>
++		`<skill name="review" location="/x/SKILL.md">\nReferences are relative to /x.\n\n${body}\n</skill>${user === undefined ? "" : `\n\n${user}`}`;
++
++	it("prefers the recorded raw command", () => {
++		expect(getSubmittedCommandText("Review this code: a", "/review a")).toBe("/review a");
++	});
++
++	it("rebuilds skill commands from stored skill XML", () => {
++		expect(getSubmittedCommandText(skill("Body"), undefined)).toBe("/skill:review");
++		expect(getSubmittedCommandText(skill("Body", "line 1\nline 2"), undefined)).toBe("/skill:review line 1\nline 2");
++	});
++
++	it("returns undefined for plain text and malformed skill-like text", () => {
++		expect(getSubmittedCommandText("hello", undefined)).toBeUndefined();
++		expect(getSubmittedCommandText('<skill name="review">unterminated', undefined)).toBeUndefined();
++	});
++});
