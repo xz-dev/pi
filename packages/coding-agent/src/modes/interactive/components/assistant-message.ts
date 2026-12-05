@@ -7,6 +7,7 @@ import {
 	Markdown,
 	type MarkdownTheme,
 	MouseRegion,
+	sliceByColumn,
 	Spacer,
 	stripTerminalSequences,
 	Text,
@@ -412,6 +413,11 @@ export class AssistantMessageComponent extends Container {
 				addVisibleChild(
 					new MouseRegion(thinkingComponent, (event) => {
 						if (event.type !== "click" || event.button !== "left") return undefined;
+						const row = thinkingComponent.render(event.width)[event.y];
+						if (!row) return undefined;
+						// Include the whole grapheme under the pointer, even on the second cell of a wide glyph.
+						const prefix = sliceByColumn(stripTerminalSequences(row), 0, event.x + 1);
+						if (visibleWidth(prefix.trimEnd()) <= event.x) return undefined;
 						this.thinkingVisibilityOverrides.set(runIndex, !expanded);
 						if (this.lastMessage) this.updateContent(this.lastMessage);
 						return { handled: true };
