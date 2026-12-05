@@ -116,16 +116,16 @@ function renderText(component: { render(width: number): readonly string[] }, wid
 	return stripAnsi(component.render(width).join("\n"));
 }
 
-function clickRow(component: AssistantMessageComponent, needle: string, width = 80) {
+function clickRow(component: AssistantMessageComponent, needle: string, width = 80, x = 1, handled = true) {
 	const lines = component.render(width);
 	const y = lines.findIndex((line) => stripAnsi(line).includes(needle));
 	expect(y).toBeGreaterThanOrEqual(0);
 	const event: TuiMouseEvent = {
 		type: "click",
 		button: "left",
-		x: 1,
+		x,
 		y,
-		screenX: 1,
+		screenX: x,
 		screenY: y,
 		width,
 		height: lines.length,
@@ -134,7 +134,7 @@ function clickRow(component: AssistantMessageComponent, needle: string, width = 
 		ctrl: false,
 		clickCount: 1,
 	};
-	expect(component.handleMouse(event)?.handled).toBe(true);
+	expect(component.handleMouse(event)?.handled ?? false).toBe(handled);
 }
 
 describe("thinking preview display", () => {
@@ -392,6 +392,22 @@ describe("thinking preview display", () => {
 		expect(renderText(ctx.streamingComponent)).not.toContain("Thinking...");
 		// thinking_end keeps the identical rolling tail row.
 		expect(renderText(ctx.streamingComponent)).toContain("new first↩ new tail");
+	});
+
+	test.each(["collapsed", "preview"] as const)("only thinking glyphs toggle a %s run in either direction", (mode) => {
+		const component = new AssistantMessageComponent(
+			fauxAssistantMessage([{ type: "thinking", thinking: "猫 a\n\nend" }]),
+			mode,
+		);
+		const folded = mode === "preview" ? "猫 a↩ end" : "Thinking...";
+		clickRow(component, folded, 24, 0, false); // Left margin.
+		clickRow(component, folded, 24, 23, false); // Unpainted row tail.
+		clickRow(component, folded, 24, 2); // Second cell of 猫 in the preview.
+		expect(renderText(component, 24)).not.toContain(folded);
+		clickRow(component, "猫 a", 24, 3, false); // Space between words.
+		clickRow(component, "end", 24, 4, false); // First blank after a shorter Markdown row.
+		clickRow(component, "猫 a", 24, 2);
+		expect(renderText(component, 24)).toContain(folded);
 	});
 
 	test("preview shows newlines as inline marks on one row and clips the oldest text", () => {
