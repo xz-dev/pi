@@ -87,7 +87,12 @@ control.on("data", data => {
  else {
   const fs = require("node:fs");
   fs.appendFileSync(cleanupRelease + ".requested", "cancel\\n");
-  fs.watchFile(cleanupRelease, {interval:20}, stat => { if (stat.size) finish(); });
+  // The parent may release cleanup as soon as it sees .requested, before a watcher could attach.
+  const poll = setInterval(() => {
+   if (!fs.existsSync(cleanupRelease)) return;
+   clearInterval(poll);
+   finish();
+  }, 20);
  }
 });
 control.on("end", () => process.exit(0));
