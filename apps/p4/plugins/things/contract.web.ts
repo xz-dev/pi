@@ -1,0 +1,300 @@
+// The things plugin's contract for web facets (target §5): `thingPage`, `workspacePage` and `pluginTitle`
+// (`thing-page.ts`), apps (`appView`, `apps.ts`), a target's path rows (`path-rows.ts`), the view host
+// (`view-host.ts`), the hooks a kind's views use (`useThing`, `useWorkspace`; `useAction`, `useErrorText`,
+// `useMessageText`; `useNames`; making a thing, `useMakeIn`), and the types they take (`ThingViewProps`, `MakeProps`).
+// The page components' tokens (`Settings`, `WhatIsHere`, `WhoIsHere`, `AddThing`, `Invite`, `ShareAndTicks`,
+// `ManageDialog`, `FromLabel`, `SettingsButton`, `SheetFrame`, `PersonDetails`, `MoveDialog`, `MovedNotice`), moving a
+// workspace's drop rule, drag helper and options (`move-drop.ts`, `move-drag.ts`, `move-options.ts`), the list hooks
+// and Who may's (`lists-page.ts`, `who-may-page.ts`), a kind's parts embedded (`thing-part.ts`), the views' order
+// (`use-view-order.ts`), which app draws (`pickApp`, `keepsApp`, `app-order.ts`) and whether a component renders
+// inside a hosted view (`hosted-view-scope.ts`). Tokens, data and hooks only: the base bundle carries this file
+// (`/v1/web` re-exports it); the components behind the tokens are the things plugin's web facet's (`web.tsx`), so a
+// live apply of the plugin changes them on every open page.
+
+import { BACKGROUND_CONTEXT, type Context, type Contract, type P4Principal } from "@earendil-works/p4/v1";
+import { defineComponent, type OnPiece, type Target, useHost } from "@earendil-works/p4/v1/web";
+import { type ReactNode, useCallback, useState } from "react";
+import type { Party } from "./contract.ts";
+import { type MakeFields, makeThrough } from "./held-make.ts";
+import type { AnyKind, ThingKind } from "./kind.ts";
+import type { ListOf } from "./lists-page.ts";
+import type { PageShown } from "./page-view.ts";
+import { useErrorText } from "./texts.ts";
+import { Workspace } from "./workspace.ts";
+
+export { type AppPick, keepsApp, pickApp, pickHomeApp } from "./app-order.ts";
+export {
+	type AppProps,
+	Apps,
+	type AppView,
+	appView,
+	type RegisteredApp,
+	type RegisteredApps,
+} from "./apps.ts";
+export { compareNames, matchesWords } from "./fold.ts";
+export type { MakeProps } from "./hooks.ts";
+export { useHostedRoute } from "./hosted-route.ts";
+export { InHostedView, useHostedView } from "./hosted-view-scope.ts";
+export {
+	type ListFrom,
+	type ListOf,
+	type ListScreen,
+	type PagedHold,
+	useAgentsPicker,
+	useArchived,
+	useDescendants,
+	useLinkable,
+	useLocate,
+	useManagedThings,
+	usePeople,
+	usePicker,
+	useSelection,
+	useThings,
+	type WholeHold,
+} from "./lists-page.ts";
+export {
+	type DraggedWorkspace,
+	type DragProps,
+	useWorkspaceDrag,
+	type WorkspaceDrag,
+	type WorkspaceDropTarget,
+} from "./move-drag.ts";
+export { type MoveDrop, type MoveDropArgs, useMoveDrop } from "./move-drop.ts";
+export { type MoveOffer, type MoveOfferArgs, type MoveOption, MoveOptions, moveOption } from "./move-options.ts";
+export { type Names, useAgentName, useNames } from "./names.ts";
+export { type PageHoldEntry, PageHolds, pageHold } from "./page-holds.ts";
+export { type PageContent, PageHostBinding, type PageShown, usePageView } from "./page-view.ts";
+export { type PathRows, usePathRows } from "./path-rows.ts";
+export { useGroup, useMe, usePerson } from "./people-page.ts";
+export { messageOf, useErrorText, useMessageText } from "./texts.ts";
+export { type InterfaceHold, useThingAs } from "./thing-as-page.ts";
+export {
+	headingOf,
+	type InterfaceHeading,
+	InterfaceHeadings,
+	type InterfaceView,
+	type InterfaceViewProps,
+	type InterfaceViewSet,
+	InterfaceViews,
+	interfaceHeading,
+	interfaceViews,
+	type PluginTitle,
+	PluginTitles,
+	pluginTitle,
+	type ThingHold,
+	type ThingPage,
+	type ThingPageParts,
+	ThingPages,
+	type ThingSettingsProps,
+	type ThingTarget,
+	type ThingView,
+	type ThingViewProps,
+	thingPage,
+	useThing,
+	useWorkspace,
+	type WorkspaceKindView,
+	type WorkspacePage,
+	type WorkspacePageParts,
+	WorkspacePages,
+	workspacePage,
+} from "./thing-page.ts";
+export { KindMake, type KindMakeProps, ThingPart, type ThingPartProps } from "./thing-part.ts";
+export { type Shown, useViewChoices, useViewOrder, type ViewChoice, type ViewPick } from "./use-view-order.ts";
+export { useOpenWorkspace, useViewHost, type ViewHost, ViewHostProvider } from "./view-host.ts";
+export {
+	type GroupViewProps,
+	groupView,
+	type PersonViewProps,
+	personView,
+	type WorkspaceView,
+	type WorkspaceViewProps,
+	workspaceView,
+} from "./views.ts";
+export { useWhoMay, type WhoMayHold, type WhoMayParties } from "./who-may-page.ts";
+
+/** What `HostedView` takes: the target, the view (an id its host resolved), its piece, and where its changes go. */
+export type HostedViewProps = {
+	readonly target: Target;
+	readonly view: string;
+	readonly piece: readonly string[];
+	readonly onPiece: OnPiece;
+};
+
+/**
+ * Shows a registered view of `target` as a hosted part (target §18, §21): hands it its piece and receives each change.
+ * A view not offered to this reader shows "Not available"; no app is applied inside it.
+ */
+export const HostedView = defineComponent<HostedViewProps>("things.hosted-view");
+
+/** The page host: renders what `usePageView()` decided (the chrome's frame calls the hook once and renders this). */
+export const PageView = defineComponent<{ readonly page: PageShown }>("things.page-view");
+
+/** What a sheet frame shows: its title, its content, and what a dismissal asks of its owner. */
+export type SheetFrameProps = {
+	readonly title: string;
+	/** A dismissal (Escape, the close button, the backdrop, a swipe): the owner closes its sheet, `sheet.close()`. */
+	readonly onClose: () => void;
+	readonly children: ReactNode;
+};
+
+/**
+ * The frame every sheet and dialog draws in: Elanor's modal from 48rem of the viewport, a full-screen drawer below
+ * (target §18). Its owner opens and closes it through `useSheet` and renders it while its sheet is open.
+ */
+export const SheetFrame = defineComponent<SheetFrameProps>("things.sheet-frame");
+
+/** A workspace, or a thing as seen from a workspace: what the generic Settings view shows. */
+export type SettingsTarget =
+	| { readonly kind: "workspace"; readonly workspace: string }
+	| { readonly kind: "thing"; readonly workspace: string; readonly thing: string };
+
+/** The generic Settings view of a workspace or a thing (target §18). */
+export const Settings = defineComponent<{ readonly target: SettingsTarget }>("things.settings");
+
+/** Things here and from above, with their switches and the workspace's default; `of` narrows them to a kind. */
+export const WhatIsHere = defineComponent<{ readonly workspace: string; readonly of?: ListOf }>("things.what-is-here");
+
+/** People here and from above, with their switches, Take out, Invite, Make group and Add. */
+export const WhoIsHere = defineComponent<{ readonly workspace: string }>("things.who-is-here");
+
+/** What an add made or linked: a thing, or a workspace right below. */
+export type Added = "thing" | "workspace";
+
+/**
+ * The add dialog: make what `makes` offers, or link what may be linked; `of` narrows both to a kind or interface;
+ * `part` is the one it opens on (Make by default). Done, `onAdded` gets the new id and whether it is a thing (made or
+ * linked) or a workspace (made right below).
+ */
+export const AddThing = defineComponent<{
+	readonly workspace: string;
+	readonly of?: ListOf;
+	readonly part?: "make" | "link";
+	readonly onAdded: (made: string, what: Added) => void;
+	readonly onClose: () => void;
+}>("things.add-thing");
+
+/** What `MoveDialog` moves and where it starts. */
+export type MoveDialogProps = {
+	/** The workspace it is right below now (where `moveWorkspace` is called). */
+	readonly parent: string;
+	readonly workspace: string;
+	/** Its workspace kind (a row's `kind`): what `madeIn` and the options are read by. */
+	readonly kind: string;
+	/** The destination chosen already (a drop's), else none. */
+	readonly to?: string;
+	/** After the move committed (and its options' steps ran), with where it went. */
+	readonly onMoved?: (to: string) => void;
+	readonly onClose: () => void;
+};
+
+/**
+ * Moving a workspace, in a sheet (target §8): a destination picked level by level, what the move would take, the
+ * kinds' options, and Move.
+ */
+export const MoveDialog = defineComponent<MoveDialogProps>("things.move-dialog");
+
+/**
+ * What a drop that moved a workspace at once says, with its Undo, for a few seconds or until the page navigates (a
+ * stand-in until Elanor has a toast). The app places it.
+ */
+export const MovedNotice = defineComponent<{
+	/** The moved workspace's name and its destination's, as the app shows them. */
+	readonly name: string;
+	readonly toName: string;
+	readonly onUndo: () => void;
+	readonly onDone: () => void;
+}>("things.moved-notice");
+
+/** The invite dialog: an optional note, member or guest, uses, expiry, an optional group; the link to copy. */
+export const Invite = defineComponent<{ readonly workspace: string; readonly onClose: () => void }>("things.invite");
+
+/** Which party lines Who may shows (all by default). */
+export type PartyKind = Party["kind"];
+
+/** The Who may table of `thing` in `workspace` (the workspace itself when `thing` is it), as a table or cards. */
+export const ShareAndTicks = defineComponent<{
+	readonly workspace: string;
+	readonly thing: string;
+	readonly layout?: "table" | "cards";
+	readonly ticks?: readonly string[];
+	readonly parties?: readonly PartyKind[];
+}>("things.share-and-ticks");
+
+/** What is here, or the Share dialog of one thing (its Who may), in a sheet. */
+export const ManageDialog = defineComponent<
+	{ readonly workspace: string; readonly onClose: () => void } & (
+		| { readonly part: "what" }
+		| { readonly part: "share"; readonly thing: string }
+	)
+>("things.manage-dialog");
+
+/**
+ * Where something comes from: "set here" (`from` null), else "from Coding", the workspace above (on the reader's own
+ * path: its name is theirs to see).
+ */
+export const FromLabel = defineComponent<{ readonly from: string | null }>("things.from-label");
+
+/**
+ * A person's details as they and the owners see them (target §10, §18): their name (with Rename for themself), the
+ * owner flag and their groups; nothing for anyone else. The person page and `/me` show it.
+ */
+export const PersonDetails = defineComponent<{ readonly person: string }>("things.person-details");
+
+/** A gear that opens `workspace`'s Settings through the nearest view host. */
+export const SettingsButton = defineComponent<{ readonly workspace: string }>("things.settings-button");
+
+/** A view's calls: whether any of them runs, and the text of the last failure as the person reads it. */
+export type Action = {
+	/** Whether a call `run` started is still out: true until the last of overlapping calls ends. */
+	readonly pending: boolean;
+	readonly error: string | undefined;
+	/** Runs `call` (from an event handler, never during a render); its failure is kept as `error`, never thrown. */
+	run(call: (context: Context) => Promise<unknown>): void;
+};
+
+/** A view's call state and its `run`. */
+export function useAction(): Action {
+	const errorText = useErrorText();
+	// The calls still out: the first of two overlapping calls to end leaves the other pending.
+	const [running, setRunning] = useState(0);
+	const [error, setError] = useState<string | undefined>(undefined);
+	const run = useCallback(
+		(call: (context: Context) => Promise<unknown>) => {
+			setRunning((count) => count + 1);
+			setError(undefined);
+			call(BACKGROUND_CONTEXT)
+				.catch((failure: unknown) => setError(errorText(failure)))
+				.finally(() => setRunning((count) => count - 1));
+		},
+		[errorText],
+	);
+	return { pending: running > 0, error, run };
+}
+
+/**
+ * Makes a thing of `Kind` in `workspace` as the signed-in person, through `Workspace.makeThing` (target §8): only a
+ * kind their `makes` there offers at the make's commit, the input checked on the server. The input is typed by the
+ * kind. Answers its id; refused for an ordinary reason (no Make there, the input refused) with the refusal.
+ */
+export type MakeIn = <C extends Contract, I, F>(
+	workspace: string,
+	Kind: ThingKind<C, I, F>,
+	args: MakeFields<NoInfer<I>>,
+	context: Context,
+) => Promise<{ readonly thing: string }>;
+
+/** `makeIn` (see `MakeIn`): holds the workspace for the call and releases it after. */
+export function useMakeIn(): MakeIn {
+	const host = useHost<P4Principal>();
+	return useCallback(
+		async (workspace: string, Kind: AnyKind, args: MakeFields<unknown>, context: Context) => {
+			const ref = await host.get(Workspace, { workspace }, context);
+			try {
+				return await makeThrough(ref, Kind, args, context);
+			} finally {
+				ref.release();
+			}
+		},
+		[host],
+	);
+}
