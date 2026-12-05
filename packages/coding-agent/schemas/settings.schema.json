@@ -538,6 +538,13 @@
         }
       }
     },
+    "disabledBackgroundToolCalls": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Exact registered tool names that must stay in the foreground. Cannot be combined with backgroundToolCalls; when neither is set, every callable tool may run in the background."
+    },
     "doubleEscapeAction": {
       "anyOf": [
         {
