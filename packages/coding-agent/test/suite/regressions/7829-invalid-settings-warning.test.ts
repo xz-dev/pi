@@ -42,13 +42,13 @@ describe("issue #7829 invalid settings warning", () => {
 					.startupRecoveryWillRun,
 				session: harness.session,
 				keybindings: { getLoadError: () => undefined },
+				checkForPackageUpdates: vi.fn().mockResolvedValue([]),
+				checkTmuxKeyboardSetup: vi.fn().mockResolvedValue(undefined),
+				maybeWarnAboutAnthropicSubscriptionAuth: vi.fn(),
 				sessionManager: harness.sessionManager,
 				editor: { getText: () => "" },
 				pendingUserInputs: [],
 				compactionQueuedMessages: [],
-				checkForPackageUpdates: vi.fn().mockResolvedValue([]),
-				checkTmuxKeyboardSetup: vi.fn().mockResolvedValue(undefined),
-				maybeWarnAboutAnthropicSubscriptionAuth: vi.fn(),
 				getUserInput: vi.fn().mockRejectedValue(idle),
 			};
 			const run = (InteractiveMode.prototype as unknown as { run(this: typeof context): Promise<void> }).run;
