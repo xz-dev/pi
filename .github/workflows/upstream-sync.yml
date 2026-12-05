@@ -108,7 +108,9 @@ jobs:
             +refs/heads/patch/prompt-invocation-cards:refs/remotes/origin/patch/prompt-invocation-cards \
             +refs/heads/patch/plugin-dependency-updates:refs/remotes/origin/patch/plugin-dependency-updates \
             +refs/heads/patch/long-turn-runner:refs/remotes/origin/patch/long-turn-runner \
-            +refs/heads/patch/process-ownership:refs/remotes/origin/patch/process-ownership
+            +refs/heads/patch/process-ownership:refs/remotes/origin/patch/process-ownership \
+            +refs/heads/patch/distribution-retry-defaults:refs/remotes/origin/patch/distribution-retry-defaults \
+            +refs/heads/patch/distribution-default-settings:refs/remotes/origin/patch/distribution-default-settings
 
           # Driver source: the replay script comes
           # from the reviewed ci snapshot, never from a stale generated-main
@@ -171,6 +173,8 @@ jobs:
             plugin-dependency-updates \
             long-turn-runner \
             process-ownership \
+            distribution-retry-defaults \
+            distribution-default-settings \
           ; do
             rebuild_args+=(--patch "$ref=$(git rev-parse "origin/patch/$ref")")
           done
