@@ -359,21 +359,44 @@ describe("planContinuation", () => {
 				content: "another trailing output",
 				display: true,
 			},
+			modelChange("model-1", "plugin-message"),
 			{
 				type: "custom",
 				id: "plugin-state",
-				parentId: "plugin-message",
+				parentId: "model-1",
 				timestamp: new Date().toISOString(),
 				customType: "state",
 				data: { trailing: true },
 			},
+			modelChange("model-2", "plugin-state"),
 		];
 
+		const withoutModelChanges = planContinuation({
+			branchEntries: [...branch.slice(0, 4), { ...branch[5]!, parentId: "plugin-message" }],
+			recoveryTimestamp: 123,
+		});
 		const plan = planContinuation({ branchEntries: branch, recoveryTimestamp: 123 });
+		expect(plan).toEqual({ ...withoutModelChanges, expectedLeafId: "model-2" });
 		expect(plan.kind).toBe("interrupted_assistant");
 		expect(plan.anchorEntryId).toBe("user-1");
-		expect(plan.expectedLeafId).toBe("plugin-state");
 		expect(plan.partialAssistantText).toBe("partial");
+	});
+
+	test("trailing model selection does not bypass assistant or tool safety checks", () => {
+		const user = userMessage("user-1", null, "retry me");
+		const model = modelChange("selection", "last");
+		const complete = assistantEntry("last", user.id, fauxAssistantMessage("done", { stopReason: "stop" }));
+		const malformed = assistantEntry(
+			"last",
+			user.id,
+			fauxAssistantMessage([fauxToolCall("broken", {}, { id: "" })], { stopReason: "aborted" }),
+		);
+		expectRejection("assistant_eof", () =>
+			planContinuation({ branchEntries: [user, complete, model], recoveryTimestamp: 123 }),
+		);
+		expectRejection("malformed_tool_call", () =>
+			planContinuation({ branchEntries: [user, malformed, model], recoveryTimestamp: 123 }),
+		);
 	});
 
 	test("rejects an orphan tool result", () => {
