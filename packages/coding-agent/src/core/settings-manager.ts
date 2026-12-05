@@ -8,6 +8,7 @@ import lockfile from "proper-lockfile";
 import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
 import { normalizePath, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
+import { DISTRIBUTION_PACKAGES } from "./distribution-packages.ts";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS, parseHttpIdleTimeoutMs } from "./http-dispatcher.ts";
 import { SETTINGS_DEFAULTS } from "./settings-defaults.ts";
 import type {
@@ -166,6 +167,8 @@ export type SettingsScope = "global" | "project";
 
 export interface SettingsManagerCreateOptions {
 	projectTrusted?: boolean;
+	/** Host-provided package fallbacks, not part of the stored settings. */
+	distributionPackages?: readonly PackageSource[];
 }
 
 export interface SettingsStorage {
@@ -293,6 +296,8 @@ export class SettingsManager {
 	private lastValidGlobalBackgroundToolCalls: BackgroundToolCallsSettings = {};
 	private lastValidProjectBackgroundToolCalls: BackgroundToolCallsSettings = {};
 
+	readonly distributionPackages: readonly PackageSource[];
+
 	private constructor(
 		storage: SettingsStorage,
 		initialGlobal: Settings,
@@ -302,7 +307,9 @@ export class SettingsManager {
 		initialErrors: SettingsError[] = [],
 		projectTrusted = true,
 		settingsPaths: SettingsPaths = {},
+		distributionPackages: readonly PackageSource[] = [],
 	) {
+		this.distributionPackages = distributionPackages;
 		this.storage = storage;
 		this.globalSettings = initialGlobal;
 		this.projectSettings = initialProject;
@@ -328,6 +335,15 @@ export class SettingsManager {
 			global: join(resolvedAgentDir, "settings.json"),
 			project: join(resolvedCwd, CONFIG_DIR_NAME, "settings.json"),
 		});
+	}
+
+	/** Open the CLI settings with the release's implicit package inventory. */
+	static createForDistribution(
+		cwd: string,
+		agentDir: string,
+		options: Pick<SettingsManagerCreateOptions, "projectTrusted"> = {},
+	): SettingsManager {
+		return SettingsManager.create(cwd, agentDir, { ...options, distributionPackages: DISTRIBUTION_PACKAGES });
 	}
 
 	/** Create a SettingsManager from an arbitrary storage backend */
@@ -361,6 +377,7 @@ export class SettingsManager {
 			initialErrors,
 			projectTrusted,
 			settingsPaths,
+			options.distributionPackages,
 		);
 	}
 
@@ -1227,9 +1244,15 @@ export class SettingsManager {
 		return [...(this.settings.packages ?? [])];
 	}
 
-	setPackages(packages: PackageSource[]): void {
-		this.globalSettings.packages = packages;
-		this.markModified("packages");
+	setPackages(packages: PackageSource[] | undefined, disabledPackages?: string[]): void {
+		if (packages !== undefined) {
+			this.globalSettings.packages = packages;
+			this.markModified("packages");
+		}
+		if (disabledPackages !== undefined) {
+			this.globalSettings.disabledPackages = disabledPackages;
+			this.markModified("disabledPackages");
+		}
 		this.save();
 	}
 
@@ -1358,7 +1381,7 @@ export class SettingsManager {
 	}
 
 	getClearOnShrink(): boolean {
-		// Settings takes precedence, then env var, then default false
+		// Settings takes precedence, then the legacy environment flag, then the distribution default.
 		if (this.settings.terminal?.clearOnShrink !== undefined) {
 			return this.settings.terminal.clearOnShrink;
 		}
