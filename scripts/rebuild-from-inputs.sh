@@ -863,7 +863,8 @@ run_replay() {
 
 	if [[ -z "$STOP_BEFORE" && "$DIAGNOSTIC" -eq 0 ]]; then
 		CURRENT_STEP=openspec
-		merge_squash openspec "merge openspec branch"
+		# Archived specs keep recorded diffs, including their original trailing whitespace.
+		merge_squash openspec "merge openspec branch" skip-check
 	fi
 
 	integrate_lockfile
