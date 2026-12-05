@@ -436,6 +436,28 @@ test("a second replay of the same vector reports the marker already recorded", (
 	}
 });
 
+test("complete vector skip checks the openspec marker before merging", () => {
+	const fixture = buildFixture();
+	const order = readFileSync(SCRIPT, "utf8").match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
+	const args = [
+		"--upstream", fixture.upstream,
+		"--ci", fixture.ci,
+		"--openspec", fixture.upstream,
+		...order.flatMap(name => ["--patch", `${name}=${fixture.upstream}`]),
+	];
+	const marker = execFileSync("bash", [SCRIPT, "--print-marker", ...args], { encoding: "utf8" });
+	const message = join(fixture.dir, "marker.txt");
+	writeFileSync(message, marker);
+	fixture.run(`git commit --allow-empty -F ${message}`);
+	fixture.run("git branch -f main HEAD");
+	const { out, target } = replay(fixture, args, { diagnostic: false });
+	try {
+		assert.match(out, /skipping rebuild/);
+	} finally {
+		cleanup(fixture, target);
+	}
+});
+
 test("--print-inputs and --print-marker resolve current refs from a source repo", () => {
 	// A fixture source with every PATCH_ORDER ref as a local branch, so the test
 	// does not depend on the remote-tracking refs of whichever checkout runs it.
