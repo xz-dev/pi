@@ -41,7 +41,8 @@ else
 	echo "Unpinned system Rust for $target: $PI_XZ_UNPINNED_RUST"
 fi
 npm ci --ignore-scripts --include=dev
-npm run hydrate:model-data
+# The release workflow transfers the SHA-scoped input artifact with the checkout; never hydrate remotely here.
+node scripts/release-model-input.mjs install .artifacts/release-model-input
 npm run build:offline
 node scripts/prepare-github-release.mjs --out "$work/candidate" --skip-build --platform "$target"
 version=$(node -p 'require(process.argv[1]).distributionVersion' "$work/candidate/release-manifest.json")

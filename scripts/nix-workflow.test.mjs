@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -127,8 +127,14 @@ test("every native runner builds and smokes the flake before publication", () =>
 	assert.equal(build.needs, "flake");
 	assert.equal(build.if, undefined, "a skipped or failed flake job must skip every build");
 	assert.equal(build.strategy["fail-fast"], false);
+	assert.equal(build.strategy.matrix, "${{ fromJSON(needs.flake.outputs.matrix) }}");
+	assert.equal(nix.jobs.flake.outputs.matrix, "${{ steps.matrix.outputs.build }}");
+	assert.match(step("flake", "Select native build runners").run, /github\.event_name == 'pull_request' && 'non-macos' \|\| 'all'/);
+	const matrix = (scope) => JSON.parse(execFileSync(process.execPath, [join(import.meta.dirname, "ci-platform-matrix.mjs"), "nix", scope], { encoding: "utf8" }).trim().slice("build=".length)).include;
+	const all = matrix("all");
+	assert.deepEqual(matrix("non-macos"), all.slice(0, 2));
 	assert.deepEqual(
-		build.strategy.matrix.include.map(({ runner, system }) => [runner, system]),
+		all.map(({ runner, system }) => [runner, system]),
 		[
 			["ubuntu-latest", "x86_64-linux"],
 			["ubuntu-24.04-arm", "aarch64-linux"],
