@@ -1577,8 +1577,12 @@ export class DefaultPackageManager implements PackageManager {
 		const passthrough = candidates.filter((candidate) => candidate.target === undefined);
 		const registry = candidates.filter((candidate) => candidate.target !== undefined);
 		if (registry.length === 0) return { confirmed: passthrough, uncertain: [] };
-		if (isOfflineModeEnabled() || !existsSync(join(installRoot, "bun.lock"))) {
+		if (isOfflineModeEnabled()) {
 			return { confirmed: passthrough, uncertain: registry };
+		}
+		if (!existsSync(join(installRoot, "bun.lock"))) {
+			// Without a text lock there are no hidden lock constraints for the preflight to prove.
+			return { confirmed: candidates, uncertain: [] };
 		}
 
 		let temporaryRoot: string | undefined;
