@@ -984,13 +984,20 @@ test("complete vectors require the process ownership owner", () => {
 test("native workflow gate binds daemon metadata to build targets and keeps Darwin red control", () => {
 	const workflow = readFileSync(join(ROOT, ".github/workflows/env.yml"), "utf8");
 	const builds = readFileSync(join(ROOT, ".github/workflows/env-daemons.yml"), "utf8");
+	assert.ok(builds.includes("matrix: ${{ fromJSON(needs.platform-matrix.outputs.build) }}"));
+	assert.ok(workflow.includes("matrix: ${{ fromJSON(needs.platform-matrix.outputs.native) }}"));
+	const generated = execFileSync(process.execPath, [join(ROOT, "scripts/ci-platform-matrix.mjs"), "all"], {
+		encoding: "utf8",
+	});
+	const buildTargets = JSON.parse(generated.split("\n").find((line) => line.startsWith("build=")).slice(6)).include;
+	const nativeTargets = JSON.parse(generated.split("\n").find((line) => line.startsWith("native=")).slice(7)).include;
 	for (const [name, target] of [
 		["linux-x64", "x86_64-unknown-linux-musl"], ["linux-arm64", "aarch64-unknown-linux-musl"],
 		["darwin-x64", "x86_64-apple-darwin"], ["darwin-arm64", "aarch64-apple-darwin"],
 		["windows-x64", "x86_64-pc-windows-msvc"], ["windows-arm64", "aarch64-pc-windows-msvc"],
 	]) {
-		assert.ok(builds.includes(`target: ${target}, name: ${name}`));
-		assert.ok(workflow.includes(`name: ${name} }`));
+		assert.ok(buildTargets.some((row) => row.target === target && row.name === name), `missing daemon ${name}`);
+		assert.ok(nativeTargets.some((row) => row.name === name), `missing native test for ${name}`);
 	}
 	assert.ok(workflow.includes("PI_ENV_DAEMON_TARGET: ${{ matrix.name }}"));
 	assert.ok(workflow.includes("PI_ENV_DAEMON_TARGET: darwin-arm64"));
