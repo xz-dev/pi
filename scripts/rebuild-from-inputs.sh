@@ -151,6 +151,8 @@ PATCH_ORDER=(
 	plugin-dependency-updates
 	long-turn-runner
 	process-ownership
+	distribution-retry-defaults
+	distribution-default-settings
 )
 
 # Dependent chains: the descendant patch must keep the predecessor patch tip
@@ -190,6 +192,8 @@ CHAIN_EDGES=(
 	collapse-expanded-input:prompt-invocation-cards
 	prompt-invocation-cards:long-turn-runner
 	compact-input-dock:responsive-selectors
+	ws-retry-jitter:distribution-retry-defaults
+	async-compaction:distribution-default-settings
 )
 
 print_marker() {
