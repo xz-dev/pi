@@ -8,7 +8,7 @@ import { parse } from "yaml";
 const root = join(import.meta.dirname, "..");
 const workflow = (file) => parse(readFileSync(join(root, ".github/workflows", file), "utf8"));
 const matrix = (scope) => Object.fromEntries(
-	execFileSync(process.execPath, [join(import.meta.dirname, "ci-platform-matrix.mjs"), "env", scope], { encoding: "utf8" })
+	execFileSync(process.execPath, [join(import.meta.dirname, "ci-platform-matrix.mjs"), scope], { encoding: "utf8" })
 		.trim().split("\n").map((line) => {
 			const [key, value] = line.split(/=(.*)/s, 2);
 			return [key, JSON.parse(value)];
