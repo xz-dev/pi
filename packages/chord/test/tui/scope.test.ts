@@ -1,8 +1,8 @@
 // Tests of `TuiScope` (slice 11 §4, decision "Slice 11, P9"): references held for a component, watchables and
 // registries followed, one `changed` callback for every change, everything released at `dispose`, and the host's page
 // state shared by every scope (decision "Tutorial gaps" (1)), and messages in the host's language, a change redrawing
-// (decision "Messages and languages in the app kit"), and an optimistic value shown while a call is pending (decision
-// "A call's answer follows its state").
+// (decision "Messages and languages in the app kit"), an optimistic value shown while a call is pending (decision
+// "A call's answer follows its state"), and a reference read while live (`live`, slice 15 §1.5).
 
 import { describe, expect, it } from "vitest";
 import { BACKGROUND_CONTEXT as context } from "../../src/context/index.ts";
@@ -20,6 +20,8 @@ import {
 } from "../../src/index.ts";
 import { NO_TRANSLATIONS } from "../../src/surfaces/translations.ts";
 import { TuiScope } from "../../src/tui/scope.ts";
+import { Desk, desk, expectCollected } from "../support.ts";
+import { waitFor } from "../wait-for.ts";
 
 const Notes = local("test.notes", {
 	version: 1,
@@ -98,6 +100,66 @@ describe("a component's scope", () => {
 		expect(read()).toBeUndefined();
 		scope.dispose();
 		await h.close(context);
+	});
+});
+
+describe("a scope's live reference (slice 15 §1.5)", () => {
+	it("reads it while live and while it rebinds; a change of its grant calls changed, once per state", async () => {
+		const { client, admit } = await desk();
+		let changes = 0;
+		const scope = new TuiScope(client, () => changes++);
+		const held = scope.hold(Desk, {});
+		const live = scope.live(held);
+		expect(live()).toBeUndefined();
+		await until(() => live() === held);
+		expect(held.write).toBeUndefined();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		const before = changes;
+		// Another allowed value while it is held: loading (still read: it was live), then live with `write`.
+		await admit("editor");
+		await until(() => live()?.write !== undefined);
+		await live()!.write!("edited", context);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		// One watch of the reference's state, whoever asked for it: a redraw per state.
+		expect(changes - before).toBe(2);
+		await admit("none");
+		await until(() => held.state.value.kind === "failed");
+		expect(live()).toBeUndefined();
+		scope.dispose();
+		expect(live()).toBeUndefined();
+	});
+
+	it("follows a reference the scope does not hold, until dispose", async () => {
+		const { client, admit } = await desk();
+		let changes = 0;
+		const scope = new TuiScope(client, () => changes++);
+		const held = client.hold(Desk, {}, context);
+		const live = scope.live(held);
+		await until(() => held.state.value.kind === "live");
+		const before = changes;
+		await admit("editor");
+		await until(() => live()?.write !== undefined && changes > before);
+		scope.dispose();
+		const after = changes;
+		await admit("reader");
+		await until(() => held.write === undefined && held.state.value.kind === "live");
+		expect(changes).toBe(after);
+		held.release();
+		expect(live()).toBeUndefined();
+	});
+
+	it("keeps no reference its holder released, while the scope lives (GC)", async () => {
+		const { client } = await desk();
+		const scope = new TuiScope(client, () => {});
+		const released = await (async () => {
+			const held = client.hold(Desk, {}, context);
+			const live = scope.live(held);
+			await until(() => live() === held);
+			held.release();
+			return new WeakRef(held);
+		})();
+		await expectCollected(released);
+		scope.dispose();
 	});
 });
 
@@ -263,5 +325,20 @@ describe("a scope's messages", () => {
 		hostLanguage(h).set(createLanguage("en", NO_TRANSLATIONS, () => {}));
 		expect(changes).toBe(1);
 		await h.close(context);
+	});
+});
+
+describe("live after a link drop before a redraw (review round 2, Sol 5)", () => {
+	it("returns the reference loading again after it was live, though no redraw read it live", async () => {
+		const { client, server } = await desk();
+		const scope = new TuiScope(client, () => {});
+		const held = scope.hold(Desk, {});
+		const live = scope.live(held);
+		await waitFor(async () => expect(await (() => held.state.value.kind)()).toBe("live"));
+		await server.close(context);
+		await waitFor(async () => expect(await (() => held.state.value.kind)()).toBe("loading"));
+		expect(live()).toBe(held);
+		scope.dispose();
+		await client.close(context);
 	});
 });

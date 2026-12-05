@@ -194,6 +194,31 @@ export class KeyedMember<S extends Schema = Schema, K extends KindShape | undefi
 	}
 }
 
+/** The argument schemas of a `queries` member's named queries, by query name. */
+export type QueryArguments = { readonly [query: string]: Schema };
+
+/**
+ * A `queries` member's declaration (slice 14 §3.1): named queries over one of the object's tables, each with the
+ * schema of its arguments, whose rows are values of `item`; only in `local` contracts.
+ */
+export class QueriesMember<I extends Schema = Schema, A extends QueryArguments = QueryArguments> {
+	readonly item: I;
+	readonly args: A;
+
+	constructor(item: I, args: A) {
+		this.item = item;
+		this.args = args;
+	}
+}
+
+/**
+ * Declares a `queries` member of a `local` contract: the named queries other objects on the host may read, each
+ * with its argument schema (part of the fingerprint). The handle of `self.queries(...)` implements it.
+ */
+export function queries<I extends Schema, const A extends QueryArguments>(item: I, args: A): QueriesMember<I, A> {
+	return new QueriesMember(item, args);
+}
+
 /**
  * Declares a keyed state member of a `local` contract: documents of `schema` by string key, or with `key` (a host kind)
  * by address of that kind (a host-keyed document handle implements it), each watchable.
@@ -221,12 +246,49 @@ export class EventDeclaration<S extends Schema = Schema> {
 
 /**
  * Declares an event member of a `local` contract, as `keyed(schema)` marks a keyed member: JSON values of `schema` the
- * object emits, delivered once to the references bound to it, never kept (a remote contract lists them under a
- * variant's `events`).
+ * object emits, delivered once to the references bound to it, never kept (a remote contract lists them under its
+ * `events`).
  */
 export function event<S extends Schema>(schema: S): EventDeclaration<S> {
 	return new EventDeclaration(schema);
 }
+
+/**
+ * A followed state member's declaration (ERNDL-1242; decisions 138, 141): a state schema whose member has a value, and
+ * runs the reads behind it, only while some holder follows it (a watch, `self.on`, a hold that follows it, a derive
+ * someone follows). Made by `listOf(Row)` and `whileFollowed(schema)`; only a state member takes it.
+ */
+export class Followed<S extends Schema = Schema> {
+	readonly schema: S;
+	/** Tells it apart from the other declarations that wrap a schema (`keyed(...)`, `event(...)`) in the types. */
+	readonly followed = true;
+
+	constructor(schema: S) {
+		this.schema = schema;
+	}
+}
+
+/**
+ * Marks a state member followed (decision 141): its value exists on a holder only while something follows it there,
+ * and the reads its implementation declares run only then; for members costly to keep live. `listOf(Row)` implies it.
+ */
+export function whileFollowed<S extends Schema>(schema: S): Followed<S> {
+	return new Followed(schema);
+}
+
+/** A list member's value: the rows its holder loaded, and whether rows may follow them (design §11, "Lists"). */
+export type ListOf<T> = { rows: T[]; moreAfter: boolean };
+
+/**
+ * Declares a list member (decision 138): its value is `{ rows, moreAfter }` of `row`, and it is followed
+ * (`whileFollowed`). A `self.list` value may back only a followed member.
+ */
+export function listOf<T>(row: Schema<T>): Followed<Schema<ListOf<T>>> {
+	return new Followed(obj({ rows: arr(row), moreAfter: bool() }) as Schema<ListOf<T>>);
+}
+
+/** A state member's schema without its `listOf`/`whileFollowed` mark. */
+export type StateSchemaOf<T> = T extends Followed<infer S> ? S : T;
 
 /** Declares a method: `method()`, `method(args)`, `method(args, result)` or `method(undefined, result)`. */
 export function method(): Method<NullSchema, NullSchema>;

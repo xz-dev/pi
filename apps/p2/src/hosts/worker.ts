@@ -1,8 +1,9 @@
 // Session worker host: one process per running session, forked by the server's workers component. Its host sits at the
 // session's address on the session's Chord store (`<data>/sessions/<id>/store.sqlite`), connected to the server over
 // IPC, and loads the worker facets the server shipped beside the core facet, which owns the session's Durable Harness
-// (its records in that store), and the kit's `Files` over the session's files. It records telemetry in memory (its host's,
-// Durable's and pi-ai's spans and metrics) and sends it to the server's store every second, as Chord's kit worker does.
+// (its records in that store), and the kit's `Files` over the session's files. While settings.json's `telemetry` is on
+// (`WorkerInit.telemetry`), it records telemetry in memory (its host's, Durable's and pi-ai's spans and metrics) and
+// sends it to the server's store every second, as Chord's kit worker does; off, its host uses Chord's NOOP adapter.
 
 import { setTimeout as sleep } from "node:timers/promises";
 import { isChordError } from "@earendil-works/chord";
@@ -13,6 +14,7 @@ import { sendWorkerTelemetry, TelemetryRecorder } from "@earendil-works/chord/te
 import { workerMain } from "@earendil-works/chord/workers/child";
 import { registerLazyBedrockProvider } from "@earendil-works/pi-ai/lazy-bedrock-provider";
 import { registerLazyOAuthFlows } from "@earendil-works/pi-ai/lazy-oauth";
+import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { backupConfigured } from "../runtime/backup.ts";
 import { createHost, hostErrorText } from "../runtime/chord.ts";
 import { configureFetch } from "../runtime/fetch.ts";
@@ -24,6 +26,7 @@ import {
 	HarnessHost,
 	HarnessNative,
 	Liveness,
+	PluginLoad,
 	SessionLocation,
 	spawnLocation,
 	type WorkerInit,
@@ -58,12 +61,12 @@ workerMain(
 		const store = await openHostStore(dir, { outbox: backupConfigured() }, context);
 		onClose(() => store.close(BACKGROUND_CONTEXT));
 		const scope = crypto.randomUUID();
-		const recorder = new TelemetryRecorder(() => scope, TELEMETRY_QUEUE);
+		const recorder = init.telemetry ? new TelemetryRecorder(() => scope, TELEMETRY_QUEUE) : undefined;
 		const host = createHost({
 			address,
 			principal: HOST,
 			store,
-			telemetry: recorder,
+			...(recorder === undefined ? {} : { telemetry: recorder }),
 			principalAttributes,
 			// Large parts (a conversation's view) leave deflated; the server relays them as they are.
 			compression: nodeCompression,
@@ -82,7 +85,8 @@ workerMain(
 		host.connect(parent, { principal: SERVER, trusted: true }, context);
 		// Where the session works: the spawn location, then each in-place relocation (the Harness's `relocate`).
 		const location = new SessionLocation(spawnLocation(init.values.session));
-		await plugins.load(
+		const load = new PluginLoad();
+		const report = await plugins.load(
 			host,
 			{
 				kind: "worker",
@@ -95,6 +99,8 @@ workerMain(
 							location,
 							store,
 							(fn, rootContext) => host.root(fn, rootContext),
+							await createNodePhotonImages(),
+							load,
 							recorder,
 						),
 					},
@@ -104,16 +110,25 @@ workerMain(
 			},
 			context,
 		);
+		// A plugin left out (its build or evaluation failed, its setup threw) is named in the session's log: what it
+		// contributes is missing in this worker (its tools, sections, or the model configuration).
+		for (const { plugin, error } of report.failed)
+			console.error(
+				`p2 plugins: ${plugin} failed to load in this worker: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		load.loaded(report.failed.map(({ plugin }) => plugin));
 		// Held after the load (a host holds nothing before). Closers run in reverse: this one before the host closes, the
 		// last spans and partial metrics sent while the link is up, for at most a second.
-		const sender = sendWorkerTelemetry(host, recorder, context);
-		const timer = setInterval(() => void sender.send(false), TELEMETRY_SEND_MS);
-		timer.unref();
-		onClose(async () => {
-			clearInterval(timer);
-			await Promise.race([sender.send(true), sleep(TELEMETRY_SEND_MS, undefined, { ref: false })]);
-			sender.stop();
-		});
+		if (recorder !== undefined) {
+			const sender = sendWorkerTelemetry(host, recorder, context);
+			const timer = setInterval(() => void sender.send(false), TELEMETRY_SEND_MS);
+			timer.unref();
+			onClose(async () => {
+				clearInterval(timer);
+				await Promise.race([sender.send(true), sleep(TELEMETRY_SEND_MS, undefined, { ref: false })]);
+				sender.stop();
+			});
+		}
 		// A Harness that cannot open fails the worker (its error, with Retry), as an unknown root model does: at its first
 		// failed attempt (`get` would retry it until its ready timeout, the start meanwhile hanging).
 		const harnessHost = host.hold(HarnessHost, {}, context);

@@ -10,12 +10,12 @@ import type { TelemetryContext } from "@earendil-works/pi-telemetry";
 import { BACKGROUND_CONTEXT, type Context, withAbortSignal } from "../context/index.ts";
 import type { Principal } from "../data/index.ts";
 import { createHost, type Host, type HostError, type PluginFacet, type PluginFailure } from "../host/index.ts";
-import type { Link } from "../link/index.ts";
+import type { Link, PartLimits } from "../link/index.ts";
 import { type ConnectionState, keepConnected, type LoopEnvironment, type SocketEvents } from "./connection.ts";
 import type { MessagesReport } from "./language.ts";
 import { LoadedFacets, type SetEntry } from "./loaded.ts";
 import { type ClientModules, evaluateRegistered, type RegisteredScript } from "./registered.ts";
-import type { ScriptEntry, ScriptSet, ScriptsContract } from "./scripts.ts";
+import type { ScriptEntry, ScriptSet, ScriptsContract, ScriptsState } from "./scripts.ts";
 
 /**
  * What a client reports: its host's errors, plugins left out at a load or kept old at a reload, a failed update, a
@@ -49,16 +49,18 @@ export type ClientOptions<P extends Principal> = {
 	readonly core: readonly PluginFacet<P>[];
 	/** Opens one socket to the server and its link; the socket reports to `events`. */
 	readonly open: (events: SocketEvents) => Link;
+	/** The limits per part of what arrives from the server (default: an untrusted link's, 16 MiB on the wire). */
+	readonly limits?: PartLimits;
 	/** Fetches a plugin's script of a set (at its `url`), which registers itself. */
 	readonly fetchScript: (entry: ScriptEntry) => Promise<RegisteredScript>;
 	/**
-	 * The server's current base bundle hash, asked before each reconnect (`undefined`: unknown, try again): another one
-	 * means this client is outdated (a new protocol comes with a new base bundle).
+	 * The server's current base bundle hash, asked at each reconnect beside the next attempt (`undefined`: unknown, try
+	 * again): another one means this client is outdated (a new protocol comes with a new base bundle).
 	 */
 	readonly serverBase: () => Promise<string | undefined>;
 	/** This client's code is outdated: the app starts it over (a page reloads); the loop has stopped. */
 	readonly outdated: () => void;
-	/** Asked before each reconnect; `false` stops the loop (a guest's ended share). */
+	/** Asked at each reconnect, beside the next attempt; `false` stops the loop (a guest's ended share). */
 	readonly canRetry?: () => Promise<boolean>;
 	readonly onConnection?: (state: ConnectionState) => void;
 	/** The plugins' stylesheets (a page's; a terminal has none). */
@@ -71,7 +73,7 @@ export type ClientOptions<P extends Principal> = {
 	readonly telemetry?: (incarnation: () => string) => TelemetryContext;
 	/**
 	 * Whether the client follows the scripts object (new sets applied, another base `outdated`, the server's base asked
-	 * before each reconnect): yes by default; `false` for a static client (a page built offline and served elsewhere).
+	 * at each reconnect): yes by default; `false` for a static client (a page built offline and served elsewhere).
 	 */
 	readonly follow?: boolean;
 	readonly onError: (error: ClientError) => void;
@@ -134,7 +136,7 @@ export async function startClient<P extends Principal>(options: ClientOptions<P>
 }
 
 /**
- * Keeps `host`'s parent link to the server, asking `serverBase` and `canRetry` before every reconnect; `onState` hears
+ * Keeps `host`'s parent link to the server, asking `serverBase` and `canRetry` at every reconnect; `onState` hears
  * each state after the app's `onConnection`.
  */
 function connect<P extends Principal>(
@@ -143,12 +145,17 @@ function connect<P extends Principal>(
 	serverBase: () => Promise<string | undefined>,
 	onState: (state: ConnectionState) => void,
 ): { stop(): void } {
-	return keepConnected({
+	const loop = keepConnected({
 		open: (events) => {
 			// The loop and the host both follow the link's close; a link has one close listener.
 			const link = new SharedClose(options.open(events));
 			// A client's parent is the server; the principal only labels the link (a client serves no remote types).
-			host.connect(link, { principal: { kind: "server" } as unknown as P }, BACKGROUND_CONTEXT);
+			const principal = { kind: "server" } as unknown as P;
+			host.connect(
+				link,
+				options.limits === undefined ? { principal } : { principal, limits: options.limits },
+				BACKGROUND_CONTEXT,
+			);
 			return link;
 		},
 		onState: (state) => {
@@ -158,6 +165,8 @@ function connect<P extends Principal>(
 		canRetry: async () => {
 			const base = await serverBase();
 			if (base !== undefined && base !== options.base) {
+				// Stopped first, as `outdated` promises: an attempt made meanwhile ends with it.
+				loop.stop();
 				options.outdated();
 				return false;
 			}
@@ -165,6 +174,7 @@ function connect<P extends Principal>(
 		},
 		environment: options.environment,
 	});
+	return loop;
 }
 
 /** A link whose close several follow (the host and the connection loop): each listener added runs once it closes. */
@@ -253,15 +263,22 @@ class Updates<P extends Principal> {
 		for (const script of options.initial) if (!left.has(script.plugin)) this.#scripts.set(script.plugin, script);
 	}
 
-	/** Holds the scripts object and applies every set it shows, the first included (a reconnect's snapshot too). */
+	/**
+	 * Holds the scripts object and applies every set it shows, the first included (a reconnect's snapshot too). While
+	 * the server's surface still builds (a client reconnecting to a restarted server holds that first) there is nothing
+	 * to apply; its first set follows as a frame.
+	 */
 	async follow(context: Context): Promise<void> {
 		const held = this.#host.hold(this.#options.scripts, {}, context);
 		this.#release = () => held.release();
-		const watch = await held.set.watch(withAbortSignal(this.#abort.signal, context));
-		// The set shown when the watch began (a set published before it, while the client started, is no frame).
-		void this.#take(watch.value as ScriptSet, context);
+		const watch = await held.scripts.watch(withAbortSignal(this.#abort.signal, context));
+		// What was shown when the watch began (a set published before it, while the client started, is no frame).
+		const first = watch.value as ScriptsState;
+		if (first.kind === "built") void this.#take(first.set, context);
 		watch.start(async (call, ctx) => {
-			if (call.kind === "value") await this.#take(call.value as ScriptSet, ctx);
+			if (call.kind !== "value") return;
+			const state = call.value as ScriptsState;
+			if (state.kind === "built") await this.#take(state.set, ctx);
 		});
 	}
 

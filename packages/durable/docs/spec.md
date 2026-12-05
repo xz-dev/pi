@@ -375,7 +375,10 @@ type SubmissionDraft = {
       readonly whenBusy?: "steer" | "followUp" | "reject";
       /** `reject`: an idle conversation rejects the input with `ConversationIdle` (section 6). */
       readonly whenIdle?: "reject";
-      readonly entry?: never;
+      /** `keep`: a conversation abort or abort cascade leaves the input queued (section 6). */
+      readonly onAbort?: "withdraw" | "keep";
+      /** Place the input as this entry (`{ kind, data? }`); default `pi.user` without data; the kind must not start with `pi.`. */
+      readonly entry?: InputEntry;
     }
   | {
       readonly type: "write";
@@ -730,7 +733,7 @@ interface Conversation {
   readonly id: ConversationId;
   submit(submission: SubmissionDraft, context: Context): Promise<Submission>;
   /** Admit inside the caller's commit, with the same rules; stored with that commit (section 6). */
-  submit(tx: Tx, submission: SubmissionDraft): Promise<SubmissionId>;
+  admit(tx: Tx, submission: SubmissionDraft): Promise<SubmissionId>;
   /** Resolved with the current registry snapshot and settings. */
   agent(context: Context): Promise<Agent>;
   /** `configure()` in its own commit. */
@@ -1093,7 +1096,7 @@ watch. An idle wait does not guarantee placement of queued passive writes.
 `abortTask()` commits `abortRequested`, then signals and joins the active run;
 the scheduler then starts the abort invocation and marks the foreground-owned
 subtree in its next reconcile commit (section 5.4). `Conversation.abort()` withdraws queued
-input submissions, marks non-background tasks selected by ordinary ownership
+input submissions (except `onAbort: "keep"` ones, section 6), marks non-background tasks selected by ordinary ownership
 traversal, signals them, and resolves only after that scope is ordinarily idle.
 Passive writes and background subtrees survive. Conversation idle means no live
 non-background task selected from that conversation. Harness idle applies the
@@ -1993,7 +1996,7 @@ Table rules:
 - Any table read after the first table write throws `ReadAfterWrite`.
 - Document access and read-your-writes remain available after table writes.
 - Creation methods return their created ID/record; callers do not read it back.
-- `Conversation.submit(tx, draft)` and `ConversationHandle.submit(tx, draft)`
+- `Conversation.admit(tx, draft)` and `ConversationHandle.admit(tx, draft)`
   come before the commit's first table write, another admission's included;
   otherwise they throw `ReadAfterWrite`, whether or not the admission would read
   a table (section 6). `tx.signal()` reads the task record and follows the same
@@ -2561,7 +2564,8 @@ created there after the cascade. Deriving the marks in their own commit
 keeps them out of the owner's commit, which may already have written the tasks
 involved. Every conversation the cascade reaches is treated like
 `Conversation.abort()`: its queued input submissions become `unanswered` with
-reason `aborted` and leave its inbox, while queued writes stay. The cascade starts
+reason `aborted` and leave its inbox, except `onAbort: "keep"` inputs, while
+queued writes stay. The cascade starts
 below the cancelled task, so that task's own conversation keeps its queue.
 Held outcomes `failed`, `faulted`, `orphaned`, and `aborted` record the same
 durable cancellation intent as an abort mark; `completed` does not. Conversation
@@ -2974,7 +2978,7 @@ interface SignalToken<T> {
 type SignalKey<T> = { readonly signal: string; readonly key: string; readonly "~value"?: T };
 
 /** A key's state: the value delivered under it, or expired because its sleep's deadline came first. */
-type SignalState<T> = { readonly value: T } | { readonly expired: true };
+type SignalState<T> = { readonly kind: "value"; readonly value: T } | { readonly kind: "expired" };
 
 type SignalResult = "delivered" | "duplicate" | "invalid" | "closed" | "not_found";
 
@@ -3002,7 +3006,7 @@ in order, returns:
 The task need not sleep on the key yet: a value delivered while it runs, or
 sleeps on other keys, is kept, and a later sleep on that key wakes at once.
 `delivered` means durably accepted, not consumed: the task may end without
-waiting on the key. Like `submit(tx)`, `tx.signal()` comes before the commit's
+waiting on the key. Like `admit(tx)`, `tx.signal()` comes before the commit's
 first table write and throws `ReadAfterWrite` after it, and its result is
 provisional until the commit is stored. `Harness.signal()` runs it in a commit
 of its own (section 2.2). Neither checks who calls it.
@@ -3074,7 +3078,7 @@ const AskPerson = defineTask<{ question: string }, { phase: "ask" } | { phase: "
       ),
     answered: async (_task, runtime, context) => {
       const state = await runtime.readSignal(Answer, "answer", context); // { value } when answered, { expired } after the deadline
-      const text = state !== undefined && "value" in state ? state.value.text : undefined;
+      const text = state?.kind === "value" ? state.value.text : undefined;
       return runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: { text } } }), context);
     },
   },
@@ -3095,8 +3099,8 @@ wait in the built-in inbox document, an ordered list of tagged items:
 
 ```ts
 type InboxItem =
-  /** `entry` is the input's `InputEntry` (`kind` and optional `data`), present when given. */
-  | { readonly id: SubmissionId; readonly mode: "steer" | "followUp"; readonly content: UserInput; readonly entry?: InputEntry }
+  /** `entry` is the input's `InputEntry` (`kind` and optional `data`), present when given; `onAbort` only as `keep`. */
+  | { readonly id: SubmissionId; readonly mode: "steer" | "followUp"; readonly content: UserInput; readonly entry?: InputEntry; readonly onAbort?: "keep" }
   /** `entry` is the write's `EntryDraft`, stored as plain JSON. */
   | { readonly id: SubmissionId; readonly mode: "write"; readonly entry: JsonObject };
 
@@ -3179,9 +3183,9 @@ for its after-run tasks is busy, so such an input queues there; it starts the
 next run when that run ends, as every item queued behind a final answer does. An idle input queues with
 mode `steer` when `whenBusy` is `steer` and `followUp` otherwise.
 
-`Conversation.submit(tx, draft)` runs the same admission inside the caller's
+`Conversation.admit(tx, draft)` runs the same admission inside the caller's
 commit instead of one of its own and returns the submission's ID; a task or tool
-does so through `ConversationHandle.submit(tx, draft)` in its own commit. The
+does so through `ConversationHandle.admit(tx, draft)` in its own commit. The
 Harness supplies the clock, queue modes, the `pi.durable.submit` span (same
 parent, links, and trace carrier as `submit(draft, context)`), and the request
 for progress a started run needs. The admission's writes, a started run
@@ -3235,7 +3239,14 @@ selected before the new input.
 A `Submission` waits until `done` or `unanswered`; abort withdraws only a still-
 queued submission, reports `already_placed` for a placed input, and reports
 `settled` for any terminal submission. Conversation abort withdraws queued
-steer/follow-up submissions but keeps writes for later placement.
+steer/follow-up submissions but keeps writes for later placement, and keeps
+inputs submitted with `onAbort: "keep"`: they stay queued as after a failed run
+under `afterFailedRun: "keep"`, so the next input or queued write places them
+and its run answers them. It is for input its sender cannot take back, such as
+another agent's message, which a person's Stop must not drop. `Submission.abort()`
+withdraws a kept input too: it is the explicit withdrawal, and a host that must
+empty the queue withdraws kept inputs with it. Run failures follow
+`afterFailedRun` alone.
 
 Boundary selection is deterministic by item ID, with the settings'
 `steeringMode` and `followUpMode` (section 2.2), read at each boundary on the
@@ -3347,8 +3358,8 @@ type HookRegistration = { readonly task: string; readonly handlers: object };
 
 /** Built by `wrapTool()` and `wrapSection()`; targets a tool name or a section key. */
 type Wrap<Tool extends ToolRegistration = ToolRegistration> =
-  | { readonly tool: string; wrap(tool: Tool): Tool }
-  | { readonly section: string; wrap(section: PromptSection<Tool>): PromptSection<Tool> };
+  | { readonly kind: "tool"; readonly tool: string; wrap(tool: Tool): Tool }
+  | { readonly kind: "section"; readonly section: string; wrap(section: PromptSection<Tool>): PromptSection<Tool> };
 
 interface Extension<Tool extends ToolRegistration = ToolRegistration> {
   readonly name: string;
@@ -3644,7 +3655,10 @@ interface GenerationHooks {
     answer: AssistantMessage,
     api: HookApi,
     context: Context,
-  ): HookResult<{ readonly continue: UserInput } | { readonly tasks: readonly HookTask[] }>;
+  ): HookResult<
+    | { readonly kind: "continue"; readonly continue: UserInput }
+    | { readonly kind: "tasks"; readonly tasks: readonly HookTask[] }
+  >;
   /** After every tool of the round is terminal; `results` are its result entries in call order. Tasks run before the round ends. */
   afterTools(
     assistant: EntryId,
@@ -3717,7 +3731,7 @@ interface CompactionHooks {
     },
     api: HookApi,
     context: Context,
-  ): HookResult<{ readonly decline: true } | { readonly summary: string }>;
+  ): HookResult<{ readonly kind: "decline" } | { readonly kind: "summary"; readonly summary: string }>;
 }
 ```
 
@@ -3784,7 +3798,7 @@ const RunTests = defineTask<{ command: string }, { phase: "run" }, string>({
       await runtime.commit(async (tx) => {
         // Admitted in this commit, before its table writes; placed when the run ends, in queue order with other input.
         if (!result.passed) {
-          await handle.submit(tx, { type: "input", content: `Tests failed:\n${result.output}`, whenBusy: "followUp" });
+          await handle.admit(tx, { type: "input", content: `Tests failed:\n${result.output}`, whenBusy: "followUp" });
         }
         await tx.appendEntry(runtime.conversationId, { kind: "app.tests", data: { passed: result.passed } });
         return { status: "terminal", outcome: { status: "completed", result: result.output } };
@@ -3863,7 +3877,7 @@ export const Approvals = defineExtension({
       // One deadline per question, fixed at the first pass: later passes (wakes, registry changes) keep it.
       const until = await api.memo(`approvals.until.${key}`, api.now() + DAY, context);
       if (state === undefined) return { sleep: { signals: [Approval.key(key)], until } };
-      if ("expired" in state) return { block: "No approval within a day" };
+      if (state.kind === "expired") return { block: "No approval within a day" };
       return state.value.allow ? undefined : { block: "Not approved" };
     },
   })],
@@ -3909,28 +3923,29 @@ type ToolExecutionResult<TDetails extends JsonValue = JsonValue> = {
   /** Spend of the execution itself, such as a model call; stored on the result and in `pi.usage.tools`. */
   readonly usage?: Usage;
   readonly control?: ToolControl;
-  /** A result is no park. */
-  readonly sleep?: never;
-  readonly wait?: never;
+  /** A result is no park: only parks have a `kind`. */
+  readonly kind?: never;
 };
 
 /** What `execute()` returns instead of a result to park the call; it carries no result field. */
 type ToolPark<C extends JsonValue = JsonValue> =
   | {
-      readonly sleep: { readonly checkpoint?: C; readonly until?: number; readonly signals?: readonly SignalKey<unknown>[] };
-      readonly wait?: never;
+      readonly kind: "sleep";
+      readonly checkpoint?: C;
+      readonly until?: number;
+      readonly signals?: readonly SignalKey<unknown>[];
     }
-  | { readonly wait: { readonly checkpoint?: C; readonly on: readonly TaskId[]; readonly policy: JoinPolicy }; readonly sleep?: never };
+  | { readonly kind: "wait"; readonly checkpoint?: C; readonly on: readonly TaskId[]; readonly policy: JoinPolicy };
 
 interface ConversationHandle {
   readonly id: ConversationId;
   /** Any submission, as `Conversation.submit()` takes: a task may also continue a conversation it owns. */
   submit(submission: SubmissionDraft, context: Context): Promise<Submission>;
   /**
-   * Inside the invocation's commit (`runtime.commit()`, a tool's `api.commit()`), as `Conversation.submit(tx, ...)`;
+   * Inside the invocation's commit (`runtime.commit()`, a tool's `api.commit()`), as `Conversation.admit(tx, ...)`;
    * appended entries carry the task's `byTaskId`. Rejects once the invocation is aborted or ended.
    */
-  submit(tx: Tx, submission: SubmissionDraft): Promise<SubmissionId>;
+  admit(tx: Tx, submission: SubmissionDraft): Promise<SubmissionId>;
   abort(context: Context): Promise<void>;
   waitForIdle(context: Context): Promise<void>;
 }
@@ -4179,7 +4194,7 @@ const research = defineTool<typeof ResearchParameters, JsonValue, ResearchCheckp
     const done = new Set(api.checkpoint?.done ?? []);
     if (api.wake?.reason === "tasks") for (const id of api.wake.ended) done.add(id);
     const open = [a, b].filter((call) => !done.has(call.taskId));
-    if (open.length > 0) return { wait: { checkpoint: { done: [...done] }, on: open.map((call) => call.taskId), policy: "any" } };
+    if (open.length > 0) return { kind: "wait", checkpoint: { done: [...done] }, on: open.map((call) => call.taskId), policy: "any" };
     const [ra, rb] = await Promise.all([a.result(context), b.result(context)]);
     return { output: [{ type: "text", text: `${String(ra.structuredOutput)}\n${String(rb.structuredOutput)}` }] };
   },
@@ -4214,7 +4229,7 @@ const runCi = defineTool<typeof CiParameters, JsonValue, { buildId: string }>({
   async execute({ ref }, api, context) {
     // The result, the deadline's expiry, or nothing yet (a fresh call).
     const state = await api.readSignal(CiResult, "done", context);
-    if (state !== undefined && "value" in state) {
+    if (state?.kind === "value") {
       const { status, logUrl } = state.value;
       return { output: [{ type: "text", text: `CI ${status}: ${logUrl}` }], isError: status !== "passed" };
     }
@@ -4226,7 +4241,7 @@ const runCi = defineTool<typeof CiParameters, JsonValue, { buildId: string }>({
     // Registered before triggering, so a fast webhook already finds this task.
     await webhooks.expect(runId, api.taskId, CiResult, "done", context);
     const build = await ci.trigger({ ref, correlationId: runId, idempotencyKey: runId }, context);
-    return { sleep: { checkpoint: { buildId: build.id }, signals: [CiResult.key("done")], until: api.now() + 2 * HOUR } };
+    return { kind: "sleep", checkpoint: { buildId: build.id }, signals: [CiResult.key("done")], until: api.now() + 2 * HOUR };
   },
   async cancel(_args, api, context) {
     if (api.checkpoint !== undefined) await ci.cancel(api.checkpoint.buildId, context);
@@ -4587,7 +4602,7 @@ export const ParkingSubagent = defineExtension({
     replay: "safe",
     async execute({ task }, api, context) {
       const state = await api.readSignal(SubmissionSettled, "answered", context);
-      if (state !== undefined && "value" in state) {
+      if (state?.kind === "value") {
         const settled = state.value;
         if (settled.status !== "done" || settled.type !== "input") {
           return { output: [{ type: "text", text: `Subagent ended: ${settled.status}` }], isError: true };
@@ -4607,7 +4622,7 @@ export const ParkingSubagent = defineExtension({
         { type: "input", content: task, requestId: `subagent:${api.taskId}`, notify: { taskId: api.taskId, key: "answered" } },
         context,
       );
-      return { sleep: { signals: [SubmissionSettled.key("answered")] } };
+      return { kind: "sleep", signals: [SubmissionSettled.key("answered")] };
     },
   })],
 });
@@ -4710,15 +4725,58 @@ reading the file) and their header declares dimensions within the limits;
 otherwise, and for BMP, it returns an error result (code `unsupported_image`).
 With one, `await processor.prepare(bytes, mimeType, limits)` returns the image fitted to the limits, or `undefined` for an error result; the
 diagnostic says when its format changed or it was resized, with the factor that
-maps coordinates back. The Photon processor decodes every image, returns it as
-it is when it is upright, inline, and within the limits, and otherwise
-re-encodes it as PNG or JPEG (JPEG first for JPEG sources). `@earendil-works/pi-durable/images` provides `createPhotonImages(wasm)`,
-on Photon's WebAssembly, given its module or bytes; `/images/node` reads the
-wasm from the installed package and prepares images in a worker thread, which
-exits after 30 s without images (`{ worker: false }` prepares them inline);
-`/images/cloudflare` imports it as a Workers module and prepares inline. Neither is loaded unless imported. A conversation whose model
-does not take images still gets the image; pi-ai replaces it with a placeholder
-in requests, and the diagnostic says so.
+maps coordinates back. Two processors come with the package, and both follow
+one policy (`src/images/encode.ts`): they decode every image, return it as it
+is when it is upright, inline, of the type it is declared as (read from its
+bytes, so an animated PNG or a JPEG-LS file is never returned as it is: an
+animated PNG reaches the model as a static PNG of its first frame, without a
+note; JPEG-LS neither decoder reads), and within the limits, and otherwise
+re-encode it at the largest size within the limits as PNG or JPEG at qualities
+80, 70, 55, 40 (JPEG first for JPEG sources), then 3/4 smaller at a time down
+to 1x1, until the base64 fits. `@earendil-works/pi-durable/images` provides
+`createPhotonImages(wasm)`, on Photon's WebAssembly, given its module or
+bytes: it decodes whole and resizes with Lanczos3, and its memory never
+shrinks. `/images/pi-images` provides `createPiImages(module)`, on
+`@earendil-works/pi-images`, given its compiled module or a promise of it: it
+reads the format from the bytes, streams PNG rows and decodes JPEG at a
+reduced size into an area filter, turns the image upright as it writes it, and
+keeps one library instance per burst of images, dropped `idleMs` after the
+last (default 1 s, an unreferenced timer; in a worker thread, as long as the
+thread lives, whose idle exit is the one clock); a trap of the instance (its
+512 MiB memory ceiling, a panic) answers `undefined`, any other error rejects,
+and either loses only that instance. `onDropped` (on the calling thread) is
+called once each time an instance is dropped, after the processor let go of
+it (after a failed image, in a task of its own, once the failure's frames,
+which still reach the instance, have unwound), so a host that wants the memory
+back before the engine's next collection can start one there. Each has a
+`/node` entry, which reads the wasm from the installed package and prepares
+images in a worker thread that exits after 30 s without images (`{ worker:
+false }` prepares them on the calling thread), and a `/cloudflare` entry,
+which imports the wasm as a Workers module and prepares on the calling thread
+(pi-images with `idleMs: 0`: no timer that only frees memory stays armed).
+None is loaded unless imported.
+A conversation whose model does not take images still gets the image; pi-ai
+replaces it with a placeholder in requests, and the diagnostic says so.
+
+Images reach the model in two other ways, which `/images/fit` fits with any
+processor before they are stored, so the transcript, and with it the provider's
+prompt cache, never changes later (nothing is fitted per request):
+`fitImage(bytes, mimeType, limits, processor)` and `fitImages(content, limits,
+processor)` fit a host's input before it submits it, and
+`createFitImagesExtension(processor)` (the `fit-images` extension) is an
+`afterTool` hook that fits the images of every result a model-issued call
+writes, whichever tool made them, with an `info` diagnostic (code `image`)
+saying what changed. Nested calls' results are left as they are: the calling
+program gets them, not the model. Hooks of extensions installed before it see
+the images unfitted. The limits are the conversation model's when the image
+enters (`imageLimits(model)`, exported by `/tools`); a later switch to a model
+with smaller limits does not refit stored images. Every image goes through the
+processor, which decodes it, as the coding agent's images do, so a damaged
+image never reaches the transcript; its type is read from its bytes, and one
+the processor cannot prepare, or fails on, and malformed base64, is left out
+with a note. Unlike the coding agent, which keeps a tool's original image when
+it cannot process it, the image is left out: kept, it would fail every later
+request. `/images/fit` loads no processor.
 
 For text, `read` reads a file through `openBinaryReader`: image detection reads
 the header (and a PNG's chunk headers), `scanLines` counts and locates the
@@ -4917,6 +4975,13 @@ resolves with its text output, images left out, as its declaration
 text as message when it is not empty, else the error diagnostics' messages, and
 the value, if any, as `error.structuredOutput`. Which tools declare a schema is
 recorded in the start data, so a resumed script maps results as it began.
+
+When a schema-less nested tool reports `truncated`, the `codemode` result warns
+which tool returned partial text, including its `full_output` notice if supplied.
+The warnings are `nested_output_truncated` diagnostics, not part of the string
+returned to the script. Only the first five affected calls in call order are
+named; any additional calls are counted. Structured tools do not forward these
+warnings: a cut in their model-facing output need not affect their script value.
 
 The tool's description is fixed: the script environment and its globals. The
 extension's `codemode` prompt section lists the agent's `callable` tools as
@@ -5959,8 +6024,8 @@ Phases:
   `models.getModel()` does not know it,
   the task fails with `no_model`. With nothing to compact it completes with
   `{}`. Otherwise the `beforeCompact` hooks (section 7.2) run with the
-  summarized entries and messages; the first decision wins. `{ decline: true }` completes
-  with `{}`, and `{ summary }` is placed as below in the same commit. Without a
+  summarized entries and messages; the first decision wins. `{ kind: "decline" }` completes
+  with `{}`, and `{ kind: "summary", summary }` is placed as below in the same commit. Without a
   decision, one commit moves to `summarize` with attempt 1, the agent's model
   and thinking level, the settings' stream options, `maxTokens` = `min(floor(0.8 *
   reserveTokens), model.maxTokens)` (the model's value only when positive), the
@@ -6183,6 +6248,12 @@ the error), or, for a task document, right after the retirement change of the
 commit that makes its task terminal, at that commit's publication (`ended`).
 `detach()` is idempotent, and nothing follows it, not even the rest of the
 commit underway; a detached observer is referenced by nothing of the Session.
+`detach` needs no receiver: an adapter may keep it alone (Chord's `self.follow`
+does). The Session keeps of an attached observer only what later changes need,
+never the observation's first `value`: a view's mount keeps each observer's
+latest window, from which its next is derived, and the graph and a document their
+current value, so a first value nothing else holds is collected once a later one
+replaced it.
 `context` governs only the attachment: cancelling it while attaching rejects
 the attachment and leaves nothing attached; cancelling it afterwards does
 nothing, and `detach()` ends the observation.
@@ -6680,7 +6751,10 @@ interface Storage {
     batches: readonly (readonly StorageWrite[])[],
     receive: (index: number, seq: Seq) => void,
     context: Context,
-  ): Promise<{ readonly stored: number; readonly refused?: unknown }>;
+  ): Promise<
+    | { readonly kind: "stored"; readonly stored: number }
+    | { readonly kind: "refused"; readonly stored: number; readonly refused: unknown }
+  >;
   /**
    * Optional. Run `publish`, the Session's publication of one commit (cache write-through, adoption, observers),
    * inside this storage's own scope, such as a store host's batch. Call it exactly once, now or soon after; the
@@ -7009,15 +7083,27 @@ markers in one write of `main.jsonl`; reads wait while it appends.
 JSONL creation accepts an `fsync` option that defaults to `false`. Without
 `fsync`, it guarantees ordinary process-crash consistency, not survival of
 power, host, kernel, or filesystem failure. With `fsync: true`, the backend
-appends all affected sidecar records, flushes each affected sidecar, and only
-then appends the main marker. Ordinary publication does not explicitly flush
-`main.jsonl`; an acknowledged tail commit may therefore still disappear, but a
-marker that survives should not overtake its sidecar data. A main-only commit has
-no sidecars to flush. Before destructive reclamation with `fsync: true`, the
-backend flushes `main.jsonl` once so the authorizing marker cannot disappear
-while its replacement or removal survives. If that flush fails, the committed
-state remains published and reclamation is deferred. A non-empty temporary
-replacement is also flushed before rename.
+appends all affected sidecar records, flushes each affected sidecar, flushes the
+storage directory (`flushDir`) when the commit created a sidecar or appends to
+one a reclamation renamed or removed since, and only then appends the main
+marker: a sidecar's content and its name both reach the disk before the marker
+that confirms it. A lost reclamation rename alone is harmless (the old file
+still holds every confirmed record); appends after it are not, which is why the
+next commit to that sidecar flushes the directory first. A writable open with
+`fsync: true` flushes the parent of each directory it made, creates `main.jsonl`
+if missing, and flushes the directory once, after recovery: every name it lists,
+`main.jsonl` among them, is then on disk before any marker it writes, and before
+a reclamation destroys records on the strength of those markers. An open that
+stopped between creating a directory and flushing its parent leaves that name to
+the system's own write-back: the next open made nothing to flush. Ordinary
+publication does not explicitly flush `main.jsonl`; an acknowledged tail commit
+may therefore still disappear, but a marker that survives should not overtake
+its sidecar data. A main-only commit has no sidecars to flush. Before
+destructive reclamation with `fsync: true`, the backend flushes `main.jsonl`
+once so the authorizing marker cannot disappear while its replacement or removal
+survives. If that flush fails, the committed state remains published and
+reclamation is deferred. A non-empty temporary replacement is also flushed
+before rename.
 
 Recovery:
 
@@ -7056,7 +7142,7 @@ These are contracts, not invitations to add defensive machinery:
   unsupported.
 - **Read after write:** read every required table row before the first table
   write. Document drafts remain usable afterward; table reads do not.
-- **Admission inside a commit:** `submit(tx, draft)` throws `ReadAfterWrite`
+- **Admission inside a commit:** `admit(tx, draft)` throws `ReadAfterWrite`
   after the commit's first table write: one admission per commit, before the
   commit's own `appendEntry()`, `createTask()`, or `createSubmission()`. The
   admission is provisional until the commit is stored: a later throw in the
@@ -7133,7 +7219,7 @@ These are contracts, not invitations to add defensive machinery:
   turn budget, which asks `afterRun` again; `maxTurns` does not bound the loop,
   the extension does, for example with a counter in its own document.
 - **Submissions from after-run tasks:** admit them in the task's own commit with
-  `submit(tx, draft)`, before its table writes; one submitted outside a commit
+  `admit(tx, draft)`, before its table writes; one submitted outside a commit
   should carry a stable `requestId`, as a rerun after a crash submits it again.
 - **Hook memo names:** hooks share the asking task's memo namespace with the
   task and other hooks. Prefix memo names; `pi.` is the Harness's.

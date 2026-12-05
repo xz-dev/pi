@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context } from "../../../../src/context/index.ts";
 import { arr, bool, hostKind, method, obj, remote, str } from "../../../../src/contracts/index.ts";
-import { Sessions } from "../../../../src/node/app/index.ts";
+import { SignIns } from "../../../../src/node/app/index.ts";
 import type { RolloutResult } from "../../../../src/node/plugins/index.ts";
 import { tempDir, testApp } from "../../app/support.ts";
 import { writePlugin } from "../../plugins/support.ts";
@@ -32,11 +32,22 @@ export const TIMEOUTS = { closeTimeout: 2000, readyTimeout: 5000, reloadDrainTim
 
 /**
  * Starts the suite's app with `plugins` (directory name to files; each plugin is `@test/<dir>`) and project workers;
- * `entry` is the base bundle's entry (the suite's by default), `port` and `dataDir` fixed for a restart.
+ * `entry` is the base bundle's entry (the suite's by default), `port` and `dataDir` fixed for a restart, `timeouts` the
+ * hosts' (`TIMEOUTS` by default).
  */
 export async function startReloadApp(
 	plugins: Readonly<Record<string, Readonly<Record<string, string>>>>,
-	more: { readonly entry?: string; readonly port?: number; readonly dataDir?: string; readonly root?: string } = {},
+	more: {
+		readonly entry?: string;
+		readonly port?: number;
+		readonly dataDir?: string;
+		readonly root?: string;
+		readonly timeouts?: {
+			readonly closeTimeout: number;
+			readonly readyTimeout: number;
+			readonly reloadDrainTimeout: number;
+		};
+	} = {},
 ): Promise<ReloadApp> {
 	return testApp({
 		kinds: {
@@ -46,7 +57,7 @@ export async function startReloadApp(
 		},
 		listen: { host: "127.0.0.1", port: more.port ?? (await freePort()) },
 		web: { entry: more.entry ?? ENTRY, page },
-		timeouts: TIMEOUTS,
+		timeouts: more.timeouts ?? TIMEOUTS,
 		plugins,
 		withWorkers: true,
 		...(more.dataDir === undefined ? {} : { dataDir: more.dataDir }),
@@ -83,13 +94,13 @@ export async function edit(app: ReloadApp, dir: string, files: Readonly<Record<s
 	await writePlugin(app.root, dir, `@test/${dir}`, files);
 	const name = `@test/${dir}`;
 	const marked = (): boolean => app.app.plugins.state.value.dirty.includes(name) || app.app.plugins.state.value.set;
-	await poll(marked, 30_000, `${name} marked`);
+	await poll(marked, `${name} marked`);
 }
 
 /** Removes plugin `dir` from the app's root, waits until the watcher saw the plugin set change, and applies it. */
 export async function removeAndApply(app: ReloadApp, dir: string): Promise<RolloutResult> {
 	await rm(join(app.root, dir), { recursive: true, force: true });
-	await poll(() => app.app.plugins.state.value.set, 30_000, "the plugin set marked changed");
+	await poll(() => app.app.plugins.state.value.set, "the plugin set marked changed");
 	return app.app.applyChanges(context);
 }
 
@@ -98,9 +109,9 @@ export function rolloutFailures(result: RolloutResult): string[] {
 	const failures: string[] = [];
 	for (const step of result.steps) {
 		for (const entry of step.hosts) {
-			if ("report" in entry)
+			if (entry.kind === "reloaded")
 				for (const { plugin } of entry.report.failed) failures.push(`${step.name}/${entry.host}: ${plugin}`);
-			else if ("error" in entry) failures.push(`${step.name}/${entry.host}: error ${String(entry.error)}`);
+			else if (entry.kind === "failed") failures.push(`${step.name}/${entry.host}: error ${String(entry.error)}`);
 		}
 	}
 	return failures;
@@ -111,7 +122,7 @@ export function rolloutFates(result: RolloutResult): string[] {
 	const fates: string[] = [];
 	for (const step of result.steps) {
 		for (const entry of step.hosts) {
-			if (!("report" in entry)) continue;
+			if (entry.kind !== "reloaded") continue;
 			for (const each of entry.report.objects) fates.push(`${step.name}/${entry.host}: ${each.object} ${each.kind}`);
 		}
 	}
@@ -123,15 +134,11 @@ const Control = remote("reload.control", {
 	version: 1,
 	params: { id: str() },
 	hostAddress: ({ id }) => hostKind("project", { id: str() })({ id }),
-	variants: {
-		main: {
-			state: {},
-			methods: {
-				entered: method(str(), bool()),
-				open: method(str()),
-				natives: method(undefined, obj({ opens: arr(str()), closes: arr(str()) })),
-			},
-		},
+	state: {},
+	methods: {
+		entered: method(str(), bool()),
+		open: method(str()),
+		natives: method(undefined, obj({ opens: arr(str()), closes: arr(str()) })),
 	},
 });
 
@@ -202,16 +209,16 @@ export class ReloadPage {
 	}
 
 	/**
-	 * Signs in with a new owner browser session (the owner link is single use: a second page needs its own session)
+	 * Signs in with a new owner browser sign-in (the owner link is single use: a second page needs its own sign-in)
 	 * and waits as `signIn` does, and until each view (each holding the counter) registered its reference.
 	 */
 	async signInAgain(app: ReloadApp, views: readonly string[]): Promise<void> {
-		const sessions = await app.app.host.get(Sessions, {}, context);
-		const { cookie } = await sessions.issue(
+		const signIns = await app.app.host.get(SignIns, {}, context);
+		const { cookie } = await signIns.issue(
 			{ principal: { kind: "owner" }, label: "second page", kind: "browser" },
 			context,
 		);
-		sessions.release();
+		signIns.release();
 		const [pair] = cookie.split(";");
 		const at = pair!.indexOf("=");
 		const url = `http://127.0.0.1:${app.port}/`;
@@ -246,9 +253,9 @@ export class ReloadPage {
 	}
 
 	/** Waits until `selector` within view `view` shows `text`. */
-	waitText(view: string, selector: string, text: string, timeoutMs = 30_000): Promise<void> {
+	waitText(view: string, selector: string, text: string): Promise<void> {
 		const expression = `document.querySelector('[data-view="${view}"] ${selector}')?.textContent === ${JSON.stringify(text)}`;
-		return this.browser.wait(expression, timeoutMs);
+		return this.browser.wait(expression);
 	}
 
 	/** Types `text` into input `selector` of view `view`. */
@@ -268,15 +275,11 @@ export class ReloadPage {
 	}
 
 	/** Waits until the reference tracked as `name` is in state `state` (as the probe writes it). */
-	async waitState(name: string, state: string, timeoutMs = 30_000): Promise<void> {
-		try {
-			await this.browser.wait(
-				`globalThis.reload.states[${JSON.stringify(name)}]?.at(-1) === ${JSON.stringify(state)}`,
-				timeoutMs,
-			);
-		} catch {
-			throw new Error(`${name} never reached ${state}: ${JSON.stringify(await this.states(name))}`);
-		}
+	waitState(name: string, state: string): Promise<void> {
+		// A case that times out names this wait by its expression; the states it went through are in the page.
+		return this.browser.wait(
+			`globalThis.reload.states[${JSON.stringify(name)}]?.at(-1) === ${JSON.stringify(state)}`,
+		);
 	}
 
 	/**
@@ -301,8 +304,8 @@ export class ReloadPage {
 	}
 
 	/** Call `index`'s answer, once it has one. */
-	async result(index: number, timeoutMs = 30_000): Promise<CallResult> {
-		await this.browser.wait(`globalThis.reload.results[${index}].status !== "pending"`, timeoutMs);
+	async result(index: number): Promise<CallResult> {
+		await this.browser.wait(`globalThis.reload.results[${index}].status !== "pending"`);
 		return this.peek(index);
 	}
 

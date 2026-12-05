@@ -93,7 +93,7 @@ describe.skipIf(CHROMIUM === undefined)("a page's plugin stylesheets", () => {
 
 	beforeAll(async () => {
 		browser = await Browser.start();
-	}, 120_000);
+	});
 
 	afterAll(async () => {
 		await browser?.close();
@@ -183,7 +183,7 @@ describe.skipIf(CHROMIUM === undefined)("a page's plugin stylesheets", () => {
 			await release();
 			await app.app.close(context);
 		}
-	}, 120_000);
+	});
 
 	it("inserts a plugin's new stylesheet beside its old one: the cascade between plugins stays", async () => {
 		const app = await started({
@@ -204,7 +204,7 @@ describe.skipIf(CHROMIUM === undefined)("a page's plugin stylesheets", () => {
 		} finally {
 			await app.app.close(context);
 		}
-	}, 120_000);
+	});
 
 	it("never shows the new stylesheet of a plugin whose new script fails, not while another plugin's loads either", async () => {
 		const app = await started({
@@ -231,7 +231,7 @@ describe.skipIf(CHROMIUM === undefined)("a page's plugin stylesheets", () => {
 			await release();
 			await app.app.close(context);
 		}
-	}, 120_000);
+	});
 
 	it("reports a stylesheet that fails, applies the new code, and loads the stylesheet again with the next update", async () => {
 		const app = await started({
@@ -247,7 +247,9 @@ describe.skipIf(CHROMIUM === undefined)("a page's plugin stylesheets", () => {
 					'globalThis.errors.filter((error) => error.kind === "stylesheet_failed").map(({ plugin, reason }) => [plugin, reason])',
 				),
 			).toEqual([["@test/e", "error"]]);
-			expect(await browser.evaluate<string>(color("part-e"))).toBe("rgb(0, 0, 0)");
+			// The old stylesheet goes once the page drew a frame after the reload, not with the new code (ERNDL-1412: read
+			// right after the code, a loaded page still had it).
+			await browser.wait(`${color("part-e")} === "rgb(0, 0, 0)"`);
 			// The server is reachable again; another plugin's update loads `e`'s stylesheet (the same URL) again.
 			await release();
 			await edit(app, "f", partPlugin("part-f", "v2", ".f { color: rgb(4, 4, 4); }"));
@@ -257,7 +259,7 @@ describe.skipIf(CHROMIUM === undefined)("a page's plugin stylesheets", () => {
 			await release();
 			await app.app.close(context);
 		}
-	}, 120_000);
+	});
 
 	it("loads a stylesheet that failed at the page's first load (HTTP 503) again with the next update", async () => {
 		await hold("@test~m.", { kind: "status", status: 503 });
@@ -276,25 +278,25 @@ describe.skipIf(CHROMIUM === undefined)("a page's plugin stylesheets", () => {
 			await release();
 			await app.app.close(context);
 		}
-	}, 120_000);
+	});
 
 	it("applies a stylesheet that loads after its 10 s, without another update", async () => {
 		const app = await started({ g: partPlugin("part-g", "v1", ".g { color: rgb(1, 1, 1); }") });
 		try {
 			await hold("@test~g.", { kind: "delay", ms: 12_000 });
 			await edit(app, "g", partPlugin("part-g", "v2", ".g { color: rgb(5, 5, 5); }"));
-			await browser.wait('document.getElementById("part-g").textContent === "v2"', 30_000);
+			await browser.wait('document.getElementById("part-g").textContent === "v2"');
 			expect(
 				await browser.evaluate<unknown[]>(
 					'globalThis.errors.filter((error) => error.kind === "stylesheet_failed").map(({ reason }) => reason)',
 				),
 			).toEqual(["timeout"]);
-			await browser.wait(`${color("part-g")} === "rgb(5, 5, 5)"`, 30_000);
+			await browser.wait(`${color("part-g")} === "rgb(5, 5, 5)"`);
 		} finally {
 			await release();
 			await app.app.close(context);
 		}
-	}, 120_000);
+	});
 
 	it("ends the wait for a stalled stylesheet after 10 s, and at the client's stop, which removes what it prepared", async () => {
 		const app = await started({ h: partPlugin("part-h", "v1", ".h { color: rgb(3, 3, 3); }") });
@@ -302,7 +304,7 @@ describe.skipIf(CHROMIUM === undefined)("a page's plugin stylesheets", () => {
 			await hold("@test~h.", { kind: "stall" });
 			const start = Date.now();
 			await edit(app, "h", partPlugin("part-h", "v2", ".h { color: rgb(4, 4, 4); }"));
-			await browser.wait('document.getElementById("part-h").textContent === "v2"', 30_000);
+			await browser.wait('document.getElementById("part-h").textContent === "v2"');
 			expect(Date.now() - start).toBeGreaterThan(9_000);
 			// Stalled again, then the client stops: its update ends there, the new code never loaded.
 			await edit(app, "h", partPlugin("part-h", "v3", ".h { color: rgb(5, 5, 5); }"));
@@ -322,7 +324,7 @@ describe.skipIf(CHROMIUM === undefined)("a page's plugin stylesheets", () => {
 			await release();
 			await app.app.close(context);
 		}
-	}, 120_000);
+	});
 
 	it("tries a failed plugin's script again at a reconnect, with its stylesheet, never one without the other", async () => {
 		const port = await freePort();
@@ -345,7 +347,7 @@ describe.skipIf(CHROMIUM === undefined)("a page's plugin stylesheets", () => {
 		} finally {
 			await second.app.close(context);
 		}
-	}, 120_000);
+	});
 
 	// A known limitation, kept visible: an object keeps its old contribution until its successor is live (design §21),
 	// but the old stylesheet is retired once the page drew a frame after the reload. If this starts failing because the
@@ -361,5 +363,5 @@ describe.skipIf(CHROMIUM === undefined)("a page's plugin stylesheets", () => {
 		} finally {
 			await app.app.close(context);
 		}
-	}, 120_000);
+	});
 });
