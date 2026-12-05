@@ -15,7 +15,7 @@ import { ProviderLogin } from "../../plugins/login/contract.ts";
 import { Catalog } from "../../plugins/sessions/contract.ts";
 import { Sharing } from "../../plugins/sharing/contract.ts";
 import type { ServerResourceOptions } from "../../src/runtime/server.ts";
-import { browserTests } from "./browser.ts";
+import { browserTests, COMPOSER } from "./browser.ts";
 import { type Fixture, poll, startFixture, until } from "./helpers.ts";
 
 const termux = process.env.PREFIX !== undefined;
@@ -63,7 +63,7 @@ describe("sheet parity", { skip: !browserTests }, () => {
 		if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails));
 		return response.result.value;
 	};
-	const wait = (expression: string) => poll(() => evaluate<boolean>(`Boolean(${expression})`), 30_000, expression);
+	const wait = (expression: string) => poll(() => evaluate<boolean>(`Boolean(${expression})`), expression);
 	const click = async (text: string) => {
 		const selector = `[...document.querySelectorAll('[role=dialog] button')].find(e => e.textContent.trim() === ${JSON.stringify(text)})`;
 		await wait(selector);
@@ -102,7 +102,7 @@ describe("sheet parity", { skip: !browserTests }, () => {
 			],
 			{ stdio: "ignore" },
 		);
-		await poll(() => existsSync(join(profile, "DevToolsActivePort")), 20_000, "Chromium debugging port");
+		await poll(() => existsSync(join(profile, "DevToolsActivePort")), "Chromium debugging port");
 		const port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0];
 		const pages = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()) as {
 			type: string;
@@ -135,7 +135,7 @@ describe("sheet parity", { skip: !browserTests }, () => {
 			sameSite: "Lax",
 		});
 		await call("Page.navigate", { url: `http://127.0.0.1:${fixture.server.port}/` });
-		await wait(`document.querySelector('textarea') && !document.querySelector('.offline')`);
+		await wait(`document.querySelector('${COMPOSER}') && !document.querySelector('.offline')`);
 	});
 	after(async () => {
 		await call("Browser.close").catch(() => {});
@@ -194,7 +194,7 @@ describe("sheet parity", { skip: !browserTests }, () => {
 		});
 		await openSettings("Environments");
 		await wait(`document.querySelector('[role=dialog] [aria-label=Environments] .empty-note')`);
-		await click("Add environment");
+		await click("Add SSH environment");
 		await wait(`document.querySelector('.env-form')`);
 		await wait(
 			`[...document.querySelector('[role=dialog]').getAnimations()].every(animation=>animation.playState==='finished')`,
