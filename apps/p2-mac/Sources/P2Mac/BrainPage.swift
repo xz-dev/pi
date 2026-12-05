@@ -2,8 +2,11 @@
 // This Mac's brain loads directly and signs in with the owner key, behind a native placeholder while its server is not
 // reachable. Other Pis load from Radius's forwarded origin for them (`https://<label>.rdtun.com`), as the page itself,
 // through a grant the app gets with the shared Radius credential; when the origin's view cookie has expired it sends
-// the page to Radius's `/pi/forward`, and the app gets a fresh grant instead. A window keeps the pages of its recent
-// brains (PiWindowController), so switching tabs is instant.
+// the page to Radius's `/pi/forward`, and the app gets a fresh grant instead; while the page is open, the app renews
+// that cookie before it expires (ViewCookie.swift). A window keeps the pages of its recent brains (PiWindowController),
+// so switching tabs is instant. Every page gets the host bridge (HostBridge.swift). A load the app hands elsewhere (an
+// address off the Pi, also one a redirect leads to, goes to the browser; a file becomes a download) leaves the page as
+// it was; a window opened for nothing but that load closes again.
 import AppKit
 import WebKit
 
@@ -19,8 +22,12 @@ final class BrainPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadD
 	private var loaded = false
 	private var connecting = false
 	private var signInWithToken = false
+	/// The current main-frame load went to the browser or became a download, by the app's own decision.
+	private var handedOff = false
 	/// A remote Pi's forwarded origin, learned from its first grant URL.
 	private var remoteOrigin: URL?
+	/// Renews a remote Pi's view cookie while the page is open (ViewCookie.swift).
+	private var renewal: Task<Void, Never>?
 	private var urlObservation: NSKeyValueObservation?
 
 	/// The page is directly under the window buttons (no tab bar): it gets their inset and drags the window.
@@ -47,13 +54,15 @@ final class BrainPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadD
 		webView = ChromeWebView(frame: .zero, configuration: configuration)
 		webView.isInspectable = true
 		webView.allowsBackForwardNavigationGestures = true
-		webView.allowsMagnification = true
+		// Pinch and smart zoom off: zoom is pageZoom only, through View > Zoom In and Zoom Out (cmd+/-).
+		webView.allowsMagnification = false
 		super.init()
 		if brain.isDirect {
 			ChromeScript.install(in: configuration.userContentController) { [weak webView] rects in
 				webView?.interactive = rects
 			}
 		}
+		HostBridge.install(in: configuration.userContentController, for: self)
 		for subview in [webView, placeholder] as [NSView] {
 			subview.translatesAutoresizingMaskIntoConstraints = false
 			view.addSubview(subview)
@@ -88,6 +97,30 @@ final class BrainPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadD
 		return url.scheme == remoteOrigin.scheme && url.host == remoteOrigin.host
 	}
 
+	/// Whether a frame on `origin` is this Pi's own: only those get the microphone and the host bridge.
+	func owns(_ origin: WKSecurityOrigin) -> Bool {
+		let page: URL? = brain.isDirect ? brain.route.url("/") : remoteOrigin
+		guard let page else { return false }
+		return origin.protocol == page.scheme && origin.host == page.host && origin.port == (page.port ?? 0)
+	}
+
+	/// Cross-fades the placeholder into the next appearance; the page fades itself.
+	func crossFadeNativeViews() {
+		Appearance.crossFade(placeholder)
+	}
+
+	/// Tells the page the app's light/dark preference changed, if a page of this Pi is loaded.
+	func appearanceChanged(_ preference: Appearance) {
+		guard let url = webView.url, owns(url) else { return }
+		HostBridge.themeChanged(preference, in: webView)
+	}
+
+	/// Hands a menu item p2 carries out (Settings…) to the page, if a page of this Pi is loaded.
+	func menuChosen(_ item: String) {
+		guard let url = webView.url, owns(url) else { return }
+		HostBridge.menuChosen(item, in: webView)
+	}
+
 	/// Opens `path` on a remote Pi through a fresh grant.
 	private func openRemote() async {
 		guard case .remote(let organization, let server) = brain.route else { return }
@@ -96,8 +129,32 @@ final class BrainPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadD
 			let url = try await host.app.radius.openURL(organization: organization, server: server, path: path)
 			remoteOrigin = URL(string: "\(url.scheme!)://\(url.host!)\(url.port.map { ":\($0)" } ?? "")")
 			webView.load(URLRequest(url: url))
+			renewViewCookie()
 		} catch {
 			placeholder.show(title: "Cannot open \(brain.name)", detail: error.localizedDescription, action: "Try Again")
+		}
+	}
+
+	/// Renews the remote Pi's view cookie every `ViewCookie.renewEvery` from now (the grant just loaded set a fresh one),
+	/// and `ViewCookie.retryAfter` after a failure. The sleep runs on the continuous clock, so a renewal that fell due
+	/// while the Mac slept runs right after it wakes. A closed page ends the loop at its next wake.
+	private func renewViewCookie() {
+		renewal?.cancel()
+		renewal = Task { [weak self] in
+			var wait = ViewCookie.renewEvery
+			while true {
+				try? await Task.sleep(for: wait)
+				guard let self, !Task.isCancelled, case .remote(let organization, let server) = self.brain.route else { return }
+				do {
+					let grant = try await self.host.app.radius.openURL(organization: organization, server: server, path: "/")
+					let cookie = try await ViewCookie.exchange(grant)
+					await self.webView.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
+					wait = ViewCookie.renewEvery
+				} catch {
+					NSLog("Pi: renewing the view cookie of %@ failed: %@", self.brain.name, error.localizedDescription)
+					wait = ViewCookie.retryAfter
+				}
+			}
 		}
 	}
 
@@ -163,7 +220,11 @@ final class BrainPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadD
 
 	func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
 		guard let url = action.request.url else { return .cancel }
-		if action.shouldPerformDownload { return .download }
+		let mainFrame = action.targetFrame?.isMainFrame == true
+		if action.shouldPerformDownload {
+			if mainFrame { handedOff = true }
+			return .download
+		}
 		if ["about", "blob", "data"].contains(url.scheme) { return .allow }
 		// Frames inside the page (artifact previews) are the page's business; its CSP limits them.
 		if let frame = action.targetFrame, !frame.isMainFrame { return .allow }
@@ -178,6 +239,7 @@ final class BrainPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadD
 			return .cancel
 		}
 		guard owns(url) else {
+			if mainFrame { handedOff = true }
 			NSWorkspace.shared.open(url)
 			return .cancel
 		}
@@ -191,7 +253,9 @@ final class BrainPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadD
 
 	func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
 		let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition") ?? ""
-		return response.canShowMIMEType && !disposition.lowercased().hasPrefix("attachment") ? .allow : .download
+		if response.canShowMIMEType && !disposition.lowercased().hasPrefix("attachment") { return .allow }
+		if response.isForMainFrame { handedOff = true }
+		return .download
 	}
 
 	func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
@@ -200,6 +264,10 @@ final class BrainPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadD
 
 	func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
 		download.delegate = self
+	}
+
+	func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+		handedOff = false
 	}
 
 	func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
@@ -212,9 +280,23 @@ final class BrainPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadD
 	}
 
 	func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-		if (error as NSError).code == NSURLErrorCancelled { return }
+		let error = error as NSError
+		if error.code == NSURLErrorCancelled { return }
+		// A policy decision of the app's ended the load (WebKitErrorFrameLoadInterruptedByPolicyChange, a legacy WebKit
+		// constant Swift does not see): the browser or a download took it, or a remote Pi loads a fresh grant instead.
+		if error.domain == "WebKitErrorDomain" && error.code == 102 {
+			if handedOff && webView.backForwardList.currentItem == nil { handedOffFirstLoad() }
+			return
+		}
 		loaded = false
 		placeholder.show(title: "Cannot reach Pi", detail: error.localizedDescription, action: "Try Again")
+	}
+
+	/// The page's first load went to the browser or became a download: a window opened for it closes, a tab says so.
+	private func handedOffFirstLoad() {
+		if host.closeIfOnly(self) { return }
+		loaded = false
+		placeholder.show(title: "Opened outside Pi", detail: nil, action: "Try Again")
 	}
 
 	func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -270,9 +352,7 @@ final class BrainPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadD
 		_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin, initiatedBy frame: WKFrameInfo,
 		type: WKMediaCaptureType
 	) async -> WKPermissionDecision {
-		let page: URL? = brain.isDirect ? brain.route.url("/") : remoteOrigin
-		guard let page else { return .deny }
-		return origin.protocol == page.scheme && origin.host == page.host && origin.port == (page.port ?? 0) ? .grant : .deny
+		owns(origin) ? .grant : .deny
 	}
 
 	private func alert(_ message: String, buttons: [String], accessory: NSView? = nil) async -> NSApplication.ModalResponse {
@@ -313,7 +393,7 @@ final class BrainPage: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadD
 		guard bare, let window, !window.styleMask.contains(.fullScreen),
 			let zoom = window.standardWindowButton(.zoomButton), let frame = zoom.superview?.convert(zoom.frame, to: nil)
 		else { return ChromeScript.setInset(0, in: webView) }
-		ChromeScript.setInset((frame.maxX + 12) / (webView.pageZoom * webView.magnification), in: webView)
+		ChromeScript.setInset((frame.maxX + 12) / webView.pageZoom, in: webView)
 	}
 
 	private static func path(of url: URL) -> String {
@@ -336,7 +416,6 @@ private final class Placeholder: NSView {
 	init() {
 		super.init(frame: .zero)
 		wantsLayer = true
-		layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
 		title.font = .systemFont(ofSize: 20, weight: .semibold)
 		detail.textColor = .secondaryLabelColor
 		detail.alignment = .center
@@ -359,6 +438,12 @@ private final class Placeholder: NSView {
 
 	@available(*, unavailable)
 	required init?(coder: NSCoder) { fatalError("not used") }
+
+	// Drawn, not a layer colour resolved once: AppKit redraws the view when the app's appearance changes.
+	override func draw(_ dirtyRect: NSRect) {
+		NSColor.windowBackgroundColor.setFill()
+		dirtyRect.fill()
+	}
 
 	func show(for server: ServerController) {
 		switch server.phase {
