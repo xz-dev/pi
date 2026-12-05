@@ -116,6 +116,14 @@ Linux packaging uses standard `buildFHSEnv` to preserve embedded resources and m
 - Integrate `patch/chord-sync-test-timeout` after `patch/env-native-test-fixtures` as an independent test-only patch based on upstream. It only adds a timeout to one Chord sync test; retire it once upstream raises that timeout.
 - Patch branches must never carry `packages/*/CHANGELOG.md` hunks.
 
+## macOS CI and unified publication
+
+Ordinary Environments push/PR jobs and Nix PR jobs do not reserve macOS runners. Dispatch `Environments` or `Nix` from the ref under test to run their native Mac checks on demand. A standalone `pi-env daemons` dispatch still builds all daemon targets; the Environments package check requires the artifacts for exactly the targets it selected.
+
+A GitHub Release still publishes all 14 targets together. Darwin builds, native smoke, and signed native self-update still gate publication. Nix also retains both Darwin jobs when publishing the flake for a verified Release. These gates are separate from on-demand development checks.
+
+Generate the model catalog once per Release run on Linux. If generation changes checked-in declarations, stop before uploading the snapshot. Source validation and all target builds use the same run artifact and build offline from those generated inputs. Rerunning failed jobs must not select a new catalog for the same Release candidate.
+
 ## Response checkpoint documentation
 
 The checkpoint feature belongs on `patch/responses-websocket-transport`: package
