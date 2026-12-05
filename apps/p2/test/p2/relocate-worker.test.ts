@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { AgentDoc, type ConversationId, configure, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
-import { BACKGROUND_CONTEXT, type Context, type Held, whenLive } from "@p2/app/v1";
+import { BACKGROUND_CONTEXT, type Context, type Ref, whenLive } from "@p2/app/v1";
 import fileIndexWorker from "../../plugins/file-index/worker.ts";
 import { createP2Models } from "../../plugins/models/models.ts";
 import { PowerShell } from "../../plugins/powershell/contract.ts";
@@ -35,11 +35,12 @@ import {
 	HarnessNative,
 	Liveness,
 	type Location,
+	PluginLoad,
 	SessionLocation,
 	type WorkerInit,
 	workerCore,
 } from "../../src/runtime/worker.ts";
-import { poll, until } from "./helpers.ts";
+import { NO_IMAGES, poll, until } from "./helpers.ts";
 
 const MODEL = { provider: "faux", modelId: "faux-1" };
 const CHECKOUT = fileURLToPath(new URL("../../", import.meta.url));
@@ -118,11 +119,21 @@ async function worker(t: test.TestContext, start: Location, machines: Record<str
 		app: CHECKOUT,
 		dataDir,
 		fake: true,
+		telemetry: false,
 		generation: 1,
 		values: { session: { id: "s1", ...start, model: MODEL, thinkingLevel: "off" } },
 	};
 	const location = new SessionLocation(start);
-	const core = workerCore(init, new Liveness(), location, store, (fn) => host.root(fn, BACKGROUND_CONTEXT), undefined);
+	const core = workerCore(
+		init,
+		new Liveness(),
+		location,
+		store,
+		(fn) => host.root(fn, BACKGROUND_CONTEXT),
+		NO_IMAGES,
+		new PluginLoad(),
+		undefined,
+	);
 	await host.load(
 		[
 			{ name: "@p2/core", facet: core },
@@ -233,7 +244,7 @@ test("a workspace follows a move made while it activates, and retries a failed r
 	const third = directory(parent, "third", ["third.txt"]);
 	const w = await worker(t, { cwd: first, env: "blocked" }, machines);
 	await w.host.root(async (ctx) => {
-		const list = async (ref: Held<typeof WorkspaceBackend>) => {
+		const list = async (ref: Ref<typeof WorkspaceBackend>) => {
 			const result = await ref.query({ kind: "list", path: "" }, ctx);
 			assert(result.kind === "list");
 			return result.entries.map((entry) => entry.name);
@@ -252,7 +263,6 @@ test("a workspace follows a move made while it activates, and retries a failed r
 		await w.relocate({ cwd: third, env: "flaky" });
 		await poll(
 			async () => (await list(backend).catch((): string[] => [])).includes("third.txt"),
-			5000,
 			"the reopened workspace",
 		);
 		backend.release();

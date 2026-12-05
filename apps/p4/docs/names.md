@@ -1,0 +1,85 @@
+# Names
+
+One name per thing, the same in plugins, contracts, code and docs. A plugin is named after the one thing it owns,
+and everything it owns carries that name. Chord's terms (host, link, facet, contract, object, reference, registry,
+table, query, list) mean what `packages/chord/docs/design.md` §2 says. A new word is Mario's decision.
+
+## The words
+
+| Name | Means | Not |
+| --- | --- | --- |
+| Pi | one installation of p4, with one owner | instance |
+| owner | the person who owns the Pi and installs its plugins | admin |
+| person | anyone who signs in, the owner among them | user, guest |
+| group | persons put together (a family, a team) | role, team |
+| sign-in | one browser or device signed in as someone | session |
+| invite | a link that lets a person join | |
+| workspace | a place holding things, people and (unless a leaf) workspaces; Pi is the root. Not a thing | folder, space |
+| workspace kind | what a workspace is (`defineWorkspace`: `sessions.session`, `coding.project`); every workspace's contract is `Workspace` | workspace type |
+| session | a session workspace: a leaf with one agent thing and its own worker | chat, thread |
+| thing | one record of a plugin's kind (a notebook, a login, a session's agent), with an id and a name, linked in one or more workspaces | resource, feature |
+| kind | a plugin's type of thing (`defineThing`) | type |
+| interface | a contract many kinds implement (`defineInterface`: `environments.machine`) | family, trait |
+| kind hooks | a kind's server hooks (`making`, `made`, `deleted`, `workspaceGone`), registry `KindHooks` | thing hooks |
+| fixed thing, starter thing | what a workspace kind's `making` answers (`WorkspaceThing`): fixed stays, a starter may go | seeds |
+| link | a thing's place in a workspace; shown below unless hidden | share, attach |
+| party | whom a grant names: everyone here, the agents, a person, a group, one session's agent | role |
+| tick | one right on a thing for a party in a workspace: Read, Write; a workspace's Present, Make, Link, Hide, Rename, Manage people, Manage ticks | permission, scope |
+| grant | one row giving or withholding one tick to one party on one thing in one workspace | |
+| answer | a caller's ticks on a thing in a workspace, perhaps none | |
+| admission | Chord's decision, before an object's factory, whether and at which level a principal gets it | access check |
+| the World | the things plugin's in-memory picture of workspaces, presence, links and grants: answers, lists, `Locate` | index, cache |
+| row fact | what a list shows of a row besides its name: `touchedAt`, `attention`, a summary | metadata |
+| mark | a per-person value a plugin declares on rows (`defineMark`) | tag |
+| agent | a party, not a thing: a session's main agent and subagents, living in its agent thing | bot |
+| agent thing | the thing in a session holding its agents (`AgentKind`, `sessions.agent`) | |
+| conversation | one line of talk in a session; branches and subagents too | |
+| transcript | a conversation's entries, and the plugin and view that show them | chat |
+| entry | one item in a transcript: a message, a tool call, a marker | |
+| run | the agent's work from an input to its answer | |
+| turn | one assistant answer plus its tool calls; a run has one or more | |
+| harness | Durable in the session's worker | |
+| extension | what a kind gives the harness: tools, prompt sections, hooks | |
+| tool | one thing the agent can call | |
+| model, provider | a language model; who offers models and signs the owner in to them | |
+| machine | a thing implementing `environments.machine`: This device, an SSH host | environment, host |
+| This device | the machine p4's server runs on | local machine, localhost |
+| machine rule | who may use a machine: a person needs Use, an agent Work (`checkMachine`) | access check |
+| environment | where the agent's tools run: Durable's `ExecutionEnv`, from `MachineEnvs` | env, hands |
+| location | where a conversation works: a machine and a full folder path on it | place |
+| view | one way to show a target (thing, workspace, person, group); a kind has 0 to n | pane, panel |
+| app | draws the whole main area (`appView`): anchored to a root workspace kind, or global | view |
+| piece | a view's or app's own part of the address, after `/-/` | route state |
+| view host | the page part that resolves and draws a target's view (`useViewHost`, `HostedView`) | router |
+| component | a React component offered to others (`defineComponent`), no `View` suffix (`PaneLayout`) | widget |
+| layout | the pane grid: splits, tabs, chips on a phone | |
+| chrome | the page's frame: top bar, breadcrumb, switcher, View menu | shell |
+
+## Names inside a plugin
+
+Examples are from `apps/p4/plugins/notes/` unless named.
+
+| What | Its name | Example |
+| --- | --- | --- |
+| folder, package | `plugins/<plugin>/`, `@earendil-works/p4-<plugin>` | `notes/package.json` |
+| kind | `<plugin>.<kind>`, lower case; with one kind the two may be the same word | `notes.notes` (`contract.ts`) |
+| kind constant | `<Thing>Kind` | `NotesKind` |
+| interface | `<plugin>.<noun>`; constants `<Noun>V1`, `<Noun>V2` | `environments.machine`, `MachineV1` |
+| workspace kind | `<plugin>.<noun>`; constant `<Noun>` or `<Noun>Workspace` | `coding.project`, `SessionWorkspace` |
+| tick | a verb, lower case, never a member's name; label key `tick<Name>` | `write`, `tickWrite` |
+| store, tables | `<plugin>.store`; `<plugin>.<rows>` | `notes.store`, `notes.rows` (`store.ts`) |
+| index | `by_<what it orders by>` | `by_time` |
+| another object | `<plugin>.<what>` | `control.plugins` |
+| messages | namespace = the plugin's name; keys are names, never English | `noNote` (`messages.ts`) |
+| tool | `<noun>_<verb>`: the noun is the plugin's name, or what the tool works on; it is the tool's code-mode namespace | `notes_list`, `notes_write`; `models_list` (`providers/tools.ts`) |
+| files | `server.ts`, `worker.ts`, `web.tsx`; `contract.ts` (shared), `contract.<host>.ts`; `store.ts`, `messages.ts`, `<thing>-view.tsx`; one file per concept | `notes/` |
+| view id | the kind's name while it has one view, else `<plugin>.<view>` | `notes.notes`, `transcript.session` |
+| test hook | `data-<what>` on what a browser test finds | `data-pane-layout` (`layout/`) |
+| route | under `/_p4/<plugin>/` | `/_p4/sign-in/<name>/` (`sign-in/`) |
+| log and error text | starts with `<plugin>: ` | `notes: <id> has no note <id>` (`store.ts`) |
+| test | `describe` the mechanism, `it` the rule; never a review round | `notes/test/server.test.ts` |
+
+## Exceptions
+
+- The coding tools keep Durable's tool names: `read`, `write`, `edit`, `bash`.
+- A kind with many actions may have one tool with a tagged action.

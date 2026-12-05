@@ -5,26 +5,31 @@ import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { TelemetryContext } from "@earendil-works/pi-telemetry";
 import { afterEach } from "vitest";
 import { type Context, BACKGROUND_CONTEXT as context } from "../../../src/context/index.ts";
-import { hostKind, remote, str } from "../../../src/contracts/index.ts";
-import { createHost, type Host, type HostError } from "../../../src/host/index.ts";
+import { remote, str } from "../../../src/contracts/index.ts";
+import { createHost, type Host, type HostError, type PluginFacet } from "../../../src/host/index.ts";
 import * as chord from "../../../src/index.ts";
 import type { JsonValue } from "../../../src/json.ts";
 import { createPlugins, type Plugins } from "../../../src/node/plugins/index.ts";
-import { createWorkers, type Workers, type WorkersError } from "../../../src/node/workers/index.ts";
-import { Session, type WorkerBehaviour } from "../fixtures/workers/control.ts";
-import { settleFileEvents } from "../plugins/support.ts";
-
-/** The server's own kind. */
-export const Server = hostKind("server");
+import {
+	createWorkers,
+	type Workers,
+	type WorkersError,
+	type WorkersOptions,
+} from "../../../src/node/workers/index.ts";
+import type { Store } from "../../../src/store/index.ts";
+import { pendingWait } from "../../pending.ts";
+import { Server, Session, type WorkerBehaviour } from "../fixtures/workers/control.ts";
+import { settleFileEvents, writePlugin } from "../plugins/support.ts";
 
 /** The fixture plugin's notes at a worker. */
 export const Notes = remote("test.notes", {
 	version: 1,
 	params: { id: str() },
 	hostAddress: ({ id }) => Session({ id }),
-	variants: { main: { state: { label: str() } } },
+	state: { label: str() },
 });
 
 /** The principals of these tests. */
@@ -70,15 +75,31 @@ export type Fleet = {
 export async function fleet(
 	options: {
 		readonly entry?: string;
+		/** The workers' `baseDir` (none by default: a temporary directory). */
+		readonly baseDir?: string;
 		readonly idleMs?: number;
 		readonly heartbeat?: { readonly ping?: number; readonly close?: number };
 		readonly start?: (address: { readonly key: string }, context: Context) => Promise<JsonValue>;
 		readonly principal?: () => TestPrincipal;
 		readonly authorize?: () => boolean;
+		/** The route's admission, passed through `createWorkers` (slice 14 §2.3). */
+		readonly admit?: WorkersOptions<TestPrincipal, typeof Session>["admit"];
+		/** The server's facets (none by default). */
+		readonly facets?: readonly PluginFacet<TestPrincipal>[];
+		/** The server's store, given to its host and to the workers component. */
+		readonly store?: Store;
+		/** Called with each error of the component as it is reported (also collected in `errors`). */
+		readonly onError?: (error: WorkersError) => void;
+		/** The server host's telemetry (its spans: the route's resolves among them). */
+		readonly telemetry?: TelemetryContext;
+		/** More worker plugins in the root, by directory: each file's source (its `package.json` is written). */
+		readonly plugins?: Readonly<Record<string, Readonly<Record<string, string>>>>;
 	} = {},
 ): Promise<Fleet> {
 	const root = await mkdtemp(join(tmpdir(), "chord-workers-"));
 	await cp(PLUGINS, root, { recursive: true });
+	for (const [dir, files] of Object.entries(options.plugins ?? {}))
+		await writePlugin(root, dir, `@test/${dir}`, files);
 	await settleFileEvents();
 	const errors: WorkersError[] = [];
 	const hostErrors: HostError[] = [];
@@ -95,6 +116,8 @@ export async function fleet(
 		principal: { kind: "server" },
 		onError: (error) => hostErrors.push(error),
 		...(options.heartbeat === undefined ? {} : { heartbeat: options.heartbeat }),
+		...(options.store === undefined ? {} : { store: options.store }),
+		...(options.telemetry === undefined ? {} : { telemetry: options.telemetry }),
 	});
 	const workers = createWorkers(
 		server,
@@ -102,8 +125,10 @@ export async function fleet(
 		{
 			kind: "worker",
 			entry: options.entry ?? ENTRY,
+			...(options.baseDir === undefined ? {} : { baseDir: options.baseDir }),
 			execArgv: ["--conditions=source", "--experimental-strip-types", "--no-warnings"],
 			authorize: options.authorize ?? (() => true),
+			...(options.admit === undefined ? {} : { admit: options.admit }),
 			principal: options.principal ?? ((address) => ({ kind: "worker", id: address.params.id }) as const),
 			start: async (address, startContext) => {
 				starts.push(address.key);
@@ -112,15 +137,19 @@ export async function fleet(
 			},
 			lock: (address) => `chord-test:${root}:${address.key}`,
 			idleMs: () => options.idleMs ?? 60_000,
+			store: options.store,
 			plugins,
 			onOutput: (address, stream, chunk) => {
 				if (stream === "stdout") output.push(`${address.key} ${Buffer.from(chunk).toString().trim()}`);
 			},
-			onError: (error) => errors.push(error),
+			onError: (error) => {
+				errors.push(error);
+				options.onError?.(error);
+			},
 		},
 		context,
 	);
-	await server.load([], context);
+	await server.load(options.facets ?? [], context);
 	// The worker kind's set made now (discovery, builds): the watcher marks edits from then on.
 	await plugins.scripts("worker", context);
 	await settleFileEvents();
@@ -148,12 +177,13 @@ export async function fleet(
 }
 
 /** Waits until `ready()` holds, polling every 10 ms, for at most `ms`. */
-export async function until(ready: () => boolean, ms = 10_000): Promise<void> {
-	const deadline = Date.now() + ms;
-	while (!ready()) {
-		if (Date.now() > deadline) throw new Error("until: timed out");
-		await new Promise((resolve) => setTimeout(resolve, 10));
+export async function until(ready: () => boolean): Promise<void> {
+	const done = pendingWait(() => "until");
+	try {
+		while (!ready()) await new Promise((resolve) => setTimeout(resolve, 10));
+	} finally {
+		done();
 	}
 }
 
-export { context, Session };
+export { context, Server, Session };
