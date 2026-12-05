@@ -153,6 +153,7 @@ PATCH_ORDER=(
 	process-ownership
 	distribution-retry-defaults
 	distribution-default-settings
+	stabilize-extension-message-clicks
 )
 
 # Dependent chains: the descendant patch must keep the predecessor patch tip
@@ -189,6 +190,7 @@ CHAIN_EDGES=(
 	async-compaction:session-compression
 	session-compression:message-origin
 	message-origin:collapse-expanded-input
+	message-origin:stabilize-extension-message-clicks
 	collapse-expanded-input:prompt-invocation-cards
 	prompt-invocation-cards:long-turn-runner
 	compact-input-dock:responsive-selectors
