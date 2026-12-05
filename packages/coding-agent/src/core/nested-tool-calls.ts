@@ -14,6 +14,7 @@ import type {
 	AgentToolCallOutcome,
 	AgentToolResult,
 	AgentToolUpdateCallback,
+	BackgroundExecutionCoordinator,
 } from "@earendil-works/pi-agent-core";
 import type { JsonObject, NestedToolCallRecord, NestedToolCalls, TextContent, Usage } from "@earendil-works/pi-ai";
 import { combineUsage } from "./usage-totals.ts";
@@ -160,13 +161,15 @@ function textOf(result: AgentToolResult<unknown>): string {
 
 export class NestedToolCallRunner {
 	private readonly host: NestedToolCallHost;
+	private readonly backgroundExecutions?: BackgroundExecutionCoordinator;
 	/** Scopes by the id of the calling tool call. */
 	private readonly scopes = new Map<string, CallScope>();
 	/** Serializes nested calls that must not run concurrently. */
 	private queueTail: Promise<void> = Promise.resolve();
 
-	constructor(host: NestedToolCallHost) {
+	constructor(host: NestedToolCallHost, backgroundExecutions?: BackgroundExecutionCoordinator) {
 		this.host = host;
+		this.backgroundExecutions = backgroundExecutions;
 	}
 
 	/**
@@ -199,39 +202,49 @@ export class NestedToolCallRunner {
 			parentToolCallId: callerId,
 		});
 
-		const exclusive =
-			!scope.holdsQueue &&
-			(this.host.isSequential() ||
-				this.host.getTools().find((tool) => tool.name === name)?.executionMode === "sequential");
-		let release: (() => void) | undefined;
-		if (exclusive) {
-			const previous = this.queueTail;
-			this.queueTail = new Promise((resolve) => {
-				release = resolve;
-			});
-			await previous;
-		}
-		this.scopes.set(toolCall.id, {
-			recorder: scope.recorder,
-			nextId: 1,
-			holdsQueue: scope.holdsQueue || exclusive,
-		});
+		const tools = this.host.getTools();
+		const target = tools.find((tool) => tool.name === name);
+		const admission = target ? this.backgroundExecutions?.startNested(toolCall.id, name, callerId) : undefined;
 		let outcome: AgentToolCallOutcome;
-		try {
-			outcome = await this.host.runToolCall(toolCall, callerId, options.signal, async (partialResult) => {
-				options.onUpdate?.(partialResult);
-				await this.host.emit({
-					type: "tool_execution_update",
-					toolCallId: toolCall.id,
-					toolName: name,
-					args: toolCall.arguments,
-					partialResult,
-					parentToolCallId: callerId,
+		if (admission?.allowed === false) {
+			outcome = {
+				toolCall,
+				result: { content: [{ type: "text", text: admission.reason }], details: {} },
+				isError: true,
+			};
+		} else {
+			const exclusive =
+				!scope.holdsQueue && (this.host.isSequential() || target?.executionMode === "sequential");
+			let release: (() => void) | undefined;
+			if (exclusive) {
+				const previous = this.queueTail;
+				this.queueTail = new Promise((resolve) => {
+					release = resolve;
 				});
+				await previous;
+			}
+			this.scopes.set(toolCall.id, {
+				recorder: scope.recorder,
+				nextId: 1,
+				holdsQueue: scope.holdsQueue || exclusive,
 			});
-		} finally {
-			this.scopes.delete(toolCall.id);
-			release?.();
+			try {
+				outcome = await this.host.runToolCall(toolCall, callerId, options.signal, async (partialResult) => {
+					options.onUpdate?.(partialResult);
+					await this.host.emit({
+						type: "tool_execution_update",
+						toolCallId: toolCall.id,
+						toolName: name,
+						args: toolCall.arguments,
+						partialResult,
+						parentToolCallId: callerId,
+					});
+				});
+			} finally {
+				this.scopes.delete(toolCall.id);
+				if (admission?.allowed) this.backgroundExecutions?.finish(toolCall.id);
+				release?.();
+			}
 		}
 
 		scope.recorder.finish(record, outcome.isError, textOf(outcome.result));
