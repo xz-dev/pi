@@ -414,6 +414,7 @@ test("Release publication workflow has trusted triggers, exact checkout, and lea
   assert.ok(Object.hasOwn(workflow.on, "workflow_dispatch"));
   assert.deepEqual(workflow.permissions, {});
   assert.deepEqual(workflow.jobs["release-matrix"].permissions, { contents: "read" });
+  assert.deepEqual(workflow.jobs["generate-model-input"].permissions, { contents: "read" });
   assert.deepEqual(workflow.jobs["validate-source"].permissions, { contents: "read" });
   assert.deepEqual(workflow.jobs["build-target"].permissions, { contents: "read" });
   assert.deepEqual(workflow.jobs["aggregate-release-candidate"].permissions, { contents: "read" });
@@ -471,6 +472,99 @@ test("Release publication workflow has trusted triggers, exact checkout, and lea
   assert.throws(() => readFileSync(join(ROOT, ".github", "workflows", "build-binaries.yml"), "utf8"), /ENOENT/);
 });
 
+test("release input fails before packing if generation adds, removes or changes provider declarations", (t) => {
+  const step = workflow.jobs["generate-model-input"].steps.find((entry) => entry.name === "Generate and validate the release model input once");
+  const root = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "pi-release-declaration-check-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const providers = join(root, "packages", "ai", "src", "providers");
+  const original = join(providers, "original.models.ts");
+  const added = join(providers, "added.models.ts");
+  mkdirSync(providers, { recursive: true });
+  writeFileSync(original, "original\n");
+  execFileSync("git", ["init", "--quiet"], { cwd: root });
+  execFileSync("git", ["add", "packages"], { cwd: root });
+  execFileSync("git", ["-c", "user.email=fixture@example.com", "-c", "user.name=Fixture", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"], { cwd: root });
+  const guard = step.run.split("\nnode scripts/release-model-input.mjs pack")[0].replace("npm run generate:models\n", "");
+  const run = () => spawnSync("bash", ["-e", "-c", guard], { cwd: root, encoding: "utf8" });
+  assert.equal(run().status, 0);
+  for (const mutate of [() => writeFileSync(added, "new\n"), () => rmSync(original), () => writeFileSync(original, "changed\n")]) {
+    mutate();
+    const result = run();
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stdout, /Generated model declarations differ from this commit/);
+    rmSync(added, { force: true });
+    writeFileSync(original, "original\n");
+  }
+});
+
+test("release model input is generated once on Linux and reused by validate-source and every build", () => {
+  const artifactName = "github-release-model-input-${{ github.sha }}.json";
+  const producer = workflow.jobs["generate-model-input"];
+  assert.equal(producer.needs, "release-matrix");
+  assert.equal(producer["runs-on"], "ubuntu-24.04");
+  assert.deepEqual(producer.permissions, { contents: "read" });
+  const generateStep = producer.steps.find((step) => step.name === "Generate and validate the release model input once");
+  assert.match(generateStep?.run, /^npm run generate:models\n/);
+  assert.match(generateStep?.run, /git status --porcelain=v1 --untracked-files=all -- packages\/ai\/src\/models\.generated\.ts packages\/ai\/src\/providers/);
+  assert.match(generateStep?.run, /exit 1\nfi\nnode scripts\/release-model-input\.mjs pack/);
+  const upload = producer.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
+  assert.ok(producer.steps.indexOf(generateStep) < producer.steps.indexOf(upload));
+  assert.equal(upload.with.name, artifactName);
+  assert.equal(upload.with.path, "${{ runner.temp }}/github-release-model-input-${{ github.sha }}.json");
+  assert.equal(upload.with.archive, false, "the input must be one raw file, not an attacker-controlled zip archive");
+  assert.equal(upload.with["if-no-files-found"], "error");
+  assert.equal(upload.with.overwrite, false, "a completed generation must be immutable for every later retry");
+  assert.equal(upload.with["retention-days"], 14);
+  assert.doesNotMatch(artifactName, /run_attempt|RUN_ATTEMPT/);
+
+  for (const name of ["validate-source", "build-target", "build-freebsd"]) {
+    const needs = Array.isArray(workflow.jobs[name].needs) ? workflow.jobs[name].needs : [workflow.jobs[name].needs];
+    assert.ok(needs.includes("generate-model-input"), `${name} must wait for the single generated input`);
+  }
+
+  for (const name of ["validate-source", "build-target"]) {
+    const steps = workflow.jobs[name].steps;
+    const downloadIndex = steps.findIndex(
+      (step) => step.uses?.startsWith("actions/download-artifact@") && step.with?.name === artifactName,
+    );
+    assert.ok(downloadIndex >= 0, `${name} must download the SHA-scoped input artifact`);
+    assert.equal(steps[downloadIndex].with.path, "${{ runner.temp }}/release-model-input");
+    assert.equal(steps[downloadIndex].with["skip-decompress"], true, `${name} must never auto-extract the input artifact`);
+    assert.equal(steps[downloadIndex].with["digest-mismatch"], "error", `${name} must fail closed on artifact digest mismatch`);
+    const installIndex = steps.findIndex((step) => step.name === "Install the release model input");
+    assert.ok(installIndex > downloadIndex, `${name} must install the downloaded input`);
+    assert.equal(steps[installIndex].shell, "bash");
+    assert.equal(steps[installIndex].run, 'node scripts/release-model-input.mjs install "$RUNNER_TEMP/release-model-input"');
+    const runSteps = steps.flatMap((step) => (typeof step.run === "string" ? [step.run] : []));
+    assert.ok(!runSteps.some((run) => run.includes("hydrate:model-data") || run.includes("generate-models")), `${name} must not regenerate model data`);
+  }
+  assert.ok(workflow.jobs["validate-source"].steps.some((step) => step.run === "npm run build:offline && bash scripts/check-allow-model-catalog-drift.sh"));
+  assert.ok(workflow.jobs["build-target"].steps.some((step) => step.run === "npm run build:offline"));
+
+  const freebsdSteps = workflow.jobs["build-freebsd"].steps;
+  const freebsdDownloadIndex = freebsdSteps.findIndex(
+    (step) => step.uses?.startsWith("actions/download-artifact@") && step.with?.name === artifactName,
+  );
+  const freebsdVmIndex = freebsdSteps.findIndex((step) => step.uses?.startsWith("vmactions/freebsd-vm@"));
+  assert.ok(freebsdDownloadIndex >= 0 && freebsdDownloadIndex < freebsdVmIndex, "the input artifact must be present before the VM rsyncs the checkout");
+  assert.equal(freebsdSteps[freebsdDownloadIndex].with.path, ".artifacts/release-model-input");
+  assert.equal(freebsdSteps[freebsdDownloadIndex].with["skip-decompress"], true, "FreeBSD must never auto-extract the input artifact");
+  assert.equal(freebsdSteps[freebsdDownloadIndex].with["digest-mismatch"], "error", "FreeBSD must fail closed on artifact digest mismatch");
+  assert.equal(freebsdSteps[freebsdVmIndex].with.sync, "rsync");
+  const freebsdScript = readFileSync(join(ROOT, "scripts", "freebsd-release.sh"), "utf8");
+  const guestInstall = "node scripts/release-model-input.mjs install .artifacts/release-model-input";
+  assert.ok(freebsdScript.includes(guestInstall));
+  assert.ok(freebsdScript.indexOf(guestInstall) < freebsdScript.indexOf("npm run build:offline"));
+  assert.ok(!freebsdScript.includes("hydrate:model-data"), "the FreeBSD guest must not fall back to remote hydration");
+
+  const installer = readFileSync(join(ROOT, "scripts", "release-model-input.mjs"), "utf8");
+  assert.match(installer, /entry\.isFile\(\)/);
+  assert.match(installer, /assertExactFileSet\("raw input files"/);
+  assert.match(installer, /raw input fingerprint mismatch/);
+  assert.match(installer, /validateGeneratedModelData\(root\)/);
+  assert.match(installer, /writeFileSync\(join\(dataDirectory, file\), content\)/);
+});
+
 test("workflow generates the authoritative matrix and parallel-builds one artifact per target", () => {
   assert.match(workflowText, /bun-targets\.mjs --matrix/);
   assert.match(workflowText, /fromJSON\(needs\.release-matrix\.outputs\.matrix\)/);
@@ -485,9 +579,10 @@ test("workflow generates the authoritative matrix and parallel-builds one artifa
       .filter((value) => typeof value === "string" && value.startsWith("github-release-")),
   );
   assert.ok(releaseArtifactReferences.length > 0);
-  // Attempt-less artifact names plus overwrite:true keep "re-run failed jobs"
-  // working: reused successful jobs keep their attempt-1 artifacts, while
-  // re-run jobs on later attempts must resolve the same names.
+  // Attempt-less artifact names keep "re-run failed jobs" working: reused
+  // successful jobs keep their attempt-1 artifacts, while re-run target jobs on
+  // later attempts must resolve the same names. The terminal model-input upload
+  // is the one exception to overwrite:true so the shared input stays immutable.
   for (const reference of releaseArtifactReferences) {
     assert.doesNotMatch(reference, /github\.run_attempt/);
   }
@@ -495,7 +590,8 @@ test("workflow generates the authoritative matrix and parallel-builds one artifa
     for (const step of job.steps ?? []) {
       const isUpload = typeof step.uses === "string" && step.uses.startsWith("actions/upload-artifact@");
       if (isUpload && typeof step.with?.name === "string" && step.with.name.startsWith("github-release-")) {
-        assert.equal(step.with?.overwrite, true, `upload step must overwrite: ${step.with.name}`);
+        const expectedOverwrite = step.with.name !== "github-release-model-input-${{ github.sha }}.json";
+        assert.equal(step.with?.overwrite, expectedOverwrite, `unexpected overwrite policy: ${step.with.name}`);
       }
     }
   }
