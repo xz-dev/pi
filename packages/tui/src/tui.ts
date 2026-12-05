@@ -59,6 +59,8 @@ export interface TuiMouseEventResult {
 	focus?: boolean;
 	/** Keep enclosing scroll views at their current offset when revealing content. */
 	preserveScroll?: boolean;
+	/** Keep a row in the primary scroll view in place during a local content change. */
+	scrollAnchor?: { row: number; delta: number };
 	/**
 	 * Explicitly request or suppress a render. Move and release default to false;
 	 * press, click, drag, and wheel default to true.
