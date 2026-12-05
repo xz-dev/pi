@@ -3,9 +3,9 @@
 The app kit (slice 13, design §23 "The app kit", decisions "The app kit, point 1" to "point 5"): an opinionated layer
 over `http`, `workers` and `plugins` so an app is its API, its built-in plugins and a start script. `startServer` on the
 server, `startWorker` in a worker's entry; the kit makes the data directory, the stores, the hosts, HTTP with deny by
-default, sessions and the owner's sign-in, device pairing, each host's files, export and import per address, and the
+default, sign-ins and the owner's sign-in, device pairing, each host's files, export and import per address, and the
 plugin roots with "apply changes". Node-only. Exported as `@earendil-works/chord/app`. Examples 53 (`53-app/`, a whole
-small app), 54 (sessions and pairing) and 55 (export and import) run one app; 65 (`65-files.ts`) shows `Files` on a
+small app), 54 (sign-ins and pairing) and 55 (export and import) run one app; 65 (`65-files.ts`) shows `Files` on a
 host of its own.
 
 ## For apps (`index.ts`)
@@ -34,7 +34,7 @@ const app = await startServer<P>({
 	}],
 	files: { maxFile: 256 * 2 ** 20, maxTotal: 4 * 2 ** 30 },  // every host's caps (these are the defaults)
 	install: { npmCommand: ["npm"] },               // how installs run npm
-	limits: { ephemeralSessions: 1000, pendingPairings: 100, pairingsPerAddress: 10,   // the defaults
+	limits: { ephemeralSignIns: 1000, pendingPairings: 100, pairingsPerAddress: 10,   // the defaults
 		uploads: 64, importBytes: 4 * 2 ** 30, importEntries: 100_000 },
 	web: { entry: "./src/web/main.tsx", page: (request, assets) => shell(request.nonce, assets) },   // slice 11
 	tui: { entry: "./src/tui/main.ts" },
@@ -46,8 +46,8 @@ console.log(`Open ${app.ownerLink()}`);
 app.host; app.http; app.workers.get("project"); app.plugins.state; app.dataDir; app.ownerTokenFile;
 await app.basesBuilt;                                       // the bases built after the listen (failures reported)
 await app.baseWatched;                                      // base code recorded and watched (after the start)
-await app.plugins.install({ git: url, ref: "v1" }, ctx);   // into <dataDir>/plugins/
-await app.applyChanges(ctx);                                // build the dirty plugins, roll out: server, then workers
+await app.plugins.install({ kind: "git", git: url, ref: "v1" }, ctx);   // into <dataDir>/plugins/
+const { restartNeeded } = await app.applyChanges(ctx);      // build the dirty plugins, roll out; base files changed
 await app.exportData(Project({ id }), "p.tar", ctx);
 await app.importData("p.tar", Project({ id: "copy" }), ctx);
 await app.close(ctx);                                       // http, workers, host, store, plugins, the lock
@@ -57,13 +57,13 @@ startWorker<P>({ api, kinds, busy, onError });
 ```
 
 - **The principal type** `P` is the app's. The kit needs `principal.server`, `principal.owner` (any value of `P`: one of
-  the app's users or a variant of its own) and, with worker kinds, `principal.worker(address)` (worker kinds without it
+  the app's users or a kind of its own) and, with worker kinds, `principal.worker(address)` (worker kinds without it
   are a type error on `AppOptions`, also a `workers` list typed as an array, not a tuple, that is empty). The owner must
-  be strict JSON (sessions keep it as JSON) and not the server's principal: `startServer` refuses either. The owner
+  be strict JSON (sign-ins keep it as JSON) and not the server's principal: `startServer` refuses either. The owner
   link, the owner token file and device pairing sign in as `principal.owner`; pairing's confirm and approval, its caps'
   exemption and invites recognize it by canonical JSON (`samePrincipal`: the default principal key, computed once per
-  principal object). Changing `principal.owner` between starts replaces the owner token file and revokes its session;
-  other sessions issued for the previous owner stay its own (the app revokes them through `Sessions` if it wants).
+  principal object). Changing `principal.owner` between starts replaces the owner token file and revokes its sign-in;
+  other sign-ins issued for the previous owner stay its own (the app revokes them through `SignIns` if it wants).
 - **The API's modules** are named by convention: `<api>/<version>` for every kind and `<api>/<version>/<kind>` for a
   kind's own; a kind's `packages` (React for a web kind) are host packages besides. The modules are this process's
   instances; the worker's entry passes the same `api` and `kinds`.
@@ -72,7 +72,7 @@ startWorker<P>({ api, kinds, busy, onError });
   through a symbolic link: a second is refused after a second's wait), the layout made private (below), the cookie
   secret, the server's store, the host (address `Server()`, `principal.server`), `createHttp` (the links endpoint at
   `/chord`), the plugins component with the two roots, one workers component per worker kind (none without worker
-  kinds), the server's plugins loaded with the kit's core facets (`chord.http`, `chord.app.info`, `chord.app.sessions`,
+  kinds), the server's plugins loaded with the kit's core facets (`chord.http`, `chord.app.info`, `chord.app.sign-ins`,
   `chord.app.owner`, `chord.app.pairing`, `chord.app.files`, `chord.themes`, `chord.themes.choice`,
   `chord.translations`, `chord.locale.choice`), the owner token file, the listening port, the owner link. Then, off the
   start's path: the bases built (the web and terminal base bundles, each worker kind's worker base; `app.basesBuilt`;
@@ -92,6 +92,8 @@ The kit's start-data objects serve process values to plugins: `AppInfo` (`chord.
 `name`, `version`, the newest API version, `owner`, the app's `principal.owner`) and `WorkerInfo`
 (`chord.app.worker-info`, on workers: `address`, `start`, the start data the app's `start(address)` made). Plugins
 `self.get(AppInfo, {})` through the app's API, which re-exports them; nothing else of the process reaches a plugin.
+The facets serving them, `appInfoFacet(info)` and `workerInfoFacet(info)`, are exported for apps that run hosts of their
+own (an app's tests with its server and workers in one process).
 
 ## Base code
 
@@ -102,35 +104,36 @@ declares the registries; process values (paths, the start data, the version) rea
 objects, not through closures over the start script. Example 53: the API declares `Sections`, the home plugin serves it
 and reads `AppInfo`.
 
-## Sessions and sign-in
+## Sign-ins
 
 - **Deny by default** (`http`): a route or socket without a principal answers 401 before plugin code runs unless its
   contribution says `public: true`; the `/chord` links endpoint needs a principal.
-- **Sessions** (`Sessions`, `chord.app.sessions`, local, one per server): `issue({ principal, label, kind: "browser"
-  | "device" | "ephemeral", secure? })` returns `{ id, token, cookie }`, `verify(token)` the principal or `null`,
-  `revoke(id)`, `list` (browser and device sessions: `id`, `label`, `kind`, `principal`, `created`, `lastUsed`; never a
+- **Sign-ins** (`SignIns`, `chord.app.sign-ins`, local, one per server; decision "Sign-ins, not sessions"): a sign-in
+  is one browser or device signed in as a principal: its cookie or token, its expiry, its revocation.
+  `issue({ principal, label, kind: "browser" | "device" | "ephemeral", secure? })` returns `{ id, token, cookie }`, `verify(token)` the principal or `null`,
+  `revoke(id)`, `list` (browser and device sign-ins: `id`, `label`, `kind`, `principal`, `created`, `lastUsed`; never a
   token or hash). A token is `<id>.<secret>` (32 random bytes, base64url); only the secret's SHA-256 is kept, compared
-  in constant time. The kit's authenticator reads `Authorization: Bearer <token>` or the session cookie
-  `chord-session` (signed with `server/cookie-secret`, `HttpOnly`, `SameSite=Strict`, `Secure` for a remote browser,
+  in constant time. The kit's authenticator reads `Authorization: Bearer <token>` or the sign-in cookie
+  `chord-sign-in` (signed with `server/cookie-secret`, `HttpOnly`, `SameSite=Strict`, `Secure` for a remote browser,
   400 days, renewed by a response once older than a day, so a browser used within every 400 days stays signed in;
-  an ephemeral one only while the browser runs); a malformed token or an id that is no session (a prototype
-  key included) is a plain 401. Browser and device sessions persist in the server's store; `lastUsed` is written at
-  most once a minute, and a session unused for 400 days ends (checked when it is used, removed then). Ephemeral
-  sessions (a public login) live in memory only (`ephemeral-sessions.ts`), never listed: at most
-  `limits.ephemeralSessions`, none outliving the server's run, so a login costs the same whatever came before. Past
+  an ephemeral one only while the browser runs); a malformed token or an id that is no sign-in (a prototype
+  key included) is a plain 401. Browser and device sign-ins persist in the server's store; `lastUsed` is written at
+  most once a minute, and a sign-in unused for 400 days ends (checked when it is used, removed then). Ephemeral
+  sign-ins (a public login) live in memory only (`ephemeral-sign-ins.ts`), never listed: at most
+  `limits.ephemeralSignIns`, none outliving the server's run, so a login costs the same whatever came before. Past
   the cap the oldest ends: a flood of logins signs out the earliest ephemeral users (the trade for bounded memory). An
-  ephemeral session ends with its client's connection (slice 11): once the last Chord link opened with it closed and
+  ephemeral sign-in ends with its client's connection (slice 11): once the last Chord link opened with it closed and
   none opened for a minute (a reload, a reconnect), or when none opened within a minute of the login; the links
   endpoint's `opened` hook counts them.
 - **The owner link:** each start makes a one-time token (single use, 10 minutes, the previous start's no longer
   valid), `app.ownerLink()` is `http://<the address listened on>:<port>/_chord/owner#<token>` (`127.0.0.1` for
   `0.0.0.0`, `[::1]` for `::`, an IPv6 address in brackets). The page at `GET /_chord/owner` posts
-  the fragment's token to `POST /_chord/owner` (public), which consumes it and sets an owner browser session's cookie.
+  the fragment's token to `POST /_chord/owner` (public), which consumes it and sets an owner browser sign-in's cookie.
   The token stays in the fragment: browsers never send it, so it never reaches a log. No owner by loopback alone.
-- **The owner token file** `<dataDir>/owner-token`: a device session of the owner for command-line clients on the same
+- **The owner token file** `<dataDir>/owner-token`: a device sign-in of the owner for command-line clients on the same
   machine, mode 0600, written in one step (a temporary file made exclusively with mode 0600, then linked or renamed into
-  place). Kept while its token authenticates as the owner (its session exists, the secret matches, not expired, its
-  principal is `principal.owner`; its mode set to 0600 again); replaced at the next start otherwise, its session revoked
+  place). Kept while its token authenticates as the owner (its sign-in exists, the secret matches, not expired, its
+  principal is `principal.owner`; its mode set to 0600 again); replaced at the next start otherwise, its sign-in revoked
   when it names another principal (the owner changed).
 - **Device pairing** for clients elsewhere: `POST /_chord/pair` (public, `{ label? }`) returns `{ code, poll }`; the
   owner opens `/_chord/pair/<code>` signed in (owner only, a confirm page naming the device) and approves; the
@@ -177,7 +180,7 @@ export default users.facet;
 
 Every start sets these modes again, on the server's part when the server starts and on a worker's when it starts:
 a data directory made looser before (or restored with other modes) is tightened, so other local users can neither
-read a store (it holds the sessions) nor replace it.
+read a store (it holds the sign-ins) nor replace it.
 
 A worker's key is percent-encoded as one directory name (`/`, `\`, `.` and capital letters included, so keys differing
 only in case stay apart on a case-insensitive file system), or `sha256-<hex>` past 160 characters.
@@ -261,19 +264,23 @@ archive leaves nothing. The next hold starts the worker on the imported store an
 
 ## Plugins
 
-Roots: the app's `root` (required: a plugin of it failing stops `startServer`) and `<dataDir>/plugins/` (the user's:
-installs go there). `app.plugins.state` is the plugins component's marks for the app's "apply changes" button.
+Roots: the app's `root` (required: a plugin of it failing stops `startServer`; `{ path, installed: true }` when the app
+ships it, so it is listed once, never watched and never read at an apply, D210) and `<dataDir>/plugins/` (the user's,
+a source root: installs go there). `app.plugins.state` is the plugins component's marks for the app's "apply changes"
+button.
 
-Its `base` ("restart needed") compares base code with what runs by content, with one latched exception. By content:
-true while a recorded file's bytes differ from the bytes the running code was built from, or it is gone, or a source
-file (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.json`, `.css`) is new in one of `base`'s
-directories, and false again once the files are back to those bytes (a formatter rewriting a file unchanged, a branch
-switched and back, an `npm run build` leave no mark). The exception, per timestamp: a scanned file of the server's own
-code whose mtime or ctime (either one) falls after the process started (`performance.timeOrigin`) and not later than
-the scan's time plus 5 s is recorded as differing whatever its bytes, and marks `base` until the next restart, even
-when its bytes are restored. Node may have loaded other bytes than the scan read, and the bytes Node loaded are
-unknown. It is conservative: an edit made after the process started but before Node read the file, a rewrite with the
-same bytes, and a change of metadata only (ctime) mark too. A timestamp outside that range is ignored (stamped in the
+Its `base` ("restart needed") names the base files that differ from what runs, compared by content, with one latched
+exception. By content: it names a recorded file whose bytes differ from the bytes the running code was built from or
+that is gone, and a source file (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.json`, `.css`) new in
+one of `base`'s directories (one the start's inventory lacks: a base bundle that read it does not make it known), and no
+longer once the files are back to those bytes (a formatter rewriting a file unchanged, a branch switched and back, an
+`npm run build` leave no mark). The list is kept from the comparisons, so following the marks reads nothing. The
+exception, per timestamp: a scanned file of the server's own code whose mtime or ctime (either one) falls after the
+process started (`performance.timeOrigin`) and not later than the scan's time plus 5 s is recorded as differing whatever
+its bytes, and stays named in `base` until the next restart, even when its bytes are restored. Node may have loaded
+other bytes than the scan read, and the bytes Node loaded are unknown. It is conservative: an edit made after the
+process started but before Node read the file, a rewrite with the same bytes, and a change of metadata only (ctime) mark
+too. A timestamp outside that range is ignored (stamped in the
 future: a skewed clock, an unpacked archive), which does not exempt the file when its other timestamp is in range; a
 file neither of whose timestamps is in range is compared by content alone. What remains unseen: an edit in that window
 whose timestamp does not show it, on a file system with coarse timestamps (1 s, 2 s on FAT) or a clock behind the process's
@@ -281,25 +288,35 @@ whose timestamp does not show it, on a file system with coarse timestamps (1 s, 
 that hash.
 
 What is recorded: the app's `base` files and directories, hashed at start; each base's bytes as its esbuild loader read
-them (the web's, the terminal's, each worker kind's: the entry and everything it imports), once it is built; and the
-server's own code, a best-effort static scan of its entry (`process.argv[1]`, the start script) after the bases are
-built: esbuild bundles it with the server's conditions only to record the files it reads, nothing written or run
-(about 150 ms). The scan sees the literal imports of the start script's static graph, including lazy literal
-`import()`s Node may never run (conservative: such a file's edit asks for a restart); a computed `import(x)` and modules
-a custom loader provides are not seen; an import that does not resolve (an inactive optional import of a missing file
-or package, a loader's scheme) is left out; it resolves as Node does (the conditions, `main`, no `tsconfig.json`
+them (the web's, the terminal's, each worker kind's: the entry and everything it imports), once it is built (a base
+that did not build is recorded as never built: its entry with a hash no bytes have, so `base` names it until a
+restart builds it, also once its file is fixed); and the server's own code, a best-effort static scan of its entry
+(`process.argv[1]`, the start script) after the bases are built: esbuild bundles it with the server's conditions only
+to record the files it reads, nothing written or run, in the base child (`nodeBaseInputs`; about 240 ms with the
+child's start, nothing left in the server's heap; the kit's close kills it). The scan sees the literal imports of the
+start script's static graph, including lazy literal `import()`s Node may never run (conservative: such a file's edit
+asks for a restart); a computed `import(x)` and modules a custom loader provides are not seen; a static import of a
+file that does not resolve is recorded as gone (the running code had it); a dynamic import or a package that does not
+resolve (an inactive optional import, a loader's scheme) is left out; it resolves as Node does (the conditions, `main`, no `tsconfig.json`
 `paths`). Any other failure of the scan (a file esbuild cannot parse) is reported (`server_scan`) and the server runs
 without that record. An entry under `node_modules` is installed code (an npm-installed app, a test runner) and, as every
 file under `node_modules`, never compared (an npm upgrade is a restart anyway). Each record is compared once when the
 kit starts watching it and at every change. Only the automatic records, the bases' and the scan's, are added after the
 start (the app's `base` files and directories are hashed during it): the server answers meanwhile, and until
-`app.baseWatched` settles (every record compared once) `base` is not known (`false` may mean "not compared yet"); the
-close does not wait for it.
+`app.baseWatched` settles (every record compared once) `base` is not known (an empty list may mean "not compared yet");
+the close does not wait for it.
 
 `applyChanges` builds the dirty plugins (and installed ones) and rolls out to the server, then each worker kind, then
-the clients; nothing is applied by itself. A surface whose base has not been built yet is built first by its step (an
-aborted Apply stops waiting there: the rollout stops at that step, the build goes on); one whose base failed fails its
-step.
+the clients; nothing is applied by itself. Every save completed before the call counts: the apply first reads every
+file the plugins component tracks and lists its directories (`Plugins.apply`; about 21 µs per file, about 62 ms for
+3,000; `docs/benchmarks.md`).
+It answers the rollout's result and `restartNeeded`: the base files `base` names, in order. An apply made before
+`app.baseWatched` settled waits for it (bounded by its context and the close), so the answer covers the code the
+start records; once its rollout ran it never rejects. A base change is applied by a restart (decision "A base change answers restart needed"): no base is rebuilt, no worker
+restarted and no page reloaded by an apply. A surface whose base has not been built yet is built first by its step (an
+aborted Apply stops waiting there: the rollout stops at that step, the build goes on; the kit's close ends it, its child
+killed, before HTTP drains the requests waiting for it); one whose base failed fails its step. (In the kit an apply
+reaches that step only after `baseWatched`, which waits for the first builds.)
 
 ## Startup cost
 
@@ -331,11 +348,11 @@ desktop (slayer, Linux x64, Node 24.4.1, warm file system).
 ## Internals
 
 `app.ts` (`startServer`, the `App`), `worker.ts` (`startWorker`), `layout.ts` (the layout, private directories and
-stores), `secrets.ts` (tokens, hashes, files of mode 0600), `sessions.ts`, `owner.ts` (owner link and token file),
+stores), `secrets.ts` (tokens, hashes, files of mode 0600), `sign-ins.ts`, `owner.ts` (owner link and token file),
 `pairing.ts`, `files.ts` (`Files`, `FilesFolder`, the facet), `files-index.ts` (the index's tables, documents,
 queries and changes), `blobs.ts` (blob files), `folder-views.ts` (live listings), `uploads.ts` (chunked uploads),
 `files-copy.ts` (`copyFiles`), `info.ts` (start-data objects), `archive.ts` and `tar.ts`
-(export and import), `ephemeral-sessions.ts`, and the optional plugins `users.ts`, `invite.ts`, `ephemeral.ts`.
+(export and import), `ephemeral-sign-ins.ts`, and the optional plugins `users.ts`, `invite.ts`, `ephemeral.ts`.
 
 ## Web and terminal (slice 11)
 
