@@ -89,12 +89,41 @@ for dependency-only planning rather than guessing solver policy. Package source
 updates retain their existing behavior, and applying updates uses the native
 package manager's existing security policy.
 
+For Bun-managed extension roots, availability means more than a compatible
+version existing in the registry. Bun solves a package name against the whole
+managed root and its lockfile. Another package or lock entry can therefore keep
+a dependency at the current version even when the extension's own range allows a
+newer one. A startup notification appears only when Pi's Bun preflight can
+advance the dependency under those current constraints. If the constraint is
+later relaxed or removed, the same dependency can be reported again; Pi does not
+keep a cross-session ignore list.
+
+Update output is measured after the native update, not inferred from exit status
+zero:
+
+- `fake-dep (dependency of npm:fake-extension@1.0.0) 1.0.0 -> 1.1.0` means that
+  dependency was re-resolved at the new version.
+- `fake-dep (dependency of npm:fake-extension@1.0.0) is still 1.0.0 after update`
+  means the native command completed but the installed instance did not move.
+- `Could not verify whether dependency fake-dep ...` means Pi could not prove
+  ownership or the solver result, so it did not claim success.
+
+A summary such as `Updated 1 package and 2 dependencies` counts package bodies
+and dependencies separately. A partial dependency update reports the
+dependencies that changed and warns for those that did not. Do not delete or
+hand-edit `bun.lock` to force a notification away: the lock records real
+constraints, and removing it can change the dependency set Pi is trying to
+preserve.
+
 Dependency availability checks do not modify installed plugins, dependency
-graphs or author locks, and do not run lifecycle scripts. Git metadata checks may
-use an owned temporary repository, removed after success or failure; normal
-native cache writes can still occur. Pi does not reset or clean a Git checkout
-merely to refresh dependencies. Restart Pi after updating loaded extension code
-or dependencies.
+graphs or author locks, and do not run lifecycle scripts. For Bun registry
+dependencies, Pi copies only solver metadata into an owned temporary directory,
+runs a lockfile-only solver preflight with scripts disabled, compares the
+structured lock result and removes the copy after success or failure. Git
+metadata checks may use an owned temporary repository, also removed after use;
+normal native cache writes can still occur. Pi does not reset or clean a Git
+checkout merely to refresh dependencies. Restart Pi after updating loaded
+extension code or dependencies.
 
 ## Automatic retries
 
