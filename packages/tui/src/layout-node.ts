@@ -31,6 +31,12 @@ export interface ScrollLayoutState {
 	readonly viewportHeight: number;
 	getContentWidth(width: number): number;
 	updateLayout(contentHeight: number, viewportHeight: number, requestRender: () => void): void;
+	updateLayoutWithAnchor(
+		contentHeight: number,
+		viewportHeight: number,
+		requestRender: () => void,
+		contentLines: readonly string[],
+	): void;
 }
 
 export interface ScrollLayoutNode {
