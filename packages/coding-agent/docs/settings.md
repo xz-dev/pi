@@ -44,7 +44,8 @@ See [Choose a Model](models.md) for model selection and thinking controls.
 | Setting | Type | Default | Description |
 |---|---|---|---|
 | `defaultTools` | `string[]` | `read`, `bash`, `edit`, `write` | Tools enabled at startup. Plain names replace the defaults; `+name` adds a tool and `-name` removes one. An empty array disables all built-in tools but not extension or SDK tools. |
-| `backgroundToolCalls` | object | `{}` | Per-tool managed execution rules. An empty rule uses a 600-second detach threshold. |
+| `backgroundToolCalls` | object | Unset | Allow only `bash`, `powershell`, and the named tools to run in the background. A rule can set `detachAfterSeconds`. |
+| `disabledBackgroundToolCalls` | `string[]` | `[]` when neither setting is present | Keep the named tools in the foreground. Cannot be combined with `backgroundToolCalls`. |
 | `codemode.mode` | `"on"` \| `"only"` | `"on"` | How the `codemode` tool presents tools while it is active. `on`: declared tools get a note on calling them from scripts appended to their description, and the `codemode` prompt section lists only tools that are not declared. `only`: the section also lists the active built-in and extension tools with their declarations, and they are hidden from the model, so it reaches them through `codemode`. |
 | `codemode.inlineBudget` | number | `0` | Estimated tokens (characters / 4) the `codemode` prompt section may spend on tool declarations. Tools that do not fit are named, or only their namespace is listed, and scripts look up their APIs with `api()`. |
 
@@ -64,7 +65,11 @@ This replaces `bash` with `powershell` and enables `grep`: `["-bash", "+powershe
 
 The `tool_task` management tool remains available even with an empty `defaultTools` array; when using `--tools` with plain names, include `tool_task` explicitly when needed.
 
-`backgroundToolCalls` opts named extension or SDK tools into managed execution. A rule such as `"long_report": { "detachAfterSeconds": 900 }` must use a positive finite threshold; invalid rules are diagnosed and ignored. Unlisted third-party tools stay foreground-only. AI-called `bash` and `powershell` use a 600-second default detach threshold when their timeout is omitted or greater than 1200 seconds. User-entered `!` and `!!` commands are not managed, and `tool_task` itself is never auto-backgrounded. See [Manage long-running tool calls](usage.md#manage-long-running-tool-calls) for lifecycle and cancellation details.
+By default, ordinary tools that the model can call can run in the background, including extension, SDK, and direct MCP tools. Use `"disabledBackgroundToolCalls": ["report"]` to keep `report` in the foreground. A direct call can still run, but it cannot detach, and `long_turn` cannot start it. Use exact registered names, including the full name of a direct MCP tool. Names disabled in either user or project settings stay disabled. The restriction also applies to targets dispatched through Pi by a background tool.
+
+To retain the old shell-only background defaults, set `"backgroundToolCalls": {}` explicitly. To allow another tool as well, use e.g. `"backgroundToolCalls": {"long_report": {"detachAfterSeconds": 900}}`. An empty rule uses 600 seconds. A threshold must be positive and finite. Do not set both list modes, even across user and project settings: Pi reports a configuration conflict.
+
+For ordinary calls the default foreground wait is 600 seconds; waiting this long does not cancel the call. Without an explicit shell rule, `bash` and `powershell` auto-detach only when their timeout is omitted or greater than 1200 seconds. User-entered `!` and `!!` commands are not managed. The `long_turn` and `tool_task` management tools cannot themselves run in the background. See [Manage long-running tool calls](usage.md#manage-long-running-tool-calls).
 
 CLI tool options override this setting for one invocation. `--tools` with only `+name` and `-name` entries changes the resolved `defaultTools` selection instead, for example `pi --tools +codemode`. On `/reload`, these entries apply to the reloaded setting too, so a tool removed with `-name` stays removed. See [Command Line](cli.md#tools).
 
