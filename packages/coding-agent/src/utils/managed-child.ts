@@ -171,6 +171,8 @@ function parseManagedReady(env: ContractEnvironment, selfPid: number, record: st
 /** Shared first-loss state for the lifecycle endpoint's single observer. */
 export interface OwnerLossObserver {
 	stop(): void;
+	/** Check the Unix lifecycle endpoint before reopening suspended input. */
+	probeUnixLiveness?(): Promise<boolean>;
 	/** Fixed-origin monotonic milliseconds, comparable across Node/Bun workers. */
 	readonly observedAt: number | undefined;
 }
@@ -288,6 +290,7 @@ function startLifecycleObserver(
 	const observation = new BigInt64Array(new SharedArrayBuffer(BigInt64Array.BYTES_PER_ELEMENT));
 	const workerSource = `
 import { parentPort, workerData } from "node:worker_threads";
+import { readSync } from "node:fs";
 import { Socket } from "node:net";
 import { Readable } from "node:stream";
 import { createRequire } from "node:module";
@@ -327,7 +330,7 @@ async function* windowsChunks() {
 const pipe = windows ? Readable.from(windowsChunks()) : process.versions.bun
  ? Readable.fromWeb(Bun.file(workerData.fd).stream())
  : new Socket({ fd: workerData.fd, readable: true, writable: false });
-pipe.on("data", chunk => {
+function consume(chunk) {
  for (const byte of chunk) {
   if (lost) return;
   if (byte === 10) {
@@ -338,9 +341,29 @@ pipe.on("data", chunk => {
   if (byte < 32 || byte > 126 || record.length >= 255) { loss("invalid-record"); return; }
   record += String.fromCharCode(byte);
  }
-});
+}
+pipe.on("data", consume);
 pipe.once("end", () => loss(record.length === 0 ? "eof" : "invalid-record"));
 pipe.once("error", () => loss("read-error"));
+if (!windows) {
+ parentPort.on("message", message => {
+  if (message !== "probe-lifecycle" || lost || pendingReady) return;
+  // Pinned procward opens the Unix pipe nonblocking and closes its writer before
+  // waking a suspended primary for cleanup. Probe on the same worker as the
+  // stream reader: even if a stream read took the record, EOF is still visible.
+  const bytes = Buffer.alloc(256);
+  try {
+   const length = readSync(workerData.fd, bytes);
+   if (length > 0) consume(bytes.subarray(0, length));
+   if (!lost) loss(length === 0 && record.length === 0 ? "eof" : "invalid-record");
+  } catch (error) {
+   if (error.code === "EAGAIN" || error.code === "EWOULDBLOCK") {
+    if (record.length === 0) parentPort.postMessage("lifecycle-idle");
+    else loss("invalid-record");
+   } else loss("read-error");
+  }
+ });
+}
 `;
 	let worker: Worker;
 	try {
@@ -365,9 +388,15 @@ pipe.once("error", () => loss("read-error"));
 	// Bun's Unix stream owns a duplicate; release the inherited endpoint after worker exit.
 	else if (process.versions.bun && fd !== undefined) worker.once("exit", () => closeSync(fd));
 	let notified = false;
+	let resumeProbe: ReturnType<typeof Promise.withResolvers<boolean>> | undefined;
+	const finishResumeProbe = (alive: boolean) => {
+		resumeProbe?.resolve(alive);
+		resumeProbe = undefined;
+	};
 	const notify = (reason: string) => {
 		if (notified) return;
 		notified = true;
+		finishResumeProbe(false);
 		// A dead worker fails closed, but cannot supply an independent watchdog.
 		Atomics.compareExchange(
 			observation,
@@ -377,7 +406,10 @@ pipe.once("error", () => loss("read-error"));
 		);
 		onLoss(reason, Number(Atomics.load(observation, 0)) / 1000);
 	};
-	worker.once("message", notify);
+	worker.on("message", (message: string) => {
+		if (message === "lifecycle-idle") finishResumeProbe(true);
+		else notify(message);
+	});
 	worker.once("error", () => notify("worker-error"));
 	let stopping = false;
 	worker.once("exit", () => {
@@ -389,8 +421,20 @@ pipe.once("error", () => loss("read-error"));
 			const value = Atomics.load(observation, 0);
 			return value === 0n ? undefined : Number(value) / 1000;
 		},
+		probeUnixLiveness:
+			fd === undefined
+				? undefined
+				: () => {
+						if (stopping || notified || Atomics.load(observation, 0) !== 0n) return Promise.resolve(false);
+						if (resumeProbe) return resumeProbe.promise;
+						const probe = Promise.withResolvers<boolean>();
+						resumeProbe = probe;
+						worker.postMessage("probe-lifecycle");
+						return probe.promise;
+					},
 		stop() {
 			stopping = true;
+			finishResumeProbe(false);
 			void worker.terminate();
 		},
 	};

@@ -1,4 +1,4 @@
-import { writeSync } from "node:fs";
+import { constants, openSync, writeSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import { registerFauxProvider } from "@earendil-works/pi-ai/compat";
 import {
@@ -48,6 +48,9 @@ if (scenario === "cont-before-message") {
 	};
 }
 
+process.env.PROCWARD_LIFECYCLE_FD = String(
+	openSync(process.env.PI_FIXTURE_LIFECYCLE_PIPE!, constants.O_RDONLY | constants.O_NONBLOCK),
+);
 ownCliProcess([], {
 	resolveBinary: () => {
 		throw new Error("must use validated controlled handoff");
@@ -118,6 +121,7 @@ if (scenario === "startup") {
 	if (
 		[
 			"cont-before-message",
+			"cont-before-observation",
 			"native-term-cont",
 			"native-term-after-loss",
 			"native-term-repeat",

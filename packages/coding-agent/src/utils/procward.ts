@@ -37,6 +37,19 @@ import { procwardIncluded } from "./procward-build.ts";
 // management; the nonce only prevents pi from re-wrapping itself forever.
 const BOOTSTRAP_NONCE = "PI_PROCWARD_BOOTSTRAP_NONCE";
 
+// Pi owns the session shutdown budget, independently of procward's CLI defaults.
+const SESSION_OWNER_OPTIONS = [
+	"run",
+	"--quiet",
+	"--grace",
+	"6s",
+	"--fatal-grace",
+	"3s",
+	"--cleanup-deadline",
+	"7500ms",
+	"--",
+];
+
 let ownerLossObserver: OwnerLossObserver | undefined;
 let ownerLossDeadline: NodeJS.Timeout | undefined;
 let shutdownPending = false;
@@ -53,6 +66,13 @@ export function processShutdownPending(): boolean {
 	const observedAt = ownerLossObserver?.observedAt;
 	if (observedAt !== undefined) armOwnerLossDeadline(observedAt);
 	return shutdownPending || observedAt !== undefined;
+}
+
+/** A cleanup CONT can arrive before the worker's asynchronous pipe callback. */
+export async function processMayResumeInput(): Promise<boolean> {
+	if (processShutdownPending()) return false;
+	const alive = await ownerLossObserver?.probeUnixLiveness?.();
+	return alive !== false && !processShutdownPending();
 }
 
 // procward publishes owner loss before it signals Pi, but the worker can report that loss
@@ -204,13 +224,14 @@ export function ownCliProcess(args: readonly string[], bootstrap: ProcwardBootst
 	const nonce = randomBytes(16).toString("hex");
 	const childEnv = { ...process.env, [BOOTSTRAP_NONCE]: nonce };
 	const launchArgs = bootstrap.standalone ? [...args] : [...process.execArgv, process.argv[1], ...args];
+	const ownerArgs = [...SESSION_OWNER_OPTIONS, process.execPath, ...launchArgs];
 
 	// Replacing the outer process keeps signals addressed to its PID inside
 	// the native owner; a waiting Unix wrapper could die and orphan that owner.
 	if (process.platform !== "win32") {
 		try {
 			if (!process.execve) throw new Error("process.execve is unavailable");
-			process.execve(binary, [binary, "run", "--quiet", "--", process.execPath, ...launchArgs], childEnv);
+			process.execve(binary, [binary, ...ownerArgs], childEnv);
 		} catch (cause) {
 			throw new Error(
 				"pi: cannot exec the process owner; use --no-process-ownership or PI_NO_PROCESS_OWNERSHIP=1 to opt out",
@@ -219,7 +240,7 @@ export function ownCliProcess(args: readonly string[], bootstrap: ProcwardBootst
 		}
 	}
 
-	const result = spawnSync(binary, ["run", "--quiet", "--", process.execPath, ...launchArgs], {
+	const result = spawnSync(binary, ownerArgs, {
 		stdio: "inherit",
 		env: childEnv,
 	});

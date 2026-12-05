@@ -15,9 +15,12 @@ vi.mock("node:worker_threads", () => ({
 			captured.data = options.workerData;
 			captured.listeners.clear();
 		}
-		once(event: string, callback: (value?: unknown) => void) {
+		on(event: string, callback: (value?: unknown) => void) {
 			captured.listeners.set(event, callback);
 			return this;
+		}
+		once(event: string, callback: (value?: unknown) => void) {
+			return this.on(event, callback);
 		}
 		unref() {}
 		terminate() {
@@ -41,7 +44,7 @@ test("the actual worker program arms its absolute seven-second timer before noti
 	// Execute the production worker body with controlled transport and clocks, not a second implementation.
 	runInNewContext(captured.source.replace(/^import .*;\n/gm, ""), {
 		workerData: captured.data,
-		parentPort: { postMessage },
+		parentPort: Object.assign(new EventEmitter(), { postMessage }),
 		Socket: class extends EventEmitter {
 			constructor() {
 				super();

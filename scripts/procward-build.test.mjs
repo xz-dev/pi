@@ -30,7 +30,8 @@ fs.appendFileSync(process.env.CALL_LOG, JSON.stringify({command:"cargo",args,cwd
 if (process.env.FAIL_CARGO) process.exit(9);
 if (args[0] !== "build") process.exit(10);
 const target = args.includes("--target") ? args[args.indexOf("--target")+1] : "";
-const output = path.join(args[args.indexOf("--target-dir")+1],target,"release", target.includes("windows") ? "procward.exe" : "procward");
+const profile = args.includes("--profile") ? args[args.indexOf("--profile")+1] : "release";
+const output = path.join(args[args.indexOf("--target-dir")+1],target,profile, target.includes("windows") ? "procward.exe" : "procward");
 fs.mkdirSync(path.dirname(output), {recursive:true});
 fs.writeFileSync(output, "HELPER SENTINEL: MUST NOT EXECUTE");
 `);
@@ -77,17 +78,19 @@ test("off emits a durable SDK flag without any Cargo, rustup, version probe or n
 	assert.throws(() => assertProcwardBuild(f.directory, { PROCWARD: "1" }), /preceding matching package build/);
 });
 
-test("enabled source build stages the canonical target, executable mode and exact BSD notice", { skip: process.platform === "win32" }, t => {
+test("enabled source build stages the canonical size-optimized target, executable mode and exact BSD notice", { skip: process.platform === "win32" }, t => {
 	const f = fixture(t);
 	const target = "x86_64-unknown-linux-gnu";
 	f.env.CARGO_TARGET_DIR = "cargo-cache";
+	put(join(f.directory, "cargo-cache", target, "release/procward"), "OLD RELEASE HELPER");
 	buildProcward({ ...f.options, target, offline: true });
 	const [call] = calls(f.log);
-	assert.deepEqual(call.args, ["build", "--manifest-path", join(f.directory, "vendor/procward/Cargo.toml"), "--release", "--locked", "--target-dir", join(f.directory, "cargo-cache"), "--target", target, "--offline"]);
+	assert.deepEqual(call.args, ["build", "--manifest-path", join(f.directory, "vendor/procward/Cargo.toml"), "--profile", "dist", "--locked", "--target-dir", join(f.directory, "cargo-cache"), "--target", target, "--offline"]);
 	assert.equal(call.cwd, join(f.directory, "vendor/procward"), "Cargo must load the native project's .cargo/config.toml (including Windows static CRT)");
 	assert.equal(call.home, f.env.CARGO_HOME);
 	assert.equal(call.offline, "true");
 	const staged = join(f.directory, "native/procward", target);
+	assert.equal(readFileSync(join(staged, "procward"), "utf8"), "HELPER SENTINEL: MUST NOT EXECUTE");
 	assert.equal(statSync(join(staged, "procward")).mode & 0o777, 0o755);
 	assert.equal(readFileSync(join(staged, "LICENSE"), "utf8"), "BSD-3-Clause test notice\n");
 	assert.equal(assertProcwardBuild(f.directory, f.env), true);
@@ -102,7 +105,7 @@ test("on to off to on removes only owned staging and keeps vendor/Cargo cache", 
 	buildProcward({ ...f.options, env: off });
 	assert.equal(existsSync(join(f.directory, "native/procward")), false);
 	assert.equal(existsSync(join(f.directory, "native/unrelated/keep")), true);
-	assert.equal(existsSync(join(f.directory, "vendor/procward/target/release/procward")), true);
+	assert.equal(existsSync(join(f.directory, "vendor/procward/target/dist/procward")), true);
 	assert.equal(existsSync(join(f.directory, "dist/bundle/procward-build.js")), false);
 	assert.throws(() => assertProcwardBundleBuild(f.directory, off), /bundle capability mismatch/);
 	stampBundle(f.directory);
@@ -128,8 +131,11 @@ test("release staging uses source Cargo for its target without replacing npm hos
 	buildProcward(f.options);
 	stampBundle(f.directory);
 	const out = join(f.directory, "release/process-owner");
-	buildProcward({ ...f.options, stageOnly: true, target: "aarch64-unknown-linux-gnu", out });
-	assert.equal(existsSync(join(out, "procward")), true);
+	const target = "aarch64-unknown-linux-gnu";
+	put(join(f.directory, "vendor/procward/target", target, "release/procward"), "OLD RELEASE HELPER");
+	buildProcward({ ...f.options, stageOnly: true, target, out });
+	assert.equal(readFileSync(join(out, "procward"), "utf8"), "HELPER SENTINEL: MUST NOT EXECUTE");
+	assert.equal(calls(f.log).at(-1).args.includes("--profile"), true);
 	assert.equal(existsSync(join(out, "LICENSE")), true);
 	assert.equal(existsSync(join(f.directory, "native/procward/host/procward")), true);
 	assert.equal(assertProcwardBundleBuild(f.directory, f.env), true);
