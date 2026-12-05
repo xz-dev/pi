@@ -216,13 +216,14 @@ test("complete marker and workflow declare the same common-first patch vector", 
 	const order = readFileSync(SCRIPT, "utf8").match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
 	try {
 		const marker = execFileSync("bash", [SCRIPT, "--print-marker", "--upstream", fixture.upstream, "--ci", fixture.ci,
+			"--openspec", fixture.upstream,
 			...order.flatMap(name => ["--patch", `${name}=${fixture.upstream}`]),
 		], { encoding: "utf8" });
 		const applied = marker.match(/^applied-order (.*)$/m)[1].split(" ");
-		assert.deepEqual(applied, ["ci", ...order]);
+		assert.deepEqual(applied, ["ci", ...order, "openspec"]);
 		assert.equal(applied.filter(name => name === "session-shutdown-contract").length, 1);
 		assert.equal((marker.match(/^origin\/patch\/session-shutdown-contract /gm) ?? []).length, 1);
-		assert.equal(order.length, 47);
+		assert.equal(order.length, 50);
 		assert.equal(new Set(order).size, order.length);
 		assert.ok(order.includes("zai-pricing-test-fixture"));
 		assert.equal(order[order.indexOf("responsive-selectors") + 1], "slash-command-argument-completion");
@@ -443,6 +444,7 @@ test("--print-inputs and --print-marker resolve current refs from a source repo"
 		const order = readFileSync(SCRIPT, "utf8").match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
 		for (const name of order) fixture.run(`git branch -f patch/${name} upstream-main`);
 		fixture.run(`git branch -f ci ${fixture.ci}`);
+		fixture.run(`git branch -f openspec ${fixture.ci}`);
 		const inputs = execFileSync("bash", [SCRIPT, "--print-inputs", "--source", fixture.dir], { encoding: "utf8" });
 		assert.match(inputs, new RegExp(`^upstream/main ${fixture.upstream}$`, "m"));
 		assert.match(inputs, new RegExp(`^ci ${fixture.ci}$`, "m"));
@@ -1012,7 +1014,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(sync.includes("refs/heads/patch/env-native-test-fixtures:refs/remotes/origin/patch/env-native-test-fixtures"));
 	assert.ok(sync.includes("            env-native-test-fixtures \\\n"));
 	const order = readFileSync(SCRIPT, "utf8").match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
-	assert.equal(order.length, 47);
+	assert.equal(order.length, 50);
 	assert.equal(order[0], "session-shutdown-contract");
 	assert.equal(order.filter(name => name === "session-shutdown-contract").length, 1);
 	assert.equal(order[order.indexOf("async-compaction") + 1], "session-compression");
@@ -1025,7 +1027,8 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 		assert.ok(!sync.includes(`test/${file}`));
 	}
 	const downstreamChanges = readFileSync(join(ROOT, "docs/downstream-changes.md"), "utf8");
-	assert.equal(order.at(-1), "process-ownership");
+	assert.equal(order.at(-1), "stabilize-extension-message-clicks");
+	assert.ok(sync.includes("refs/heads/openspec:refs/remotes/origin/openspec"));
 	assert.ok(sync.includes("refs/heads/patch/process-ownership:refs/remotes/origin/patch/process-ownership"));
 	assert.ok(sync.includes("            process-ownership \\\n"));
 	assert.equal(order[order.indexOf("single-executable") + 1], "env-process-output-drain");
@@ -1036,9 +1039,6 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(!order.includes("mimo-thinking-toggle-test"));
 	assert.ok(!sync.includes("refs/heads/patch/mimo-thinking-toggle-test"));
 	assert.deepEqual(order.slice(-10), [
-		"env-native-test-fixtures",
-		"chord-sync-test-timeout",
-		"preserve-tool-arguments-json",
 		"responses-background-replay",
 		"ws-retry-jitter",
 		"collapse-expanded-input",
@@ -1046,6 +1046,9 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 		"plugin-dependency-updates",
 		"long-turn-runner",
 		"process-ownership",
+		"distribution-retry-defaults",
+		"distribution-default-settings",
+		"stabilize-extension-message-clicks",
 	]);
 	for (const name of ["env-process-output-drain", "chord-sync-test-timeout", "collapse-expanded-input", "prompt-invocation-cards", "plugin-dependency-updates", "long-turn-runner"]) {
 		assert.ok(sync.includes(`refs/heads/patch/${name}:refs/remotes/origin/patch/${name}`));
