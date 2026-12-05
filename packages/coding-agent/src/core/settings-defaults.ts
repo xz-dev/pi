@@ -17,7 +17,21 @@ export const SETTINGS_DEFAULTS = {
 	},
 	retry: {
 		enabled: true,
-		maxRetries: 3,
+		maxRetries: 9,
+		nonRetryableErrorPatterns: [
+			"quota threshold",
+			"使用上限",
+			"quota exhausted",
+			"exceeded your current quota",
+			"usage limit reached",
+			"usage limit exceeded",
+			"usage_limit_reached",
+			"spending limit reached",
+			"insufficient balance",
+			"insufficient credits",
+			"credit balance is too low",
+			"credits exhausted",
+		],
 		baseDelayMs: 2000,
 		maxAgentDelayMs: DEFAULT_MAX_AGENT_RETRY_DELAY_MS,
 		provider: {
