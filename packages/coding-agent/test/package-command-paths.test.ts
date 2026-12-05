@@ -26,6 +26,10 @@ import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { handlePackageCommand } from "../src/package-manager-cli.ts";
 import { allowNetwork } from "./test-network-env.ts";
 
+// Package-command fixtures opt into network mode to exercise fake package managers.
+const { distributionPackages } = vi.hoisted(() => ({ distributionPackages: [] as string[] }));
+vi.mock("../src/core/distribution-packages.ts", () => ({ DISTRIBUTION_PACKAGES: distributionPackages }));
+
 describe("package commands", () => {
 	let tempDir: string;
 	let agentDir: string;
@@ -140,6 +144,7 @@ if (process.platform !== "win32") fs.chmodSync(piPath, 0o755);
 	}
 
 	beforeEach(() => {
+		distributionPackages.length = 0;
 		allowNetwork();
 		tempDir = join(tmpdir(), `pi-package-commands-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 		agentDir = join(tempDir, "agent");
@@ -191,6 +196,20 @@ if (process.platform !== "win32") fs.chmodSync(piPath, 0o755);
 		}
 		Object.defineProperty(process, "execPath", { value: originalExecPath, configurable: true });
 		rmSync(tempDir, { recursive: true, force: true });
+	});
+
+	it("lists and removes a distribution package without creating an explicit install", async () => {
+		const source = "git:github.com/example/distribution";
+		distributionPackages.push(source);
+		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		await main(["list"]);
+		expect(log.mock.calls.flat().join("\n")).toContain(source);
+		await main(["remove", source]);
+		expect(process.exitCode).toBeUndefined();
+		expect(JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf8"))).toEqual({ disabledPackages: [source] });
+		log.mockClear();
+		await main(["list"]);
+		expect(log.mock.calls.flat().join("\n")).not.toContain(source);
 	});
 
 	it("should persist global relative local package paths relative to settings.json", async () => {

@@ -927,7 +927,9 @@ async function createCommandSettingsManager(options: {
 	useSavedProjectTrustOnly?: boolean;
 	extensionFactories?: InlineExtension[];
 }): Promise<CommandSettingsResult> {
-	const settingsManager = SettingsManager.create(options.cwd, options.agentDir, { projectTrusted: false });
+	const settingsManager = SettingsManager.createForDistribution(options.cwd, options.agentDir, {
+		projectTrusted: false,
+	});
 	const projectTrustWarnings: string[] = [];
 	const trustStore = new ProjectTrustStore(options.agentDir);
 	if (options.useSavedProjectTrustOnly) {
@@ -1023,7 +1025,7 @@ export async function handleConfigCommand(
 	const builtinExtensions = (runtimeOptions.extensionFactories ?? [])
 		.filter(isBuiltinExtension)
 		.map((input) => input.name);
-	const globalSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
+	const globalSettingsManager = SettingsManager.createForDistribution(cwd, agentDir, { projectTrusted: false });
 	const globalResolvedPaths = await new DefaultPackageManager({
 		cwd,
 		agentDir,
