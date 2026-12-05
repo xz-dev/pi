@@ -11,13 +11,13 @@ interface DependencyUpdateAdapters {
 	getNpmDependencyUpdates(
 		sources: Array<{ source: string; parsed: { name: string } }>,
 		scope: "user" | "project",
-	): Promise<Map<string, string[]>>;
-	getDependencyUpdates(
+	): Promise<{ updates: Map<string, string[]>; confirmed: unknown[]; uncertain: unknown[] }>;
+	getDependencyUpdateCandidates(
 		dependencies: Map<string, NpmRuntimeDependency[]>,
 		sources: Map<string, string[]>,
 		metadataCwd: string,
 		installRoot: string,
-	): Promise<Map<string, string[]>>;
+	): Promise<unknown[]>;
 	refreshRuntimeDependencies(names: string[], installRoot: string, preserveManifest: boolean): Promise<void>;
 	runCommand(command: string, args: string[], options?: { cwd?: string }): Promise<void>;
 }
@@ -43,7 +43,7 @@ for (const scope of ["user", "project"] as const) {
 			args: [],
 			embeddedBun: config.embeddedBun,
 		});
-		const dependencyCheck = vi.spyOn(adapters, "getDependencyUpdates").mockResolvedValue(new Map());
+		const dependencyCheck = vi.spyOn(adapters, "getDependencyUpdateCandidates").mockResolvedValue([]);
 		try {
 			await adapters.getNpmDependencyUpdates([{ source: "npm:plugin@1.0.0", parsed: { name: "plugin" } }], scope);
 			expect(dependencyCheck).toHaveBeenCalledExactlyOnceWith(
