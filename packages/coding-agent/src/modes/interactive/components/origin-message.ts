@@ -1,5 +1,5 @@
 import type { MessageOrigin, UserMessage } from "@earendil-works/pi-ai";
-import { Box, type Component, Container, Image, MouseRegion, Spacer, Text } from "@earendil-works/pi-tui";
+import { Box, type Component, Container, hasBackgroundAtColumn, Image, MouseRegion, Spacer, Text } from "@earendil-works/pi-tui";
 import type { MessageRenderer } from "../../../core/extensions/types.ts";
 import { type CustomMessage, hasMeaningfulContent } from "../../../core/messages.ts";
 import { theme } from "../theme/theme.ts";
@@ -73,6 +73,8 @@ export class OriginMessageComponent extends Container {
 		// Body children still handle their own clicks first.
 		return new MouseRegion(component, (event) => {
 			if (event.type !== "click" || event.button !== "left" || !this.canToggle) return undefined;
+			const painted = component.render(event.width)[event.y];
+			if (!painted || !hasBackgroundAtColumn(painted, event.x)) return undefined;
 			const row = event.screenY - event.y + titleRow;
 			this.setExpanded(!this.expanded);
 			const nextTitleRow = this.message.role === "custom" && !this.message.display && !this.expanded ? 0 : 1;
