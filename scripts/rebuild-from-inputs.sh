@@ -451,6 +451,9 @@ skip_if_recorded() {
 	local expected actual ref
 	local saved=("${APPLIED_ORDER[@]}")
 	APPLIED_ORDER=(ci "${ACTIVE_ORDER[@]}")
+	if [[ -z "$STOP_BEFORE" && "$DIAGNOSTIC" -eq 0 ]]; then
+		APPLIED_ORDER+=(openspec)
+	fi
 	expected="$(print_marker)"
 	APPLIED_ORDER=("${saved[@]}")
 	for ref in main origin/main src/main; do
