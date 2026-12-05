@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	Agent,
 	type AgentEvent,
+	BackgroundExecutionCoordinator,
 	type AgentTool,
 	type AgentToolResult,
 	type ManagedExecutionCancelResult,
@@ -342,6 +343,47 @@ describe("long-turn managed records", () => {
 		expect(vi.getTimerCount()).toBe(0);
 		await vi.advanceTimersByTimeAsync(1000);
 		expect(notify).not.toHaveBeenCalled();
+	});
+});
+
+describe("background execution coordination", () => {
+	it("keeps a foreground-only nested call foreground through multiple ancestors until it finishes", async () => {
+		const tracker = new BackgroundExecutionCoordinator();
+		tracker.setToolEligibility((toolName) => toolName !== "report");
+		tracker.startForeground("outer", "codemode");
+		expect(tracker.startNested("outer/gateway", "gateway", "outer")).toEqual({ allowed: true });
+		expect(tracker.startNested("outer/gateway/report", "report", "outer/gateway")).toEqual({ allowed: true });
+
+		const request = tracker.requestDetach("outer");
+		expect(request.detached).toBe(false);
+		let detached = false;
+		void request.completion.then(() => {
+			detached = true;
+		});
+		await Promise.resolve();
+		expect(detached).toBe(false);
+
+		tracker.finish("outer/gateway/report");
+		await request.completion;
+		expect(detached).toBe(true);
+		const late = tracker.startNested("outer/gateway/late-report", "report", "outer/gateway");
+		expect(late).toMatchObject({ allowed: false });
+		if (!late.allowed) expect(late.reason).toContain('"report"');
+	});
+
+	it("admits allowed nested calls after detaching and rejects unverifiable foreground-only calls", () => {
+		const tracker = new BackgroundExecutionCoordinator();
+		tracker.setToolEligibility((toolName) => toolName !== "report");
+		tracker.startForeground("outer", "codemode");
+		expect(tracker.startNested("outer/allowed", "allowed", "outer")).toEqual({ allowed: true });
+		expect(tracker.requestDetach("outer").detached).toBe(true);
+		expect(tracker.startNested("outer/allowed/next", "allowed", "outer/allowed")).toEqual({ allowed: true });
+		expect(tracker.startNested("outer/report", "report", "outer")).toMatchObject({ allowed: false });
+
+		const unknown = tracker.startNested("orphan/report", "report", "missing-parent");
+		expect(unknown).toMatchObject({ allowed: false });
+		if (!unknown.allowed) expect(unknown.reason).toContain('"report"');
+		expect(tracker.startNested("orphan/allowed", "allowed", "missing-parent")).toEqual({ allowed: true });
 	});
 });
 
