@@ -29,16 +29,16 @@ const message: CustomMessage = {
 function text(component: Container, width = 80): string {
 	return component.render(width).map(stripVTControlCharacters).join("\n");
 }
-function click(component: Container, label = "Extension", handled = true, width = 80): void {
+function click(component: Container, label = "Extension", handled = true, width = 80, x = 2): void {
 	const lines = component.render(width);
 	const y = lines.findIndex((line) => stripVTControlCharacters(line).includes(label));
 	expect(y).toBeGreaterThanOrEqual(0);
 	const event: TuiMouseEvent = {
 		type: "click",
 		button: "left",
-		x: 2,
+		x,
 		y,
-		screenX: 2,
+		screenX: x,
 		screenY: y,
 		width,
 		height: lines.length,
@@ -102,6 +102,21 @@ describe("message origin rendering", () => {
 		};
 		await expect(controller.handleEvent.call(view, event!)).resolves.toBeUndefined();
 		expect(view.chatContainer.render(80)).toEqual([]);
+	});
+
+	it("toggles a hidden source only on painted cells", () => {
+		const component = new OriginMessageComponent({
+			...message,
+			origin: { type: "extension", extensionId: "猫" },
+		});
+		const label = "[Extension · 猫 · hidden]";
+		const end = visibleWidth(label);
+		click(component, label, false, 80, end);
+		expect(text(component)).not.toContain("hidden body");
+		click(component, label, true, 80, end - 1);
+		expect(text(component)).toContain("hidden body");
+		click(component, "hidden body", true, 80, 79);
+		expect(text(component)).toContain(label);
 	});
 
 	it("shows a gray tool-style source row without hints and toggles hidden content by click", () => {
