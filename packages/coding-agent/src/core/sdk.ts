@@ -284,7 +284,8 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		? []
 		: (settingsManager.getDefaultTools() ?? [
 				...DEFAULT_TOOL_NAMES,
-				...(getProcessOwnership().enabled ? ["long_turn", "process_list", "process_kill"] : []),
+				"long_turn",
+				...(getProcessOwnership().enabled ? ["process_list", "process_kill"] : []),
 			]);
 	// A `tools` list of only `+name`/`-name` entries changes the default selection instead of
 	// replacing it, like the `defaultTools` setting.

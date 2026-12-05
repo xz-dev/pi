@@ -315,14 +315,56 @@ describe("default session process ownership (Node-only protocol peer)", () => {
 		await expect(s.executeBash("late")).rejects.toThrow("shutting down");
 	});
 
-	test("opt-out registers no management tools and executes without resolving even an invalid helper", async () => {
+	test("opting out of native ownership removes process tools without disabling direct shell execution", async () => {
 		vi.stubEnv("PI_NO_PROCESS_OWNERSHIP", "1");
 		vi.stubEnv("PI_PROCWARD_BIN", join(directory, "does-not-exist"));
 		const s = await session();
-		expect(s.getAllTools().some((item) => item.name.startsWith("process_") || item.name === "long_turn")).toBe(false);
+		expect(s.getAllTools().some((item) => item.name.startsWith("process_"))).toBe(false);
 		const result = await tool(s, "bash").execute("direct", { command: "printf direct" });
 		expect(result.content).toEqual([{ type: "text", text: "direct" }]);
 	});
+
+	test.for(["report", "bash"])(
+		"long_turn returns a task ID for registered %s without native ownership",
+		async (name) => {
+			vi.stubEnv("PI_NO_PROCESS_OWNERSHIP", "1");
+			vi.stubEnv("PI_PROCWARD_BIN", join(directory, "does-not-exist"));
+			const finish = Promise.withResolvers<void>();
+			const execute = vi.fn(async () => {
+				await finish.promise;
+				return { content: [{ type: "text" as const, text: "report ready" }], details: {} };
+			});
+			const harness = await createHarness();
+			try {
+				const s = await session({
+					model: harness.getModel(),
+					modelRuntime: harness.session.modelRuntime,
+					customTools: [{ name, label: name, description: "Test report", parameters: Type.Object({}), execute }],
+				});
+				expect(s.getActiveToolNames()).toContain("long_turn");
+				harness.setResponses([
+					fauxAssistantMessage(fauxToolCall("long_turn", { func_data: { name, arguments: {} } })),
+					fauxAssistantMessage("started"),
+				]);
+				await s.prompt("Start the report and continue");
+				const tasks = (await tool(s, "tool_task").execute("list", { action: "list" })).details as {
+					tasks: { id: string; toolName: string; status: string }[];
+				};
+				expect(tasks.tasks).toMatchObject([{ toolName: name, kind: "long_turn", status: "running" }]);
+				const [{ id }] = tasks.tasks;
+				expect(s.messages).toContainEqual(
+					expect.objectContaining({ toolName: "long_turn", details: { taskId: id } }),
+				);
+				finish.resolve();
+				const result = await tool(s, "tool_task").execute("wait", { action: "wait", id, timeoutSeconds: 1 });
+				expect(result.content).toContainEqual({ type: "text", text: "report ready" });
+				expect(execute).toHaveBeenCalledTimes(1);
+			} finally {
+				finish.resolve();
+				await harness.cleanup();
+			}
+		},
+	);
 
 	test("explicit read-only selection and no-tools mode remain exact", async () => {
 		const s = await session({ tools: ["read", "grep"] });
@@ -465,9 +507,9 @@ describe("default session process ownership (Node-only protocol peer)", () => {
 	});
 
 	test.for([
-		{ tools: ["long_turn", "tool_task", "process_list"], error: "active built-in owned bash" },
-		{ tools: ["long_turn", "bash", "process_list"], error: "access to the built-in tool_task" },
-	] as const)("long_turn does not spawn when blocked: $error", async ({ tools, error }) => {
+		{ tools: ["long_turn", "tool_task", "process_list"], missing: "bash" },
+		{ tools: ["long_turn", "bash", "process_list"], missing: "tool_task" },
+	] as const)("long_turn does not spawn when the allowlist omits $missing", async ({ tools, missing }) => {
 		const harness = await createHarness();
 		try {
 			const s = await session({
@@ -488,7 +530,7 @@ describe("default session process ownership (Node-only protocol peer)", () => {
 						role: "toolResult",
 						toolName: "long_turn",
 						isError: true,
-						content: [expect.objectContaining({ text: expect.stringContaining(error) })],
+						content: [expect.objectContaining({ text: expect.stringContaining(missing) })],
 					}),
 				]),
 			);
@@ -498,21 +540,12 @@ describe("default session process ownership (Node-only protocol peer)", () => {
 		}
 	});
 
-	test.for(["override", "hook", "arguments"] as const)("long_turn respects target admission: %s", async (reason) => {
-		const override = vi.fn(async () => ({ content: [{ type: "text" as const, text: "override" }], details: {} }));
+	test.for(["hook", "arguments"] as const)("long_turn respects target admission: %s", async (reason) => {
 		const hook = vi.fn();
 		const harness = await createHarness({
 			extensionFactories: [
 				(pi) => {
-					if (reason === "override") {
-						pi.registerTool({
-							name: "bash",
-							label: "bash",
-							description: "test-only override",
-							parameters: Type.Object({ command: Type.String() }),
-							execute: override,
-						});
-					} else if (reason === "hook") {
+					if (reason === "hook") {
 						pi.on("tool_call", (event) => {
 							if (event.toolName === "bash") {
 								hook(event.parentToolCallId);
@@ -549,7 +582,6 @@ describe("default session process ownership (Node-only protocol peer)", () => {
 				]),
 			);
 			if (reason === "hook") expect(hook).toHaveBeenCalledExactlyOnceWith("blocked-long-turn");
-			expect(override).not.toHaveBeenCalled();
 			expect(await processes(s)).toEqual([]);
 		} finally {
 			await s.dispose();

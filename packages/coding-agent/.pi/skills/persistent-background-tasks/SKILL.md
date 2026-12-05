@@ -14,8 +14,10 @@ to outlive Pi, keep it in Pi. An owned shell reaps its descendants when it exits
 
 ## Run work concurrently in Pi
 
-Call `long_turn` with the original shell tool name and arguments. Keep the
-command in the foreground of its shell:
+Call `long_turn` only when a tool may run in the background, the call must run
+asynchronously, and you expect it to take more than 1 minute. Otherwise, call
+the target tool directly. Pass its registered name and original arguments.
+For a shell command, keep the command in the foreground of its shell:
 
 ```json
 {"func_data":{"name":"bash","arguments":{"command":"npm run build"}}}
