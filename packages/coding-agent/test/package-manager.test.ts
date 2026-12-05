@@ -3399,7 +3399,14 @@ export default function(api) { api.registerTool({ name: "test", description: "te
 			expect(run).toHaveBeenCalledTimes(2);
 			expect(internals.runCommandCapture).toHaveBeenCalledTimes(2);
 			expect(vi.mocked(sleepModule.sleep).mock.calls.map(([delay]) => delay)).toEqual([3000]);
-			expect(events.map((event) => event.type)).toEqual(["start", "progress", "complete"]);
+			// The trailing report is the unchanged dependency outcome, not a retried step.
+			expect(events.map((event) => event.type)).toEqual(["start", "progress", "complete", "progress"]);
+			expect(events.at(-1)).toEqual(
+				expect.objectContaining({
+					type: "progress",
+					message: expect.stringContaining("leaf (dependency of npm:plugin@1.0.0) is still 2.0.0 after update"),
+				}),
+			);
 		});
 
 		it("propagates dependency update failures instead of reporting completion", async () => {
