@@ -375,6 +375,160 @@ if (process.platform !== "win32") fs.chmodSync(piPath, 0o755);
 		}
 	});
 
+	type BunDependencyCliMode = "update" | "unchanged" | "partial" | "preview-failure";
+
+	/** Install pinned extensions with floating dependencies behind a small fake Bun executable. */
+	function prepareBunDependencyCli(
+		mode: BunDependencyCliMode,
+		dependencyNames = ["fake-dep-a"],
+		unrelated = false,
+		unpinned = false,
+	): void {
+		const installRoot = join(agentDir, "npm");
+		const extensions = [
+			{ name: "fake-extension", dependencies: dependencyNames },
+			...(unrelated ? [{ name: "fake-extension-b", dependencies: ["unrelated-dep"] }] : []),
+		];
+		const allDependencyNames = [...new Set(extensions.flatMap((extension) => extension.dependencies))];
+		const lockPackages: Record<string, unknown[]> = {};
+		for (const extension of extensions) {
+			const extensionPath = join(installRoot, "node_modules", extension.name);
+			mkdirSync(extensionPath, { recursive: true });
+			const dependencies = Object.fromEntries(extension.dependencies.map((name) => [name, "^1.0.0"]));
+			writeFileSync(
+				join(extensionPath, "package.json"),
+				JSON.stringify({ name: extension.name, version: "1.0.0", dependencies }),
+			);
+			lockPackages[extension.name] = [`${extension.name}@1.0.0`, "", { dependencies }, `sha256-${extension.name}`];
+		}
+		for (const name of allDependencyNames) {
+			const dependencyPath = join(installRoot, "node_modules", ...name.split("/"));
+			mkdirSync(dependencyPath, { recursive: true });
+			writeFileSync(join(dependencyPath, "package.json"), JSON.stringify({ name, version: "1.0.0" }));
+			lockPackages[name] = [`${name}@1.0.0`, "", {}, `sha256-${name}`];
+		}
+		writeFileSync(
+			join(installRoot, "package.json"),
+			JSON.stringify({
+				name: "pi-extensions",
+				dependencies: Object.fromEntries(extensions.map((extension) => [extension.name, "1.0.0"])),
+			}),
+		);
+		writeFileSync(
+			join(installRoot, "bun.lock"),
+			JSON.stringify(
+				{
+					lockfileVersion: 2,
+					configVersion: 1,
+					workspaces: {
+						"": {
+							name: "pi-extensions",
+							dependencies: Object.fromEntries(extensions.map((extension) => [extension.name, "1.0.0"])),
+						},
+					},
+					packages: lockPackages,
+				},
+				null,
+				2,
+			),
+		);
+
+		const fakeBunPath = join(tempDir, "bun");
+		writeFileSync(
+			fakeBunPath,
+			`#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+const mode = ${JSON.stringify(mode)};
+const dependencyNames = ${JSON.stringify(allDependencyNames)};
+function advance(root, name) {
+  const lockPath = path.join(root, "bun.lock");
+  const lock = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+  const key = Object.keys(lock.packages).find((entry) => entry === name || entry.endsWith("/" + name));
+  if (key) lock.packages[key][0] = name + "@1.1.0";
+  fs.writeFileSync(lockPath, JSON.stringify(lock, null, 2));
+  const manifestPath = path.join(root, "node_modules", ...name.split("/"), "package.json");
+  if (fs.existsSync(manifestPath)) {
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    manifest.version = "1.1.0";
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+  }
+}
+if (args[0] === "info") {
+  const spec = args[1] || "";
+  const separator = spec.lastIndexOf("@");
+  const version = separator > 0 ? spec.slice(separator + 1) : "";
+  if (version) console.log(JSON.stringify({ version }));
+  else console.log(JSON.stringify({ versions: ["1.0.0", "1.1.0"], "dist-tags": { latest: "1.1.0" } }));
+  process.exit(0);
+}
+if (args[0] === "install") {
+  const cwd = args[args.indexOf("--cwd") + 1];
+  for (const name of ["fake-extension", "fake-extension-b"]) {
+    if (!args.some((arg) => arg === name || arg.startsWith(name + "@"))) continue;
+    const manifestPath = path.join(cwd, "node_modules", name, "package.json");
+    if (fs.existsSync(manifestPath)) {
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      manifest.version = "1.1.0";
+      fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    }
+    const lockPath = path.join(cwd, "bun.lock");
+    if (fs.existsSync(lockPath)) {
+      const lock = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+      if (lock.packages[name]) lock.packages[name][0] = name + "@1.1.0";
+      fs.writeFileSync(lockPath, JSON.stringify(lock, null, 2));
+    }
+  }
+  process.exit(0);
+}
+if (args[0] === "update") {
+  if (mode === "preview-failure" && args.includes("--lockfile-only")) process.exit(42);
+  if (mode === "preview-failure") process.exit(43);
+  const cwd = args[args.indexOf("--cwd") + 1];
+  const selected = dependencyNames.filter((name) => args.includes(name));
+  if (mode === "update") for (const name of selected) advance(cwd, name);
+  if (mode === "unchanged" && args.includes("--lockfile-only")) for (const name of selected) advance(cwd, name);
+  if (mode === "partial") {
+    if (args.includes("--lockfile-only")) for (const name of selected) advance(cwd, name);
+    else if (selected[0]) advance(cwd, selected[0]);
+  }
+  process.exit(0);
+}
+process.exit(0);
+`,
+		);
+		chmodSync(fakeBunPath, 0o755);
+		writeFileSync(
+			join(agentDir, "settings.json"),
+			JSON.stringify({
+				packages: extensions.map((extension) =>
+					unpinned && extension.name === "fake-extension"
+						? `npm:${extension.name}`
+						: `npm:${extension.name}@1.0.0`,
+				),
+				npmCommand: [fakeBunPath],
+			}),
+		);
+	}
+
+	async function runExtensionUpdateCapture(
+		args = ["update", "--extensions"],
+	): Promise<{ stdout: string; progress: string }> {
+		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+		const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+		try {
+			await expect(main(args)).resolves.toBeUndefined();
+			return {
+				stdout: logSpy.mock.calls.map(([message]) => String(message)).join("\n"),
+				progress: stdoutSpy.mock.calls.map(([chunk]) => String(chunk)).join(""),
+			};
+		} finally {
+			logSpy.mockRestore();
+			stdoutSpy.mockRestore();
+		}
+	}
+
 	/** Install `npm:fake-package` at `installedVersion` with an npm whose registry reports `registryVersion`. */
 	function prepareStaleNpmPackage(installedVersion: string, registryVersion: string): void {
 		const installedPath = join(agentDir, "npm", "node_modules", "fake-package");
@@ -394,6 +548,72 @@ if (process.platform !== "win32") fs.chmodSync(piPath, 0o755);
 			JSON.stringify({ packages: ["npm:fake-package"], npmCommand: [originalExecPath, fakeNpmPath] }),
 		);
 	}
+
+	it("reports a genuine dependency update instead of claiming packages are already current", async () => {
+		prepareBunDependencyCli("update");
+
+		const { stdout } = await runExtensionUpdateCapture();
+
+		expect(stdout).toContain("Updated 1 dependency:");
+		expect(stdout).toContain("fake-dep-a (dependency of npm:fake-extension@1.0.0) 1.0.0 -> 1.1.0");
+		expect(stdout).not.toContain("up to date");
+	});
+
+	it("warns when the native dependency update succeeds without moving the dependency", async () => {
+		prepareBunDependencyCli("unchanged");
+
+		const { stdout, progress } = await runExtensionUpdateCapture();
+
+		expect(progress).toContain("fake-dep-a (dependency of npm:fake-extension@1.0.0) is still 1.0.0 after update");
+		expect(stdout).toContain("No packages were updated, see the warnings above");
+		expect(stdout).not.toContain("up to date");
+	});
+
+	it("reports partial dependency success without hiding unchanged dependencies", async () => {
+		prepareBunDependencyCli("partial", ["fake-dep-a", "fake-dep-b"]);
+
+		const { stdout, progress } = await runExtensionUpdateCapture();
+
+		expect(stdout).toContain("Updated 1 dependency:");
+		expect(stdout).toContain("fake-dep-a (dependency of npm:fake-extension@1.0.0) 1.0.0 -> 1.1.0");
+		expect(progress).toContain("fake-dep-b (dependency of npm:fake-extension@1.0.0) is still 1.0.0 after update");
+		expect(stdout).not.toContain("up to date");
+	});
+
+	it("keeps an independent package update when the dependency preview fails", async () => {
+		prepareBunDependencyCli("preview-failure", ["fake-dep-a"], false, true);
+
+		const { stdout, progress } = await runExtensionUpdateCapture();
+
+		expect(stdout).toContain("Updated 1 package:");
+		expect(stdout).toContain("npm:fake-extension 1.0.0 -> 1.1.0");
+		expect(progress).toContain("Could not verify whether dependency fake-dep-a of npm:fake-extension can be updated");
+		expect(stdout).not.toContain("up to date");
+	});
+
+	it("does not re-advertise a dependency after a successful update", async () => {
+		prepareBunDependencyCli("update");
+
+		const first = await runExtensionUpdateCapture();
+		expect(first.stdout).toContain("fake-dep-a (dependency of npm:fake-extension@1.0.0) 1.0.0 -> 1.1.0");
+
+		const second = await runExtensionUpdateCapture();
+		expect(second.stdout).toContain("Packages are already up to date");
+		expect(second.stdout).not.toContain("fake-dep-a");
+	});
+
+	it("updates only the selected extension's dependencies", async () => {
+		prepareBunDependencyCli("update", ["fake-dep-a"], true);
+
+		const { stdout } = await runExtensionUpdateCapture(["update", "npm:fake-extension@1.0.0"]);
+
+		expect(stdout).toContain("fake-dep-a (dependency of npm:fake-extension@1.0.0) 1.0.0 -> 1.1.0");
+		expect(stdout).not.toContain("unrelated-dep");
+		const unrelatedManifest = JSON.parse(
+			readFileSync(join(agentDir, "npm", "node_modules", "unrelated-dep", "package.json"), "utf-8"),
+		) as { version?: string };
+		expect(unrelatedManifest.version).toBe("1.0.0");
+	});
 
 	it("does not report packages as up to date when npm left an older version installed", async () => {
 		prepareStaleNpmPackage("1.2.0", "1.3.0");
