@@ -132,7 +132,7 @@
         "background": {
           "type": "boolean",
           "description": "Summarize in the background before the threshold so the agent keeps working.",
-          "default": false
+          "default": true
         },
         "backgroundStartRatio": {
           "type": "number",
@@ -367,6 +367,13 @@
       },
       "description": "npm or git package sources, as strings or objects with resource filtering."
     },
+    "disabledPackages": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Distribution package sources to ignore. Global only; does not disable explicit packages."
+    },
     "extensions": {
       "type": "array",
       "items": {
@@ -439,12 +446,12 @@
         "clearOnShrink": {
           "type": "boolean",
           "description": "Clear empty rows when content shrinks.",
-          "default": false
+          "default": true
         },
         "showTerminalProgress": {
           "type": "boolean",
           "description": "Show OSC 9;4 terminal progress indicators.",
-          "default": false
+          "default": true
         },
         "hyperlinks": {
           "anyOf": [
