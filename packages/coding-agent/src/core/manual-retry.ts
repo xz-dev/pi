@@ -100,7 +100,7 @@ function isNonblankString(value: unknown): value is string {
 function findLatestConversationEntryIndex(entries: readonly SessionEntry[]): number {
 	for (let i = entries.length - 1; i >= 0; i--) {
 		const entry = entries[i]!;
-		if (entry.type === "custom" || entry.type === "custom_message") continue;
+		if (entry.type === "custom" || entry.type === "custom_message" || entry.type === "model_change") continue;
 		if (isMessageEntry(entry)) {
 			if (entry.message.role === "custom") continue;
 			if (
