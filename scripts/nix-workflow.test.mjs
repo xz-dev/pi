@@ -129,10 +129,13 @@ test("every native runner builds and smokes the flake before publication", () =>
 	assert.equal(build.strategy["fail-fast"], false);
 	assert.equal(build.strategy.matrix, "${{ fromJSON(needs.flake.outputs.matrix) }}");
 	assert.equal(nix.jobs.flake.outputs.matrix, "${{ steps.matrix.outputs.build }}");
-	assert.match(step("flake", "Select native build runners").run, /github\.event_name == 'pull_request' && 'non-macos' \|\| 'all'/);
-	const matrix = (scope) => JSON.parse(execFileSync(process.execPath, [join(import.meta.dirname, "ci-platform-matrix.mjs"), "nix", scope], { encoding: "utf8" }).trim().slice("build=".length)).include;
-	const all = matrix("all");
-	assert.deepEqual(matrix("non-macos"), all.slice(0, 2));
+	const script = step("flake", "Select native build runners").run.replace(' >> "$GITHUB_OUTPUT"', "");
+	const matrix = (event) => JSON.parse(execFileSync("bash", ["-e", "-c", script], {
+		cwd: tmpdir(), encoding: "utf8", env: { ...process.env, GITHUB_EVENT_NAME: event },
+	}).trim().slice("build=".length)).include;
+	const all = matrix("workflow_run");
+	assert.deepEqual(matrix("pull_request"), all.slice(0, 2));
+	assert.deepEqual(matrix("workflow_dispatch"), all);
 	assert.deepEqual(
 		all.map(({ runner, system }) => [runner, system]),
 		[
