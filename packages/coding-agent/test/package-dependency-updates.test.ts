@@ -23,7 +23,7 @@ import { expect, it, vi } from "vitest";
 import { parse as parseYaml } from "yaml";
 import { getGitDependencyTarget } from "../src/core/git-dependency-updates.ts";
 import { getNpmRuntimeDependencies, type NpmRuntimeDependency } from "../src/core/npm-dependency-updates.ts";
-import { DefaultPackageManager } from "../src/core/package-manager.ts";
+import { DefaultPackageManager, type ProgressEvent } from "../src/core/package-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { stripJsonComments } from "../src/utils/json.ts";
 
@@ -35,6 +35,7 @@ interface FixturePackage {
 	os?: string[];
 	cpu?: string[];
 	engines?: { node: string };
+	scripts?: Record<string, string>;
 }
 
 interface Scenario {
@@ -84,6 +85,11 @@ interface Scenario {
 	untrusted?: boolean;
 	authorLock?: "package-lock.json" | "npm-shrinkwrap.json" | "bun.lock" | "bun.lockb" | "pnpm-lock.yaml" | "yarn.lock";
 	git?: "floating" | "sha" | "tag" | "tracked-lock" | "tracked-shrinkwrap" | "both";
+	bunLockPin?: boolean;
+	relaxBunLockPin?: boolean;
+	bunPreflight?: "none" | "once";
+	bunPreflightFailure?: boolean;
+	scopedLeaf?: boolean;
 }
 
 async function runFixtureCommand(command: string, args: string[], cwd: string): Promise<string> {
@@ -308,6 +314,50 @@ const scenarios: Scenario[] = [
 	},
 	{ name: "refreshes compatible indirect runtime dependencies", updatedVersion: "2.1.0" },
 	{
+		name: "does not advertise a dependency pinned only by Bun lock constraints",
+		bunLockPin: true,
+		bunPreflight: "once",
+	},
+	{
+		name: "updates a Bun dependency after a lock-only exact constraint is relaxed",
+		bunLockPin: true,
+		relaxBunLockPin: true,
+		updatedVersion: "2.1.0",
+		bunPreflight: "once",
+	},
+	{
+		name: "updates only the unconstrained dependency when a shared dependency is pinned by the Bun lock",
+		bunLockPin: true,
+		unrelated: true,
+		bunPreflight: "once",
+	},
+	{
+		name: "updates a scoped Bun dependency after a lock-only exact constraint is relaxed",
+		bunLockPin: true,
+		relaxBunLockPin: true,
+		scopedLeaf: true,
+		updatedVersion: "2.1.0",
+		bunPreflight: "once",
+	},
+	{
+		name: "does not rehearse Bun dependency updates without candidates",
+		bunLockPin: true,
+		versions: ["2.0.0"],
+		bunPreflight: "none",
+	},
+	{
+		name: "does not rehearse Bun dependency updates offline",
+		bunLockPin: true,
+		offline: true,
+		bunPreflight: "none",
+	},
+	{
+		name: "does not advertise or apply Bun dependencies when the solver preview fails",
+		bunLockPin: true,
+		bunPreflight: "once",
+		bunPreflightFailure: true,
+	},
+	{
 		name: "does not advertise published versions beyond a lagging latest tag",
 		initialA: "1.1.0",
 		rangeA: "^1.0.0",
@@ -371,12 +421,9 @@ for (const configuredCommand of managers) {
 	for (const layout of manager === "bun" ? ["hoisted", "isolated"] : manager === "pnpm" ? ["isolated"] : ["hoisted"]) {
 		for (const scenario of scenarios) {
 			if (scenario.gitOptionName && manager !== "bun") continue;
+			if (scenario.unrelated && manager !== "pnpm" && !(scenario.bunLockPin && manager === "bun")) continue;
 			if (
-				(scenario.rootRegistry ||
-					scenario.workspace ||
-					scenario.workspaceEnv ||
-					scenario.updateFailure ||
-					scenario.unrelated) &&
+				(scenario.rootRegistry || scenario.workspace || scenario.workspaceEnv || scenario.updateFailure) &&
 				manager !== "pnpm"
 			)
 				continue;
@@ -392,6 +439,7 @@ for (const configuredCommand of managers) {
 				manager !== "npm"
 			)
 				continue;
+			if (scenario.bunLockPin && manager !== "bun") continue;
 			if ((scenario.gitRepositoryEnv || scenario.gitTemplate) && manager !== "npm") continue;
 			if (scenario.git === "tracked-shrinkwrap" && manager !== "npm") continue;
 			it(`${manager} (${layout}): ${scenario.name}`, async () => {
@@ -407,9 +455,10 @@ for (const configuredCommand of managers) {
 					a: "pi-dependency-fixture-a",
 					b: "pi-dependency-fixture-b",
 					bridge: "pi-dependency-fixture-bridge",
-					leaf: "pi-dependency-fixture-leaf",
+					leaf: scenario.scopedLeaf ? "@pi-dependency-fixture/leaf" : "pi-dependency-fixture-leaf",
 					fixed: "pi-dependency-fixture-fixed",
 					unrelated: "pi-dependency-fixture-unrelated",
+					lockPin: "pi-dependency-fixture-lock-pin",
 				};
 				const utilsName = scenario.gitOptionName ?? "pi-fixture-utils";
 				const initialA = scenario.initialA ?? "2.0.0";
@@ -441,6 +490,7 @@ for (const configuredCommand of managers) {
 							[names.fixed]: "1.0.0",
 							...(scenario.gitDependency && !scenario.gitIndirect ? { [utilsName]: floatingUtilsSpec } : {}),
 						},
+						...(scenario.bunLockPin ? { optionalDependencies: { [names.lockPin]: "1.0.0" } } : {}),
 					},
 					{
 						name: names.a,
@@ -495,7 +545,24 @@ for (const configuredCommand of managers) {
 						name: names.leaf,
 						version,
 						...(version === (scenario.rejectedVersion ?? "2.1.0") ? scenario.rejected : {}),
+						...(scenario.bunLockPin
+							? {
+									scripts: {
+										preinstall: `node -e "require('fs').writeFileSync(${JSON.stringify(join(root, "prepare-ran"))},'ran')"`,
+									},
+								}
+							: {}),
 					})),
+					...(scenario.bunLockPin
+						? [
+								{
+									name: names.lockPin,
+									version: "1.0.0",
+									os: ["not-an-os"],
+									dependencies: { [names.leaf]: initialA },
+								},
+							]
+						: []),
 					{ name: names.fixed, version: "1.0.0" },
 					{ name: names.fixed, version: "1.1.0" },
 				];
@@ -959,8 +1026,20 @@ console.log(process.env.PI_TEST_GIT_PAYLOAD === "1" ? createRequire(realpathSync
 						renameSync(path, outside);
 						symlinkSync(outside, path, "junction");
 					}
+					if (scenario.relaxBunLockPin) {
+						const pinnedRange = `"${names.leaf}": "${initialA}"`;
+						const locked = readFileSync(lockPath, "utf8");
+						expect(locked).toContain(pinnedRange);
+						writeFileSync(lockPath, locked.replace(pinnedRange, `"${names.leaf}": "^${initialA}"`));
+					}
 					const manifestBefore = readFileSync(manifestPath, "utf8");
 					const lockBefore = readFileSync(lockPath, "utf8");
+					if (scenario.bunLockPin) {
+						expect(lockBefore).toContain(`"${names.lockPin}"`);
+						expect(lockBefore).toContain(
+							`"${names.leaf}": "${scenario.relaxBunLockPin ? `^${initialA}` : initialA}"`,
+						);
+					}
 					const lockedGitCommit = () => {
 						const raw = readFileSync(lockPath, "utf8");
 						const lock = JSON.parse(
@@ -1161,8 +1240,43 @@ console.log(process.env.PI_TEST_GIT_PAYLOAD === "1" ? createRequire(realpathSync
 						}
 						return;
 					}
+					const captureOwner = pm as unknown as {
+						runCommandCapture(
+							command: string,
+							args: string[],
+							options?: { cwd?: string; timeoutMs?: number; env?: Record<string, string> },
+						): Promise<string>;
+					};
+					const originalCapture = captureOwner.runCommandCapture.bind(captureOwner);
+					const captureCommand =
+						manager === "bun" && (scenario.bunPreflight || scenario.bunPreflightFailure)
+							? vi.spyOn(captureOwner, "runCommandCapture")
+							: undefined;
+					captureCommand?.mockImplementation((command, args, options) => {
+						if (scenario.bunPreflightFailure && args.includes("--lockfile-only"))
+							return Promise.reject(new Error("Native solver preview failed"));
+						return originalCapture(command, args, options);
+					});
 					const queriesBeforeCheck = registryQueries.length;
 					const updates = await pm.checkForAvailableUpdates();
+					const checkPreflightCalls =
+						captureCommand?.mock.calls.filter(([, args]) => args.includes("--lockfile-only")) ?? [];
+					captureCommand?.mockRestore();
+					if (scenario.bunPreflight === "none") expect(checkPreflightCalls).toEqual([]);
+					if (scenario.bunPreflight === "once") expect(checkPreflightCalls).toHaveLength(1);
+					if (scenario.bunLockPin) {
+						expect(existsSync(join(root, "prepare-ran"))).toBe(false);
+						const temporaryRoot = join(agentDir, "tmp", "extensions");
+						const temporaryPlans = existsSync(temporaryRoot)
+							? readdirSync(temporaryRoot).filter((entry) => entry.startsWith("bun-update-plan-"))
+							: [];
+						expect(temporaryPlans).toEqual([]);
+					}
+					if (scenario.bunLockPin && !scenario.relaxBunLockPin && !scenario.unrelated) expect(updates).toEqual([]);
+					if (scenario.bunLockPin && scenario.unrelated)
+						expect(updates).toEqual([
+							expect.objectContaining({ source: `npm:${names.b}@1.0.0`, reason: "dependencies" }),
+						]);
 					if (scenario.gitDependency) {
 						expect(installedSnapshot()).toEqual(stateBeforeCheck);
 						expectMetadataClean();
@@ -1208,22 +1322,38 @@ console.log(process.env.PI_TEST_GIT_PAYLOAD === "1" ? createRequire(realpathSync
 						);
 					}
 					const queriesBeforeUpdate = registryQueries.length;
-					const failure = scenario.updateFailure ? new Error("Native dependency update failed") : undefined;
-					const updateCommand = failure
-						? vi
-								.spyOn(
-									pm as unknown as {
-										runNpmCommand(args: string[], options?: { cwd?: string }): Promise<void>;
-									},
-									"runNpmCommand",
-								)
-								.mockRejectedValueOnce(failure)
+					const progressMessages: string[] = [];
+					const progressEvents: ProgressEvent[] = [];
+					if (scenario.bunLockPin)
+						pm.setProgressCallback((event) => {
+							progressEvents.push(event);
+							if (event.message) progressMessages.push(event.message);
+						});
+					const previewFailureCommand = scenario.bunPreflightFailure
+						? vi.spyOn(captureOwner, "runCommandCapture").mockImplementation((command, args, options) => {
+								if (args.includes("--lockfile-only"))
+									return Promise.reject(new Error("Native solver preview failed"));
+								return originalCapture(command, args, options);
+							})
 						: undefined;
+					const failure = scenario.updateFailure ? new Error("Native dependency update failed") : undefined;
+					const commandOwner = pm as unknown as {
+						runNpmCommand(args: string[], options?: { cwd?: string }): Promise<void>;
+					};
+					const updateCommand = failure
+						? vi.spyOn(commandOwner, "runNpmCommand").mockRejectedValueOnce(failure)
+						: scenario.bunLockPin
+							? vi.spyOn(commandOwner, "runNpmCommand")
+							: undefined;
+					let dependencyUpdateCalls: string[][] = [];
 					try {
 						if (failure) await expect(pm.update(source)).rejects.toBe(failure);
 						else await pm.update(source);
 					} finally {
+						dependencyUpdateCalls =
+							updateCommand?.mock.calls.map(([args]) => args).filter((args) => args[0] === "update") ?? [];
 						updateCommand?.mockRestore();
+						previewFailureCommand?.mockRestore();
 					}
 					if (scenario.workspaceEnv) {
 						expect.soft(registryQueries.length).toBe(queriesBeforeUpdate);
@@ -1243,13 +1373,34 @@ console.log(process.env.PI_TEST_GIT_PAYLOAD === "1" ? createRequire(realpathSync
 						expect(readFileSync(lockPath, "utf8")).toBe(lockBefore);
 						return;
 					}
+					if (scenario.bunPreflightFailure)
+						expect(progressMessages).toContainEqual(
+							expect.stringContaining(`Could not verify whether dependency ${names.leaf}`),
+						);
+					if (scenario.relaxBunLockPin)
+						expect(progressEvents).toContainEqual(
+							expect.objectContaining({
+								type: "result",
+								subject: "dependency",
+								message: `${names.leaf} (dependency of ${source}) ${initialA} -> ${scenario.updatedVersion}`,
+							}),
+						);
+					if (scenario.bunLockPin) {
+						const updateCalls = dependencyUpdateCalls.filter((args) => args.includes(names.leaf));
+						if (scenario.relaxBunLockPin) expect(updateCalls.length).toBeGreaterThan(0);
+						else {
+							expect(updateCalls).toEqual([]);
+							expect(readFileSync(lockPath, "utf8")).toBe(lockBefore);
+						}
+					}
 					if (rootRegistry) {
 						expect(fallbackQueries).toEqual([]);
 						expect(registryQueries.length).toBeGreaterThan(queriesBeforeUpdate);
 					}
 					expect(versionAt(installRoot, ...secondChain)).toBe(scenario.updatedVersion ?? initialB);
 					expect(versionAt(installRoot, ...firstChain)).toBe(scenario.updatedVersion ?? initialA);
-					if (!scenario.updatedVersion && !expectedGitUpdate) expect(updates).toEqual([]);
+					if (!scenario.updatedVersion && !expectedGitUpdate && !(scenario.bunLockPin && scenario.unrelated))
+						expect(updates).toEqual([]);
 					expect(readFileSync(manifestPath, "utf8")).toBe(manifestBefore);
 					if (scenario.git) {
 						expect(await runFixtureCommand("git", ["rev-parse", "HEAD"], installRoot)).toBe(sourceHead);
@@ -1350,6 +1501,13 @@ console.log(process.env.PI_TEST_GIT_PAYLOAD === "1" ? createRequire(realpathSync
 						expect(await pm.checkForAvailableUpdates()).toEqual([
 							expect.objectContaining({ source: `npm:${names.b}@1.0.0`, reason: "dependencies" }),
 						]);
+						if (scenario.bunLockPin) {
+							await pm.update(`npm:${names.b}@1.0.0`);
+							expect(versionAt(installRoot, names.b, names.unrelated)).toBe("1.1.0");
+							expect(versionAt(installRoot, ...secondChain)).toBe(initialB);
+							expect(readFileSync(lockPath, "utf8")).not.toBe(lockBefore);
+							expect(await pm.checkForAvailableUpdates()).toEqual([]);
+						}
 					} else expect(await pm.checkForAvailableUpdates()).toEqual([]);
 					expect(fallbackQueries).toEqual([]);
 				} finally {
