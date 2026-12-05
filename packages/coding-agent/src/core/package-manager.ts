@@ -2,6 +2,7 @@ import type { ChildProcess, ChildProcessByStdio } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	chmodSync,
+	copyFileSync,
 	existsSync,
 	globSync,
 	mkdirSync,
@@ -55,6 +56,7 @@ import {
 import { stripBom } from "../utils/text.ts";
 import { retryUpdateOperation, UPDATE_RETRY_DELAYS_MS } from "../utils/update-retry.ts";
 import { withBunGitIntegrityCompatibility } from "./bun-git-integrity.ts";
+import { classifyBunLockfileUpdates, parseBunLockfilePackages } from "./bun-lockfile-updates.ts";
 import { getGitDependencyTarget } from "./git-dependency-updates.ts";
 import { getNpmRuntimeDependencies, type NpmRuntimeDependency } from "./npm-dependency-updates.ts";
 import { isStdoutTakenOver } from "./output-guard.ts";
@@ -182,6 +184,8 @@ export interface ProgressEvent {
 	 * after update(): `npm:foo 1.2.0 -> 1.3.0`.
 	 */
 	type: "start" | "progress" | "complete" | "error" | "result";
+	/** Distinguishes a dependency-only `result` from a package source `result`. */
+	subject?: "package" | "dependency";
 	action: "install" | "remove" | "update" | "clone" | "pull";
 	source: string;
 	message?: string;
@@ -273,6 +277,33 @@ interface NpmUpdateTarget extends ConfiguredUpdateSource {
 	/** Newer version reported by the registry, if the lookup succeeded. */
 	targetVersion?: string;
 }
+
+interface NpmDependencyUpdateCandidate {
+	name: string;
+	version: string;
+	instance: NpmRuntimeDependency;
+	/** Registry target chosen before the native solver check; undefined for non-registry dependencies. */
+	target: string | undefined;
+	owners: string[];
+}
+
+interface NpmDependencyUpdatePlan {
+	updates: Map<string, string[]>;
+	confirmed: NpmDependencyUpdateCandidate[];
+	uncertain: NpmDependencyUpdateCandidate[];
+}
+
+type NpmDependencyUpdateOutcome =
+	| { kind: "updated"; source: string; scope: InstalledSourceScope; name: string; from: string; to: string }
+	| { kind: "unchanged"; source: string; scope: InstalledSourceScope; name: string; from: string; to: string }
+	| {
+			kind: "unverified";
+			source: string;
+			scope: InstalledSourceScope;
+			name: string;
+			from?: string;
+			phase: "check" | "result";
+	  };
 
 interface GitUpdateTarget extends ConfiguredUpdateSource {
 	parsed: GitSource;
@@ -1326,6 +1357,7 @@ export class DefaultPackageManager implements PackageManager {
 			}
 		}
 
+		const dependencyOutcomes: NpmDependencyUpdateOutcome[] = [];
 		const tasks: Promise<void>[] = [];
 		for (const scope of ["user", "project"] as const) {
 			const candidates = npmCandidates.filter((entry) => entry.scope === scope);
@@ -1334,7 +1366,7 @@ export class DefaultPackageManager implements PackageManager {
 			tasks.push(
 				(async () => {
 					await this.updateNpmBatch(sourceUpdates, scope);
-					await this.updateNpmDependencies(candidates, scope);
+					dependencyOutcomes.push(...(await this.updateNpmDependencies(candidates, scope)));
 				})(),
 			);
 		}
@@ -1379,9 +1411,34 @@ export class DefaultPackageManager implements PackageManager {
 			this.emitProgress({
 				type: "result",
 				action: "update",
+				subject: "package",
 				source: pkg.source,
 				message: `${pkg.source}${scope} ${format(pkg.from)} -> ${format(pkg.to)}`,
 			});
+		}
+
+		const orderedDependencyOutcomes = sources.flatMap((entry) =>
+			dependencyOutcomes.filter((outcome) => outcome.source === entry.source && outcome.scope === entry.scope),
+		);
+		for (const outcome of orderedDependencyOutcomes) {
+			const scope = outcome.scope === "project" ? " (project)" : "";
+			if (outcome.kind === "updated") {
+				this.emitProgress({
+					type: "result",
+					action: "update",
+					subject: "dependency",
+					source: outcome.source,
+					message: `${outcome.name} (dependency of ${outcome.source}${scope}) ${outcome.from} -> ${outcome.to}`,
+				});
+				continue;
+			}
+			const message =
+				outcome.kind === "unchanged"
+					? `${outcome.name} (dependency of ${outcome.source}${scope}) is still ${outcome.to} after update`
+					: outcome.phase === "check"
+						? `Could not verify whether dependency ${outcome.name} of ${outcome.source}${scope} can be updated; leaving it unchanged`
+						: `Could not verify whether dependency ${outcome.name} of ${outcome.source}${scope} changed after update`;
+			this.emitProgress({ type: "progress", action: "update", source: outcome.source, message });
 		}
 	}
 
@@ -1501,37 +1558,108 @@ export class DefaultPackageManager implements PackageManager {
 		await this.runNpmCommand(this.getNpmInstallArgs(specs, installRoot));
 	}
 
+	private groupDependencyUpdateCandidates(candidates: NpmDependencyUpdateCandidate[]): Map<string, string[]> {
+		const updates = new Map<string, string[]>();
+		for (const candidate of candidates) {
+			for (const source of candidate.owners) {
+				const names = updates.get(source) ?? [];
+				if (!names.includes(candidate.name)) names.push(candidate.name);
+				updates.set(source, names);
+			}
+		}
+		return updates;
+	}
+
+	private async confirmBunDependencyUpdates(
+		candidates: NpmDependencyUpdateCandidate[],
+		installRoot: string,
+	): Promise<{ confirmed: NpmDependencyUpdateCandidate[]; uncertain: NpmDependencyUpdateCandidate[] }> {
+		const passthrough = candidates.filter((candidate) => candidate.target === undefined);
+		const registry = candidates.filter((candidate) => candidate.target !== undefined);
+		if (registry.length === 0) return { confirmed: passthrough, uncertain: [] };
+		if (isOfflineModeEnabled() || !existsSync(join(installRoot, "bun.lock"))) {
+			return { confirmed: passthrough, uncertain: registry };
+		}
+
+		let temporaryRoot: string | undefined;
+		try {
+			temporaryRoot = mkdtempSync(join(getExtensionTempFolder(this.agentDir), "bun-update-plan-"));
+			for (const file of ["package.json", "bun.lock", "bunfig.toml", ".npmrc"]) {
+				const path = join(installRoot, file);
+				if (existsSync(path)) copyFileSync(path, join(temporaryRoot, file));
+			}
+			const beforeEntries = parseBunLockfilePackages(readFileSync(join(temporaryRoot, "bun.lock"), "utf8"));
+			const names = [...new Set(registry.map((candidate) => candidate.name))];
+			const npmCommand = this.getNpmCommand();
+			await this.runCommandCapture(
+				npmCommand.command,
+				[
+					...npmCommand.args,
+					"update",
+					...names,
+					"--cwd",
+					temporaryRoot,
+					"--omit=dev",
+					"--omit=peer",
+					"--lockfile-only",
+					"--ignore-scripts",
+				],
+				{
+					cwd: temporaryRoot,
+					timeoutMs: NETWORK_TIMEOUT_MS,
+					...(npmCommand.embeddedBun ? { env: { BUN_BE_BUN: "1" } } : {}),
+				},
+			);
+			const afterEntries = parseBunLockfilePackages(readFileSync(join(temporaryRoot, "bun.lock"), "utf8"));
+			const confirmed = [...passthrough];
+			const uncertain: NpmDependencyUpdateCandidate[] = [];
+			for (const result of classifyBunLockfileUpdates(beforeEntries, afterEntries, registry)) {
+				if (result.outcome.kind === "advanced") confirmed.push(result.candidate);
+				else if (result.outcome.kind === "unknown") uncertain.push(result.candidate);
+			}
+			return { confirmed, uncertain };
+		} catch {
+			return { confirmed: passthrough, uncertain: registry };
+		} finally {
+			if (temporaryRoot) rmSync(temporaryRoot, { recursive: true, force: true });
+		}
+	}
+
 	private async getNpmDependencyUpdates(
 		sources: NpmUpdateTarget[],
 		scope: InstalledSourceScope,
-	): Promise<Map<string, string[]>> {
-		const updates = new Map<string, string[]>();
-		if (sources.length === 0) return updates;
+	): Promise<NpmDependencyUpdatePlan> {
+		const empty = { updates: new Map<string, string[]>(), confirmed: [], uncertain: [] };
+		if (sources.length === 0) return empty;
 		const manager = this.getPackageManagerName();
-		if (!["npm", "bun", "pnpm"].includes(manager)) return updates;
+		if (!["npm", "bun", "pnpm"].includes(manager)) return empty;
 		const installRoot = this.getNpmInstallRoot(scope, false);
-		return this.getDependencyUpdates(
+		const candidates = await this.getDependencyUpdateCandidates(
 			getNpmRuntimeDependencies(installRoot),
 			new Map(sources.map((entry) => [entry.source, [entry.parsed.name]])),
 			manager === "pnpm" || this.getNpmCommand().embeddedBun ? installRoot : this.cwd,
 			installRoot,
 		);
+		const plan =
+			manager === "bun"
+				? await this.confirmBunDependencyUpdates(candidates, installRoot)
+				: { confirmed: candidates, uncertain: [] };
+		return { ...plan, updates: this.groupDependencyUpdateCandidates(plan.confirmed) };
 	}
 
-	private async getDependencyUpdates(
+	private async getDependencyUpdateCandidates(
 		dependencies: Map<string, NpmRuntimeDependency[]>,
 		sources: Map<string, string[]>,
 		metadataCwd = this.cwd,
 		installRoot = metadataCwd,
-	): Promise<Map<string, string[]>> {
-		const updates = new Map<string, string[]>();
+	): Promise<NpmDependencyUpdateCandidate[]> {
 		if (this.getPackageManagerName() === "pnpm") {
 			// shortcut: native workspace settings can alter unenumerated roots; skip until their graph is supported.
 			const env = getEnv();
-			if (env.NPM_CONFIG_WORKSPACE_DIR ?? env.npm_config_workspace_dir) return updates;
+			if (env.NPM_CONFIG_WORKSPACE_DIR ?? env.npm_config_workspace_dir) return [];
 			for (let directory = canonicalizePath(metadataCwd); ; directory = dirname(directory)) {
 				if (existsSync(join(directory, "pnpm-workspace.yaml")) || existsSync(join(directory, "pnpm-workspace.yml")))
-					return updates;
+					return [];
 				if (dirname(directory) === directory) break;
 			}
 		}
@@ -1555,98 +1683,121 @@ export class DefaultPackageManager implements PackageManager {
 		const names = [...new Set([...owners.keys()].map((dependency) => dependency.name))].filter(
 			isSafeDependencyTarget,
 		);
-		const checks = names.map((name) => async (): Promise<NpmRuntimeDependency[]> => {
-			const instances = [...(affected.get(name) ?? [])];
-			if (instances.some((instance) => instance.blocked)) return [];
-			if (instances.some((instance) => instance.specs.some((spec) => !validRange(spec)))) {
-				const env = getEnv();
-				// Repository-directed Git environment can redirect owned metadata writes; leave it untouched and skip.
-				if (
-					[
-						"GIT_DIR",
-						"GIT_COMMON_DIR",
-						"GIT_WORK_TREE",
-						"GIT_INDEX_FILE",
-						"GIT_OBJECT_DIRECTORY",
-						"GIT_ALTERNATE_OBJECT_DIRECTORIES",
-						"GIT_QUARANTINE_PATH",
-					].some((key) => env[key] !== undefined)
-				)
-					return [];
-				const target = await getGitDependencyTarget(
-					name,
-					instances,
-					installRoot,
-					this.getPackageManagerName(),
-					() => getExtensionTempFolder(this.agentDir),
-					(args) =>
-						this.runCommandCapture("git", args, {
-							cwd: installRoot,
-							timeoutMs: NETWORK_TIMEOUT_MS,
-							env: { GIT_TERMINAL_PROMPT: "0" },
-						}),
-				);
-				if (!target || !target.manifest || typeof target.manifest !== "object" || Array.isArray(target.manifest))
-					return [];
-				const manifest = target.manifest as Record<string, unknown>;
-				const version = manifest.version;
-				if (
-					manifest.name !== name ||
-					typeof version !== "string" ||
-					!valid(version) ||
-					!isSupportedNpmRelease(manifest, version) ||
-					instances.some((instance) => gt(instance.version, version))
-				)
-					return [];
-				return target.changed.filter((instance) => owners.has(instance));
-			}
-			try {
-				const metadata = (await this.getNpmMetadata(name, ["versions", "dist-tags"], metadataCwd)) as {
-					versions?: unknown;
-					"dist-tags"?: { latest?: unknown };
-				};
-				const latest = metadata?.["dist-tags"]?.latest;
-				if (typeof latest !== "string" || !valid(latest) || !Array.isArray(metadata.versions)) return [];
-				const versions = metadata.versions.filter(
-					(version): version is string => typeof version === "string" && valid(version) !== null,
-				);
-				if (!versions.includes(latest)) return [];
-				const targets = new Map<NpmRuntimeDependency, string>();
-				// Bare-name updates affect every instance, including unselected plugins' dependencies.
-				for (const instance of affected.get(name) ?? []) {
-					if (!instance.ranges.every((range) => satisfies(instance.version, range))) return [];
-					const choices = instance.ranges.map((range) =>
-						satisfies(latest, range) ? latest : maxSatisfying(versions, range),
+		const checks = names.map(
+			(name) => async (): Promise<Array<{ instance: NpmRuntimeDependency; target: string | undefined }>> => {
+				const instances = [...(affected.get(name) ?? [])];
+				if (instances.some((instance) => instance.blocked)) return [];
+				if (instances.some((instance) => instance.specs.some((spec) => !validRange(spec)))) {
+					const env = getEnv();
+					// Repository-directed Git environment can redirect owned metadata writes; leave it untouched and skip.
+					if (
+						[
+							"GIT_DIR",
+							"GIT_COMMON_DIR",
+							"GIT_WORK_TREE",
+							"GIT_INDEX_FILE",
+							"GIT_OBJECT_DIRECTORY",
+							"GIT_ALTERNATE_OBJECT_DIRECTORIES",
+							"GIT_QUARANTINE_PATH",
+						].some((key) => env[key] !== undefined)
+					)
+						return [];
+					const target = await getGitDependencyTarget(
+						name,
+						instances,
+						installRoot,
+						this.getPackageManagerName(),
+						() => getExtensionTempFolder(this.agentDir),
+						(args) =>
+							this.runCommandCapture("git", args, {
+								cwd: installRoot,
+								timeoutMs: NETWORK_TIMEOUT_MS,
+								env: { GIT_TERMINAL_PROMPT: "0" },
+							}),
 					);
-					const target = choices[0];
-					// shortcut: conflicting shared selections need graph restructuring; skip the whole name.
-					if (!target || choices.some((choice) => choice !== target) || gt(instance.version, target)) return [];
-					targets.set(instance, target);
+					if (!target || !target.manifest || typeof target.manifest !== "object" || Array.isArray(target.manifest))
+						return [];
+					const manifest = target.manifest as Record<string, unknown>;
+					const version = manifest.version;
+					if (
+						manifest.name !== name ||
+						typeof version !== "string" ||
+						!valid(version) ||
+						!isSupportedNpmRelease(manifest, version) ||
+						instances.some((instance) => gt(instance.version, version))
+					)
+						return [];
+					return target.changed
+						.filter((instance) => owners.has(instance))
+						.map((instance) => ({ instance, target: undefined }));
 				}
-				const forward = [...targets].filter(
-					([instance, target]) => owners.has(instance) && gt(target, instance.version),
-				);
-				if (forward.length === 0) return [];
-				for (const target of new Set(targets.values())) {
-					const release = await this.getNpmMetadata(
-						`${name}@${target}`,
-						["version", "os", "cpu", "engines"],
-						metadataCwd,
+				try {
+					const metadata = (await this.getNpmMetadata(name, ["versions", "dist-tags"], metadataCwd)) as {
+						versions?: unknown;
+						"dist-tags"?: { latest?: unknown };
+					};
+					const latest = metadata?.["dist-tags"]?.latest;
+					if (typeof latest !== "string" || !valid(latest) || !Array.isArray(metadata.versions)) return [];
+					const versions = metadata.versions.filter(
+						(version): version is string => typeof version === "string" && valid(version) !== null,
 					);
-					// Do not fall back to an eligible version that the name-wide command will not select.
-					if (!isSupportedNpmRelease(release, target)) return [];
+					if (!versions.includes(latest)) return [];
+					const targets = new Map<NpmRuntimeDependency, string>();
+					// Bare-name updates affect every instance, including unselected plugins' dependencies.
+					for (const instance of affected.get(name) ?? []) {
+						if (!instance.ranges.every((range) => satisfies(instance.version, range))) return [];
+						const choices = instance.ranges.map((range) =>
+							satisfies(latest, range) ? latest : maxSatisfying(versions, range),
+						);
+						const target = choices[0];
+						// shortcut: conflicting shared selections need graph restructuring; skip the whole name.
+						if (!target || choices.some((choice) => choice !== target) || gt(instance.version, target)) return [];
+						targets.set(instance, target);
+					}
+					const forward = [...targets].filter(
+						([instance, target]) => owners.has(instance) && gt(target, instance.version),
+					);
+					if (forward.length === 0) return [];
+					for (const target of new Set(targets.values())) {
+						const release = await this.getNpmMetadata(
+							`${name}@${target}`,
+							["version", "os", "cpu", "engines"],
+							metadataCwd,
+						);
+						// Do not fall back to an eligible version that the name-wide command will not select.
+						if (!isSupportedNpmRelease(release, target)) return [];
+					}
+					return forward.map(([instance, target]) => ({ instance, target }));
+				} catch {
+					return [];
 				}
-				return forward.map(([instance]) => instance);
-			} catch {
-				return [];
-			}
-		});
-		for (const dependency of (await this.runWithConcurrency(checks, UPDATE_CHECK_CONCURRENCY)).flat()) {
-			for (const source of owners.get(dependency) ?? []) {
-				updates.set(source, [...(updates.get(source) ?? []), dependency.name]);
+			},
+		);
+		const candidates: NpmDependencyUpdateCandidate[] = [];
+		for (const check of (await this.runWithConcurrency(checks, UPDATE_CHECK_CONCURRENCY)).flat()) {
+			const checkOwners = owners.get(check.instance) ?? [];
+			if (checkOwners.length > 0) {
+				candidates.push({
+					name: check.instance.name,
+					version: check.instance.version,
+					instance: check.instance,
+					target: check.target,
+					owners: checkOwners,
+				});
 			}
 		}
-		return updates;
+		return candidates;
+	}
+
+	private async getDependencyUpdates(
+		dependencies: Map<string, NpmRuntimeDependency[]>,
+		sources: Map<string, string[]>,
+		metadataCwd = this.cwd,
+		installRoot = metadataCwd,
+	): Promise<Map<string, string[]>> {
+		return this.groupDependencyUpdateCandidates(
+			await this.getDependencyUpdateCandidates(dependencies, sources, metadataCwd, installRoot),
+		);
 	}
 
 	private async getGitDependencyUpdates(source: string, installedPath: string): Promise<string[]> {
@@ -1777,15 +1928,90 @@ export class DefaultPackageManager implements PackageManager {
 		if (errors.length === 1) throw errors[0];
 	}
 
-	private async updateNpmDependencies(sources: NpmUpdateTarget[], scope: InstalledSourceScope): Promise<void> {
-		const updates = await this.getNpmDependencyUpdates(sources, scope);
+	private async updateNpmDependencies(
+		sources: NpmUpdateTarget[],
+		scope: InstalledSourceScope,
+	): Promise<NpmDependencyUpdateOutcome[]> {
+		const plan = await this.getNpmDependencyUpdates(sources, scope);
+		const outcomes: NpmDependencyUpdateOutcome[] = [];
+		const uncertain = new Set<string>();
+		for (const candidate of plan.uncertain) {
+			for (const source of candidate.owners) {
+				const key = `${source}\0${candidate.name}\0${candidate.version}`;
+				if (uncertain.has(key)) continue;
+				uncertain.add(key);
+				outcomes.push({
+					kind: "unverified",
+					phase: "check",
+					source,
+					scope,
+					name: candidate.name,
+					from: candidate.version,
+				});
+			}
+		}
+		const updates = plan.updates;
 		const names = [...new Set([...updates.values()].flat())];
-		if (names.length === 0) return;
+		if (names.length === 0) return outcomes;
 		const installRoot = this.getNpmInstallRoot(scope, false);
 		const sourceLabel = updates.size === 1 ? [...updates.keys()][0] : `${scope} npm packages`;
 		await this.withProgress("update", sourceLabel, `Updating dependencies of ${sourceLabel}...`, async () => {
 			await this.refreshRuntimeDependencies(names, installRoot);
+
+			const dependenciesAfter = getNpmRuntimeDependencies(installRoot);
+			const sourcePackages = new Map(sources.map((entry) => [entry.source, [entry.parsed.name]]));
+			const reportable = new Map<string, { candidate: NpmDependencyUpdateCandidate; source: string }>();
+			for (const candidate of plan.confirmed) {
+				if (candidate.target === undefined) continue; // Non-registry refresh behavior is outside dependency result reporting.
+				for (const source of candidate.owners) {
+					reportable.set(`${source}\0${candidate.name}\0${candidate.version}`, { candidate, source });
+				}
+			}
+			for (const { candidate, source } of reportable.values()) {
+				const instances = new Set<NpmRuntimeDependency>();
+				for (const packageName of sourcePackages.get(source) ?? []) {
+					for (const dependency of dependenciesAfter.get(packageName) ?? []) {
+						if (dependency.name === candidate.name) instances.add(dependency);
+					}
+				}
+				const versions = new Set([...instances].map((dependency) => dependency.version).filter(Boolean));
+				if (versions.size !== 1) {
+					outcomes.push({
+						kind: "unverified",
+						phase: "result",
+						source,
+						scope,
+						name: candidate.name,
+						from: candidate.version,
+					});
+					continue;
+				}
+				const to = [...versions][0];
+				if (
+					to !== candidate.version &&
+					(valid(to) === null || valid(candidate.version) === null || !gt(to, candidate.version))
+				) {
+					outcomes.push({
+						kind: "unverified",
+						phase: "result",
+						source,
+						scope,
+						name: candidate.name,
+						from: candidate.version,
+					});
+					continue;
+				}
+				outcomes.push({
+					kind: to === candidate.version ? "unchanged" : "updated",
+					source,
+					scope,
+					name: candidate.name,
+					from: candidate.version,
+					to,
+				});
+			}
 		});
+		return outcomes;
 	}
 
 	async checkForAvailableUpdates(): Promise<PackageUpdate[]> {
@@ -1804,7 +2030,7 @@ export class DefaultPackageManager implements PackageManager {
 		}
 
 		const packageSources = this.dedupePackages(allPackages);
-		const npmDependencyChecks = new Map<InstalledSourceScope, Promise<Map<string, string[]>>>();
+		const npmDependencyChecks = new Map<InstalledSourceScope, Promise<NpmDependencyUpdatePlan>>();
 		const checks = packageSources
 			.filter(
 				(entry): entry is { pkg: PackageSource; scope: Exclude<SourceScope, "temporary"> } =>
@@ -1836,7 +2062,7 @@ export class DefaultPackageManager implements PackageManager {
 						dependencyCheck = this.getNpmDependencyUpdates(sources, entry.scope);
 						npmDependencyChecks.set(entry.scope, dependencyCheck);
 					}
-					const hasDependencies = (await dependencyCheck).has(source);
+					const hasDependencies = (await dependencyCheck).updates.has(source);
 					if (!hasUpdate && !hasDependencies) return undefined;
 					return {
 						reason: hasUpdate ? (hasDependencies ? "both" : "package") : "dependencies",
