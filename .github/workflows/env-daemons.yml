@@ -30,7 +30,7 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
       - id: matrix
-        run: node scripts/ci-platform-matrix.mjs env "${{ (github.event_name == 'workflow_dispatch' || inputs.include-macos) && 'all' || 'non-macos' }}" >> "$GITHUB_OUTPUT"
+        run: node scripts/ci-platform-matrix.mjs "${{ (github.event_name == 'workflow_dispatch' || inputs.include-macos) && 'all' || 'non-macos' }}" >> "$GITHUB_OUTPUT"
 
   build:
     needs: platform-matrix
