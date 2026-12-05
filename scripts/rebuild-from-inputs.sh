@@ -11,7 +11,7 @@
 # creates, and it never touches the source repository's refs, index, files, or
 # worktrees.
 #
-# Model: main = upstream + ci + each patch/* squash-merged in PATCH_ORDER.
+# Model: main = upstream + ci + each patch/* squash-merged in PATCH_ORDER + openspec.
 # There are no resolver scripts, no accumulated compat branches, and no
 # recorded base..tip ranges. When a merge conflicts, the replay fails and
 # names the patch; the repair is exactly one action: rebase that patch branch
@@ -75,6 +75,11 @@ resolve_ref() {
 			if git -C "$SOURCE_REPO" rev-parse --verify "$ref^{commit}" 2>/dev/null; then return 0; fi
 		done
 		;;
+	openspec)
+		for ref in refs/remotes/origin/openspec refs/heads/openspec; do
+			if git -C "$SOURCE_REPO" rev-parse --verify "$ref^{commit}" 2>/dev/null; then return 0; fi
+		done
+		;;
 	patch/*)
 		for ref in "refs/remotes/origin/$name" "refs/heads/$name"; do
 			if git -C "$SOURCE_REPO" rev-parse --verify "$ref^{commit}" 2>/dev/null; then return 0; fi
@@ -88,6 +93,9 @@ resolve_current_inputs() {
 	[[ -n "$SOURCE_REPO" ]] || die "--source is required to resolve current input refs"
 	[[ -n "$UPSTREAM_SHA" ]] || UPSTREAM_SHA="$(resolve_ref upstream/main)"
 	[[ -n "$CI_SHA" ]] || CI_SHA="$(resolve_ref ci)"
+	if [[ -z "$OPENSPEC_SHA" && -z "$STOP_BEFORE" && "$DIAGNOSTIC" -eq 0 ]]; then
+		OPENSPEC_SHA="$(resolve_ref openspec)"
+	fi
 	if ((${#EXPLICIT_PATCHES[@]} == 0)); then
 		local p
 		for p in "${PATCH_ORDER[@]}"; do INPUT_SHA["$p"]="$(resolve_ref "patch/$p")"; done
@@ -97,6 +105,7 @@ resolve_current_inputs() {
 print_inputs() {
 	printf 'upstream/main %s\n' "$UPSTREAM_SHA"
 	printf 'ci %s\n' "$CI_SHA"
+	[[ -n "$OPENSPEC_SHA" ]] && printf 'openspec %s\n' "$OPENSPEC_SHA"
 	local p
 	for p in "${PATCH_ORDER[@]}"; do printf 'patch/%s %s\n' "$p" "${INPUT_SHA[$p]}"; done
 }
@@ -204,7 +213,7 @@ print_marker() {
 		subject="record upstream sync inputs (partial through $STOP_BEFORE)"
 	elif ((DIAGNOSTIC)); then
 		subject="record upstream sync inputs (diagnostic subset)"
-	elif [[ "${APPLIED_ORDER[*]}" != "ci ${PATCH_ORDER[*]}" ]]; then
+	elif [[ "${APPLIED_ORDER[*]}" != "ci ${PATCH_ORDER[*]} openspec" ]]; then
 		die "complete marker requires the entire recorded application order"
 	fi
 	echo "$subject"
@@ -214,9 +223,12 @@ print_marker() {
 	echo "applied-order ${APPLIED_ORDER[*]}"
 	local p
 	for p in "${APPLIED_ORDER[@]}"; do
-		[[ "$p" == ci ]] && continue
+		[[ "$p" == ci || "$p" == openspec ]] && continue
 		echo "origin/patch/$p ${INPUT_SHA[$p]}"
 	done
+	if [[ " ${APPLIED_ORDER[*]} " == *" openspec "* ]]; then
+		echo "origin/openspec $OPENSPEC_SHA"
+	fi
 }
 
 check_mode() {
@@ -228,6 +240,7 @@ check_mode() {
 	local missing=0 ref expected p found
 	grep -qF 'git fetch upstream main' "$workflow" || { say "check: workflow does not fetch upstream main"; missing=1; }
 	grep -qF 'refs/heads/ci:refs/remotes/origin/ci' "$workflow" || { say "check: workflow does not fetch ci"; missing=1; }
+	grep -qF 'refs/heads/openspec:refs/remotes/origin/openspec' "$workflow" || { say "check: workflow does not fetch openspec"; missing=1; }
 	for p in "${PATCH_ORDER[@]}"; do
 		expected="patch/$p"
 		grep -qF "refs/heads/$expected:refs/remotes/origin/$expected" "$workflow" || { say "check: workflow does not fetch $expected"; missing=1; }
@@ -258,6 +271,7 @@ APPLIED_ORDER=()
 ACTIVE_ORDER=()
 UPSTREAM_SHA=""
 CI_SHA=""
+OPENSPEC_SHA=""
 while (($# > 0)); do
 	case "$1" in
 	--print-inputs) MODE="print" ; shift ;;
@@ -287,6 +301,11 @@ while (($# > 0)); do
 	--ci)
 		(($# >= 2)) || die "--ci requires a value"
 		CI_SHA="$2"
+		shift 2
+		;;
+	--openspec)
+		(($# >= 2)) || die "--openspec requires a value"
+		OPENSPEC_SHA="$2"
 		shift 2
 		;;
 	--patch)
@@ -362,6 +381,9 @@ validate_inputs() {
 	for p in "${ACTIVE_ORDER[@]}"; do
 		[[ "${INPUT_SHA[$p]:-}" =~ ^[0-9a-f]{40}$ ]] || die "patch/$p input is not a full commit ID"
 	done
+	if [[ -z "$STOP_BEFORE" && "$DIAGNOSTIC" -eq 0 ]]; then
+		[[ "$OPENSPEC_SHA" =~ ^[0-9a-f]{40}$ ]] || die "openspec input is not a full commit ID"
+	fi
 	if [[ -n "$STOP_BEFORE" && "$STOP_BEFORE" != ci ]]; then
 		[[ " ${ACTIVE_ORDER[*]} " == *" $STOP_BEFORE "* ]] || die "unknown --stop-before step or step not selected: $STOP_BEFORE"
 	fi
@@ -379,6 +401,9 @@ if [[ "$MODE" == "print-marker" ]]; then
 			[[ -n "$STOP_BEFORE" && "$STOP_BEFORE" == "$p" ]] && break
 			APPLIED_ORDER+=("$p")
 		done
+		if [[ -z "$STOP_BEFORE" && "$DIAGNOSTIC" -eq 0 ]]; then
+			APPLIED_ORDER+=(openspec)
+		fi
 	fi
 	print_marker
 	exit 0
@@ -388,8 +413,8 @@ label_of() {
 	# Canonical git label for a recorded input name: "origin/ci" or
 	# "origin/patch/<name>". Merging against this label (not the raw SHA) keeps
 	# conflict markers identical to the CI workflow's.
-	if [[ "$1" == ci ]]; then
-		printf 'ci'
+	if [[ "$1" == ci || "$1" == openspec ]]; then
+		printf '%s' "$1"
 	else
 		printf 'patch/%s' "$1"
 	fi
@@ -745,6 +770,9 @@ run_replay() {
 	done
 	sha_of "$UPSTREAM_SHA" upstream/main
 	sha_of "$CI_SHA" ci
+	if [[ -n "$OPENSPEC_SHA" ]]; then
+		sha_of "$OPENSPEC_SHA" openspec
+	fi
 	# Every active input must resolve locally. In the default full-vector run
 	# this is what makes a missing recorded input fail closed instead of
 	# silently shrinking the replay.
@@ -755,6 +783,7 @@ run_replay() {
 	say "replay inputs (frozen):"
 	say "  upstream/main $UPSTREAM_SHA"
 	say "  origin/ci $CI_SHA"
+	[[ -n "$OPENSPEC_SHA" ]] && say "  origin/openspec $OPENSPEC_SHA"
 	for p in "${ACTIVE_ORDER[@]}"; do say "  origin/patch/$p ${INPUT_SHA[$p]}"; done
 
 	# Materialize the frozen inputs as origin/* remote-tracking refs inside
@@ -763,6 +792,9 @@ run_replay() {
 	# created from the frozen SHAs; the script never fetches, and it never
 	# touches the source repository's refs.
 	git update-ref refs/remotes/origin/ci "$CI_SHA"
+	if [[ -n "$OPENSPEC_SHA" ]]; then
+		git update-ref refs/remotes/origin/openspec "$OPENSPEC_SHA"
+	fi
 	for p in "${ACTIVE_ORDER[@]}"; do
 		git update-ref "refs/remotes/origin/patch/$p" "${INPUT_SHA[$p]}"
 	done
@@ -825,6 +857,11 @@ run_replay() {
 			merge_squash "$p" "merge patch/$p branch"
 		fi
 	done
+
+	if [[ -z "$STOP_BEFORE" && "$DIAGNOSTIC" -eq 0 ]]; then
+		CURRENT_STEP=openspec
+		merge_squash openspec "merge openspec branch"
+	fi
 
 	integrate_lockfile
 	commit_input_marker
