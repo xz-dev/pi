@@ -41,6 +41,7 @@ export class ScrollView extends Container {
 	private currentScrollbar: ScrollViewScrollbar;
 	private readonly scrollbarHideDelayMs: number;
 	private currentScrollTop = 0;
+	private anchoredLayout?: { top: number; contentLines?: readonly string[] };
 	private contentHeight = 0;
 	private currentViewportHeight = 0;
 	/**
@@ -90,6 +91,35 @@ export class ScrollView extends Container {
 
 	get scrollTop(): number {
 		return this.currentScrollTop;
+	}
+
+	/** Reposition the next layout without treating a local content change as user navigation. */
+	anchorLayout(delta: number): void {
+		this.anchoredLayout = { top: this.currentScrollTop + delta };
+	}
+
+	/** Apply the click anchor around the normal layout, keeping both local redraws and resize anchoring. */
+	updateLayoutWithAnchor(
+		contentHeight: number,
+		viewportHeight: number,
+		requestRender: () => void,
+		contentLines: readonly string[],
+	): void {
+		const anchor = this.anchoredLayout;
+		if (anchor && (anchor.contentLines === undefined || anchor.contentLines === contentLines)) {
+			this.contentHeight = Math.max(0, Math.floor(contentHeight));
+			this.currentViewportHeight = Math.max(0, Math.floor(viewportHeight));
+			this.requestRenderCallback = requestRender;
+			const maxScrollTop = Math.max(0, this.contentHeight - this.currentViewportHeight);
+			if (this.contentHeight <= this.currentViewportHeight) this.hideTransientScrollbar();
+			this.currentScrollTop = anchor.top = Math.max(0, Math.min(anchor.top, maxScrollTop));
+			// Dock-only redraws reuse the same transcript lines; new transcript output resumes normal following.
+			anchor.contentLines = contentLines;
+			this.followSuppressedAtEnd = !this.followingEnd && this.currentScrollTop === maxScrollTop;
+			return;
+		}
+		this.anchoredLayout = undefined;
+		this.updateLayout(contentHeight, viewportHeight, requestRender);
 	}
 
 	get isFollowingEnd(): boolean {
@@ -164,6 +194,7 @@ export class ScrollView extends Container {
 	}
 
 	scrollTo(scrollTop: number, options: ScrollViewScrollToOptions = {}): void {
+		this.anchoredLayout = undefined;
 		const requested = Number.isFinite(scrollTop) ? Math.trunc(scrollTop) : this.currentScrollTop;
 		const maxScrollTop = Math.max(0, this.contentHeight - this.currentViewportHeight);
 		const next = Math.max(0, Math.min(maxScrollTop, requested));
@@ -189,7 +220,8 @@ export class ScrollView extends Container {
 		const requested = Number.isFinite(lines) ? Math.trunc(lines) : 0;
 		if (requested === 0) return 0;
 		const maxScrollTop = Math.max(0, this.contentHeight - this.currentViewportHeight);
-		const start = this.followingEnd ? maxScrollTop : this.currentScrollTop;
+		const start = this.currentScrollTop;
+		this.anchoredLayout = undefined;
 		const next = Math.max(0, Math.min(maxScrollTop, start + requested));
 		const moved = next - start;
 		// An upward gesture at the start is not a request to resume end-following.
@@ -209,6 +241,7 @@ export class ScrollView extends Container {
 		const changed =
 			this.currentScrollTop !== 0 ||
 			this.followingEnd !== (this.followEnd && this.contentHeight <= this.currentViewportHeight);
+		this.anchoredLayout = undefined;
 		this.currentScrollTop = 0;
 		this.setFollowingEnd(this.followEnd && this.contentHeight <= this.currentViewportHeight);
 		this.followSuppressedAtEnd = false;
@@ -220,6 +253,7 @@ export class ScrollView extends Container {
 	}
 
 	scrollToEnd(): void {
+		this.anchoredLayout = undefined;
 		const next = Math.max(0, this.contentHeight - this.currentViewportHeight);
 		const changed = this.currentScrollTop !== next || this.followingEnd !== this.followEnd;
 		this.currentScrollTop = next;
