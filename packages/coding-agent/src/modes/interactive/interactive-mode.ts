@@ -151,7 +151,7 @@ import { flushStdout } from "../../utils/flush-stdout.ts";
 import { parseGitUrl } from "../../utils/git.ts";
 import { ensurePngTranscoder } from "../../utils/image-convert.ts";
 import { getCwdRelativePath, pathsEqual, resolvePath, shortenHomePath } from "../../utils/paths.ts";
-import { prepareProcessShutdown, processShutdownPending } from "../../utils/procward.ts";
+import { prepareProcessShutdown, processMayResumeInput } from "../../utils/procward.ts";
 import { killTrackedDetachedChildren } from "../../utils/shell.ts";
 import { markStartupBenchmarkStage } from "../../utils/startup-benchmark.ts";
 import { loadAllHighlightLanguages } from "../../utils/syntax-highlight.ts";
@@ -5339,11 +5339,12 @@ export class InteractiveMode {
 
 		// Set up handler to restore TUI when resumed
 		process.once("SIGCONT", () => {
-			// Let already-pending TERM callbacks run before restoring input.
-			setImmediate(() => {
+			// Let pending TERM callbacks run, then check for a native cleanup wake before opening input.
+			setImmediate(async () => {
+				const canResume = await processMayResumeInput();
 				clearInterval(suspendKeepAlive);
 				process.removeListener("SIGINT", ignoreSigint);
-				if (this.isShuttingDown || this.shutdownRequested || processShutdownPending()) return;
+				if (!canResume || this.isShuttingDown || this.shutdownRequested) return;
 				this.ui.start();
 				this.programResume?.reportAgain();
 				this.ui.requestRender(true);

@@ -64,7 +64,9 @@ export function buildProcward({ root = repoRoot, directory = packageDir, target,
 		const triple = target ?? env.CARGO_BUILD_TARGET;
 		const vendor = join(root, "vendor/procward");
 		const targetDir = resolve(root, env.CARGO_TARGET_DIR || join(vendor, "target"));
-		const args = ["build", "--manifest-path", join(vendor, "Cargo.toml"), "--release", "--locked", "--target-dir", targetDir];
+		// Use the size-optimized profile maintained by the pinned procward source.
+		const profile = "dist";
+		const args = ["build", "--manifest-path", join(vendor, "Cargo.toml"), "--profile", profile, "--locked", "--target-dir", targetDir];
 		if (triple) args.push("--target", triple);
 		if (offline) args.push("--offline");
 		// Cargo owns incremental validation of current sources/target; never reuse staged binaries.
@@ -73,7 +75,7 @@ export function buildProcward({ root = repoRoot, directory = packageDir, target,
 			throw new Error("procward build failed: Cargo and vendored sources are required; use PROCWARD=0 to omit ownership", { cause: result.error });
 		}
 		const binaryName = (triple ? triple.includes("windows") : process.platform === "win32") ? "procward.exe" : "procward";
-		const binary = join(targetDir, ...(triple ? [triple] : []), "release", binaryName);
+		const binary = join(targetDir, ...(triple ? [triple] : []), profile, binaryName);
 		const staged = join(nativeRoot, triple || "host");
 		for (const destination of [...(stageOnly ? [] : [staged]), ...(out ? [out] : [])]) {
 			mkdirSync(destination, { recursive: true });

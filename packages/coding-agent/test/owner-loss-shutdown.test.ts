@@ -1,7 +1,16 @@
-import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import {
+	closeSync,
+	constants,
+	createWriteStream,
+	existsSync,
+	mkdtempSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -93,13 +102,39 @@ async function run(scenario: string, runtime = process.execPath): Promise<Receip
 		PROCWARD_PROTOCOL: "1",
 		PROCWARD_OWNER_PID: String(process.pid),
 		PROCWARD_CONTRACT_ID: launch,
-		PROCWARD_LIFECYCLE_FD: "3",
 	};
 	delete env.PI_NO_PROCESS_OWNERSHIP;
-	const child = spawn(runtime, [fixture, scenario], {
+	// Hold only the worker's asynchronous stream delivery; the kernel pipe is still readable.
+	const preload =
+		scenario === "cont-before-observation"
+			? `import { Socket } from "node:net";
+import { workerData } from "node:worker_threads";
+if (workerData?.observation) {
+ const emit = Socket.prototype.emit;
+ Socket.prototype.emit = function (event, ...args) {
+  if (event === "end" || (event === "data" && args[0].includes("OWNER-LOSS"))) {
+   setTimeout(() => emit.call(this, event, ...args), 500);
+   return true;
+  }
+  return emit.call(this, event, ...args);
+ };
+}`
+			: undefined;
+	const args = preload
+		? ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, fixture, scenario]
+		: [fixture, scenario];
+	// libuv clears O_NONBLOCK on stdio inherited via spawn. Keep the peer's
+	// reader open until exit; the fixture opens its own nonblocking read fd.
+	const fifo = join(directory, "lifecycle");
+	execFileSync("mkfifo", [fifo]);
+	env.PI_FIXTURE_LIFECYCLE_PIPE = fifo;
+	const reader = openSync(fifo, constants.O_RDONLY | constants.O_NONBLOCK);
+	const lifecycle = createWriteStream(fifo, { fd: openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK) });
+	lifecycle.on("error", () => {});
+	const child = spawn(runtime, args, {
 		cwd: root,
 		env,
-		stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
+		stdio: ["pipe", "pipe", "pipe", "ignore", "pipe"],
 	});
 	const timeline: TimelineEvent[] = [];
 	let stderr = "";
@@ -110,8 +145,11 @@ async function run(scenario: string, runtime = process.execPath): Promise<Receip
 		if (sent) return;
 		sent = true;
 		timeline.push({ event: "peer-loss-sent", at: performance.timeOrigin + performance.now() });
-		const lifecycle = child.stdio[3];
-		if (!(lifecycle instanceof Duplex)) throw new Error("missing lifecycle transport");
+		if (scenario === "cont-before-observation") {
+			lifecycle.once("close", () => child.kill("SIGCONT"));
+			lifecycle.end(`PROCWARD/1 OWNER-LOSS ${launch}\n`);
+			return;
+		}
 		lifecycle.write(`PROCWARD/1 OWNER-LOSS ${launch}\n`);
 		if (scenario === "repeated") {
 			setTimeout(() => lifecycle.end(`PROCWARD/1 OWNER-LOSS ${launch}\n`), 1800).unref();
@@ -199,9 +237,6 @@ async function run(scenario: string, runtime = process.execPath): Promise<Receip
 			}
 		}
 	});
-	const lifecycle = child.stdio[3];
-	if (!(lifecycle instanceof Duplex)) throw new Error("missing lifecycle transport");
-	lifecycle.on("error", () => {});
 	lifecycle.write(`PROCWARD/1 READY ${process.pid} ${child.pid} parent ${launch}\n`);
 	const guard = setTimeout(() => {
 		parentGuard = true;
@@ -212,6 +247,9 @@ async function run(scenario: string, runtime = process.execPath): Promise<Receip
 		child.once("close", (code, signal) => resolveExit({ code, signal }));
 	});
 	clearTimeout(guard);
+	lifecycle.destroy();
+	closeSync(reader);
+	rmSync(fifo);
 	timeline.push({ event: "parent-exit", at: performance.timeOrigin + performance.now() });
 	const receipt: Receipt = { scenario, runtime, ...result, parentGuard, stderr, timeline };
 	console.log(JSON.stringify(receipt));
@@ -309,6 +347,14 @@ describe.skipIf(process.platform === "win32")("production owner-loss bridge → 
 		const receipt = await run("startup");
 		expect(receipt.signal).toBe("SIGTERM");
 		expect(receipt.timeline.filter((event) => event.event === "hook-start")).toHaveLength(0);
+	});
+	test("CONT after the kernel notice but before worker observation never starts UI", async () => {
+		const receipt = await run("cont-before-observation");
+		expect(receipt.code).toBe(143);
+		expect(receipt.timeline.find((event) => event.event === "cont-callback")?.pending).toBe(false);
+		expect(
+			receipt.timeline.filter((event) => event.event === "ui-start" || event.event === "ui-render"),
+		).toHaveLength(0);
 	});
 	test("CONT before the main loss message never starts UI; healthy CONT still resumes", async () => {
 		const loss = await run("cont-before-message");
