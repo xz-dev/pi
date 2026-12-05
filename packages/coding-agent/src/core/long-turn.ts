@@ -5,8 +5,8 @@ import type { ToolDefinition } from "./extensions/types.ts";
 
 const parameters = Type.Object({
 	func_data: Type.Object({
-		name: Type.Union([Type.Literal("bash"), Type.Literal("powershell")]),
-		// The tool-call transport already supplies JSON; the selected shell validates its own argument fields.
+		name: Type.String(),
+		// The tool-call transport already supplies JSON; the target tool validates its own arguments.
 		arguments: Type.Unsafe<JsonObject>({ type: "object", additionalProperties: true }),
 	}),
 	running_time_sec: Type.Optional(Type.Integer({ minimum: 1, maximum: 3600 })),
@@ -60,7 +60,7 @@ export function createLongTurnToolDefinition(
 		name: "long_turn",
 		label: "long_turn",
 		description:
-			"Start a built-in owned bash or powershell call and return immediately with its session task ID. Put the tool name and its original arguments in func_data. The default runtime budget is 600 seconds, or 1–3600 seconds via running_time_sec. Keep the command in the foreground of its shell. Use tool_task to list, inspect, renew, cancel, or get the result. The task does not survive this Pi session.",
+			"Use long_turn only when the target tool may run in the background, the call must run asynchronously, and you expect it to take more than 1 minute. Otherwise, call the target tool directly. Put its registered name and original arguments in func_data. This tool returns a session task ID without waiting for the result. The default runtime budget is 600 seconds, or 1–3600 seconds via running_time_sec. For shell tools, keep the command in the foreground of its shell. Use tool_task to list, inspect, renew, cancel, or get the result. The task does not survive this Pi session.",
 		parameters,
 		executionMode: "sequential",
 		execute: (id, input, signal) => start(id, input, signal),
