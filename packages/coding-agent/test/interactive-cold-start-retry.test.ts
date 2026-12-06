@@ -159,6 +159,55 @@ describe("cold-start retry", () => {
 		},
 	);
 
+	it.each([false, true])(
+		"continues after appending extension state during initialization (model record: %s)",
+		async (recordModel) => {
+			const harness = await open();
+			const { mode, init, seams, idle } = ui(harness);
+			const retry = vi.spyOn(harness.session, "retry");
+			init.mockImplementation(async () => {
+				if (recordModel) {
+					const model = harness.session.model!;
+					harness.sessionManager.appendModelChange(model.provider, model.id);
+				}
+				harness.sessionManager.appendCustomEntry("startup-test:state");
+				seams.renderWidgets();
+				expect(seams.widgetContainerAbove.render(80).join("\n")).toContain("automatically run /retry");
+			});
+			await expect(mode.run()).rejects.toBe(idle);
+			expect(retry).toHaveBeenCalledTimes(1);
+			expect(harness.faux.state.callCount).toBe(1);
+		},
+	);
+
+	it("keeps recovery pending when model selection was recorded before startup", async () => {
+		const harness = await open();
+		const model = harness.session.model!;
+		harness.sessionManager.appendModelChange(model.provider, model.id);
+		const { mode, idle } = ui(harness);
+		await expect(mode.run()).rejects.toBe(idle);
+		expect(harness.faux.state.callCount).toBe(1);
+	});
+
+	it.each(["leave", "return", "message"] as const)("does not recover after an initialization %s", async (action) => {
+		const harness = await open();
+		const { mode, init, idle } = ui(harness);
+		const manager = harness.sessionManager;
+		const leafId = manager.getLeafId()!;
+		const model = harness.session.model!;
+		init.mockImplementation(async () => {
+			if (action === "message") {
+				manager.appendMessage({ role: "user", content: "different work", timestamp: Date.now() });
+			} else {
+				manager.branch(manager.getBranch()[0]!.id);
+				if (action === "return") manager.branch(leafId);
+			}
+			manager.appendModelChange(model.provider, model.id);
+		});
+		await expect(mode.run()).rejects.toBe(idle);
+		expect(harness.faux.state.callCount).toBe(0);
+	});
+
 	it("keeps a manual hint for a retryable tail with an aborted run record", async () => {
 		const harness = await open("aborted");
 		const { mode, seams, idle } = ui(harness, { tuiMode: "regular" });
@@ -314,12 +363,16 @@ describe("cold-start retry", () => {
 		},
 	);
 
-	it.each(["draft", "submission", "replacement"] as const)(
+	it.each(["draft", "submission", "replacement", "navigation", "message"] as const)(
 		"lets %s during authentication cancel startup recovery",
 		async (input) => {
 			const harness = await open();
 			const replacement = input === "replacement" ? await open() : undefined;
-			const { mode, seams, runtime, idle } = ui(harness);
+			const { mode, init, seams, runtime, idle } = ui(harness);
+			const manager = harness.sessionManager;
+			init.mockImplementation(async () => {
+				manager.appendCustomEntry("startup-test:state");
+			});
 			let entered = () => {};
 			let release = () => {};
 			const authenticating = new Promise<void>((resolve) => {
@@ -340,10 +393,18 @@ describe("cold-start retry", () => {
 			if (input === "draft") seams.editor.setText("fresh input");
 			if (input === "submission") seams.pendingUserInputs.push("fresh input");
 			if (replacement) runtime.session = replacement.session;
+			if (input === "navigation") {
+				const leafId = manager.getLeafId()!;
+				manager.branch(manager.getBranch()[0]!.id);
+				manager.branch(leafId);
+			}
+			if (input === "message") {
+				manager.appendMessage({ role: "user", content: "different work", timestamp: Date.now() });
+			}
 			release();
 			await expect(run).rejects.toBe(idle);
 			expect(harness.faux.state.callCount).toBe(0);
-			expect(harness.sessionManager.hasUnfinishedWork()).toBe(true);
+			expect(manager.hasUnfinishedWork()).toBe(true);
 		},
 	);
 
@@ -393,6 +454,84 @@ describe("cold-start retry", () => {
 			release();
 			await prompt;
 		}
+	});
+
+	it("reopens and recovers after Ctrl+D when extensions record state and model selection", async () => {
+		const harness = await createHarness({
+			sessionManagerFactory: (dir) => SessionManager.create(dir, dir),
+			settings: { retry: { enabled: false }, theme: "dark" },
+			extensionFactories: [
+				(pi) => {
+					pi.on("agent_settled", () => {
+						pi.appendEntry("watchdog-test:unlock", { reason: "run aborted (automatic unlock)" });
+					});
+					pi.on("session_shutdown", async (event, ctx) => {
+						if (event.reason === "quit" && ctx.model) await pi.setModel(ctx.model);
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		const { mode, init, terminal } = ui(harness);
+		init.mockRestore();
+		await mode.init();
+		const started = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
+		harness.setResponses([
+			async () => {
+				started.resolve();
+				await gate.promise;
+				return fauxAssistantMessage("late");
+			},
+		]);
+		const prompt = harness.session.prompt("unfinished work");
+		await started.promise;
+		const exit = Promise.withResolvers<number | undefined | null>();
+		const exiting = vi.spyOn(process, "exit").mockImplementation((code) => {
+			exit.resolve(typeof code === "number" ? code : undefined);
+			return undefined as never;
+		});
+		try {
+			terminal.sendInput("\x04");
+			expect(await exit.promise).toBe(0);
+		} finally {
+			exiting.mockRestore();
+			gate.resolve();
+			await prompt;
+		}
+
+		const file = harness.sessionManager.getSessionFile()!;
+		const manager = SessionManager.open(file, harness.tempDir);
+		expect(manager.hasUnfinishedWork()).toBe(true);
+		expect(manager.getBranch().slice(-3)).toEqual([
+			expect.objectContaining({ type: "message", message: expect.objectContaining({ stopReason: "aborted" }) }),
+			expect.objectContaining({ type: "custom", customType: "watchdog-test:unlock" }),
+			expect.objectContaining({ type: "model_change" }),
+		]);
+		const restored = await createHarness({
+			sessionManager: manager,
+			settings: { retry: { enabled: false }, theme: "dark" },
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_start", async (_event, ctx) => {
+						if (ctx.model) await pi.setModel(ctx.model);
+					});
+				},
+			],
+		});
+		harnesses.push(restored);
+		restored.session.refreshContext();
+		restored.setResponses([fauxAssistantMessage("recovered work")]);
+		const restart = ui(restored);
+		restart.init.mockRestore();
+		await expect(restart.mode.run()).rejects.toBe(restart.idle);
+		expect(restored.faux.state.callCount).toBe(1);
+		const reopened = SessionManager.open(file, harness.tempDir);
+		expect(reopened.buildSessionContext().messages.filter((message) => message.role === "user")).toHaveLength(1);
+		expect(reopened.buildSessionContext().messages.at(-1)).toMatchObject({
+			role: "assistant",
+			content: [{ type: "text", text: "recovered work" }],
+		});
 	});
 
 	it("renders a dim retry hint above the editor and removes it after completion", async () => {
@@ -577,19 +716,20 @@ describe("cold-start retry", () => {
 		const gate = new Promise<void>((resolve) => {
 			release = resolve;
 		});
-		const harness = await open(
-			"started",
-			phase === "init"
-				? [
-						(pi) => {
-							pi.on("session_start", async () => {
-								entered();
-								await gate;
-							});
-						},
-					]
-				: undefined,
-		);
+		let harness: Harness;
+		harness = await open("started", [
+			(pi) => {
+				pi.on("session_start", async () => {
+					const model = harness.session.model!;
+					harness.sessionManager.appendModelChange(model.provider, model.id);
+					pi.appendEntry("startup-test:state");
+					if (phase === "init") {
+						entered();
+						await gate;
+					}
+				});
+			},
+		]);
 		const { mode, terminal, idle, init } = ui(harness);
 		init.mockRestore();
 		if (phase === "auth") {
