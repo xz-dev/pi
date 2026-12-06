@@ -87,7 +87,10 @@ function getCreateJiti(): Promise<typeof createJiti> {
 let virtualModulesPromise: Promise<Record<string, unknown>> | undefined;
 
 function getVirtualModules(): Promise<Record<string, unknown>> {
-	virtualModulesPromise ??= import("./virtual-modules.ts").then((module) => module.VIRTUAL_MODULES);
+	virtualModulesPromise ??= import("./virtual-modules.ts").then((modules) => {
+		if (isBunBinary) modules.registerBunCodingAgentModule();
+		return modules.VIRTUAL_MODULES;
+	});
 	return virtualModulesPromise;
 }
 
