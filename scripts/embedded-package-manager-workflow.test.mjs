@@ -36,6 +36,8 @@ test("installation receipts preserve exact pins and no external runtime PATH", (
   assert.match(source, /2d69229acd3037c31d4e9d566d02f6c0b92f24b9/);
   assert.match(source, /88639462aae9ba97465b203a305f3abf66bd195c/);
   assert.match(source, /\["pi-subagents", "nicobailon", "88639462aae9ba97465b203a305f3abf66bd195c"\]/);
+  const parentFixture = readFileSync(new URL("./fixtures/embedded-package-parent.ts", import.meta.url), "utf8");
+  assert.match(parentFixture, /\.\/agent\/git\/github\.com\/nicobailon\/pi-subagents\/index\.ts/);
   assert.match(source, /PATH: bin/);
   assert.match(source, /entrySha256: hash\(entry\)/);
   assert.match(source, /receipt\.complete = true/);
