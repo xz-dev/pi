@@ -20,7 +20,7 @@ If a configured package fails to install at startup, for example because npm can
 
 Personal installs are written to `~/.pi/agent/settings.json`. Add `--local` or `-l` to write the package declaration to `.pi/settings.json`. Pi reads declarations from that file only after project trust is granted.
 
-This distribution supplies default packages without writing them to `packages` in your settings. An explicit personal install of the same npm package or Git repository replaces the whole default declaration, including any resource filters. `pi remove <source>` also records a distribution package in the personal `disabledPackages` list, so it will not be reinstalled on startup. You can edit that list directly, for example:
+This distribution reads `src/core/distribution-defaults.json` at runtime to get its default packages and distribution-specific settings. It does not copy the template into your settings. To skip all distribution packages, set `"disableBuiltinPackages": true` in your personal `settings.json`. The switch defaults to `false` and leaves explicit packages, built-in extensions, and the per-package `disabledPackages` list alone. An explicit personal install of the same npm package or Git repository replaces the whole default declaration, including any resource filters. `pi remove <source>` also records a distribution package in the personal `disabledPackages` list, so it will not be reinstalled on startup. You can edit that list directly, for example:
 
 ```json
 { "disabledPackages": ["git:github.com/mattpocock/skills"] }
