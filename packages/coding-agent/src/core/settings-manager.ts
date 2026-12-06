@@ -8,6 +8,7 @@ import lockfile from "proper-lockfile";
 import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
 import { normalizePath, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
+import distributionDefaults from "./distribution-defaults.json" with { type: "json" };
 import { DISTRIBUTION_PACKAGES } from "./distribution-packages.ts";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS, parseHttpIdleTimeoutMs } from "./http-dispatcher.ts";
 import { SETTINGS_DEFAULTS } from "./settings-defaults.ts";
@@ -297,6 +298,7 @@ export class SettingsManager {
 	private lastValidProjectBackgroundToolCalls: BackgroundToolCallsSettings = {};
 
 	readonly distributionPackages: readonly PackageSource[];
+	private includeDistributionContextMode = false;
 
 	private constructor(
 		storage: SettingsStorage,
@@ -343,7 +345,12 @@ export class SettingsManager {
 		agentDir: string,
 		options: Pick<SettingsManagerCreateOptions, "projectTrusted"> = {},
 	): SettingsManager {
-		return SettingsManager.create(cwd, agentDir, { ...options, distributionPackages: DISTRIBUTION_PACKAGES });
+		const manager = SettingsManager.create(cwd, agentDir, {
+			...options,
+			distributionPackages: DISTRIBUTION_PACKAGES,
+		});
+		manager.includeDistributionContextMode = true;
+		return manager;
 	}
 
 	/** Create a SettingsManager from an arbitrary storage backend */
@@ -497,7 +504,20 @@ export class SettingsManager {
 
 	/** A copy of the effective settings: global and project settings merged, with overrides. */
 	getSettings(): Settings {
-		return structuredClone(this.settings);
+		const settings = structuredClone(this.settings) as Settings & { contextMode?: unknown };
+		if (!this.includeDistributionContextMode) {
+			return settings;
+		}
+
+		const contextMode = settings.contextMode;
+		if (contextMode !== undefined && !isMergeableObject(contextMode)) {
+			return settings;
+		}
+		settings.contextMode = {
+			excludeTools: [...distributionDefaults.contextMode.excludeTools],
+			...contextMode,
+		};
+		return settings;
 	}
 
 	private validateBackgroundToolCalls(value: unknown): BackgroundToolCallsSettings {
