@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD：从变更 `fix-bun-native-sdk-import` 的增量规格同步；增量没有提供 Purpose，待补充。
+规定 Bun 单文件版如何让扩展及其子模块通过静态或动态导入使用宿主内置的 coding-agent SDK，同时保持其他依赖和 Node/npm 版的包解析规则不变。
 
 ## Requirements
 
