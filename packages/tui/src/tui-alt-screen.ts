@@ -904,9 +904,19 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	): TuiMouseDispatchResult | undefined {
 		const layout = this.hasOverlay() ? undefined : this.currentLayout;
 		const result = dispatchMouseEvent(component, event);
-		if (result?.preserveScroll && layout && this.currentLayout === layout) {
-			for (const scrollView of getScrollViewsAt(layout, event.screenX, event.screenY)) {
-				scrollView.scrollTo(scrollView.scrollTop, { disableFollow: true });
+		if (result && layout && this.currentLayout === layout) {
+			if (result.scrollAnchor) {
+				const primary = this.getPrimaryScrollView();
+				const box = getScrollViewBox(layout, primary);
+				if (box && getScrollViewsAt(layout, event.screenX, event.screenY).includes(primary)) {
+					const { row, delta } = result.scrollAnchor;
+					const visible = row >= box.clip.y && row < box.clip.y + box.clip.height;
+					primary.anchorLayout(visible ? delta : 0);
+				}
+			} else if (result.preserveScroll) {
+				for (const scrollView of getScrollViewsAt(layout, event.screenX, event.screenY)) {
+					scrollView.scrollTo(scrollView.scrollTop, { disableFollow: true });
+				}
 			}
 		}
 		return result;
@@ -1439,7 +1449,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				}
 			}
 			if (this.copyOnSelect) void this.copySelectionToClipboard();
-			this.requestRender();
+			this.requestViewRender();
 			return;
 		}
 		if ((event.button & 32) !== 0) {
@@ -1473,7 +1483,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 					this.previousScreen[Math.max(0, Math.min(this.terminal.rows - 1, event.y))] ?? "",
 					Math.max(0, Math.min(this.terminal.columns - 1, event.x)),
 				);
-		this.requestRender();
+		this.requestViewRender();
 	}
 
 	private getSelectionBounds(): { start: SelectionPoint; end: SelectionPoint } | undefined {
