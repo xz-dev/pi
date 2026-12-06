@@ -208,7 +208,7 @@
         },
         "maxRetries": {
           "type": "number",
-          "default": 3
+          "default": 9
         },
         "baseDelayMs": {
           "type": "number",
@@ -224,7 +224,21 @@
           "items": {
             "type": "string"
           },
-          "description": "Additional case-insensitive error message substrings that skip automatic retry."
+          "description": "Additional case-insensitive error message substrings that skip automatic retry.",
+          "default": [
+            "quota threshold",
+            "使用上限",
+            "quota exhausted",
+            "exceeded your current quota",
+            "usage limit reached",
+            "usage limit exceeded",
+            "usage_limit_reached",
+            "spending limit reached",
+            "insufficient balance",
+            "insufficient credits",
+            "credit balance is too low",
+            "credits exhausted"
+          ]
         },
         "provider": {
           "type": "object",
