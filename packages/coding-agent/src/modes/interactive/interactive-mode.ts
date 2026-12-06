@@ -2886,19 +2886,29 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
-	/**
-	 * Whether this startup's automatic recovery can still run. Shared by the retry
-	 * guard, the hint text, and the click gate: only the exact work captured at
-	 * startup (same session, branch leaf, and generation) may be executed.
-	 */
+	private isStartupRecoveryTarget(recovery: NonNullable<InteractiveMode["startupRecovery"]>): boolean {
+		const manager = this.sessionManager;
+		if (this.session !== recovery.session || manager.getSessionId() !== recovery.sessionId) return false;
+
+		let leafId = manager.getLeafId();
+		let generation = manager.getGeneration();
+		// Only in-place metadata appends account for generation changes. Navigation
+		// invalidates recovery even if the user later returns to the same leaf.
+		while (leafId !== recovery.leafId && leafId !== null && generation > recovery.generation) {
+			const entry = manager.getEntry(leafId);
+			if (entry?.type !== "model_change" && entry?.type !== "custom") return false;
+			leafId = entry.parentId;
+			generation--;
+		}
+		return leafId === recovery.leafId && generation === recovery.generation;
+	}
+
+	/** Shared by the automatic retry, hint text, and click gate. */
 	private startupRecoveryWillRun(): boolean {
 		const recovery = this.startupRecovery;
 		return (
 			recovery?.eligible === true &&
-			this.session === recovery.session &&
-			this.sessionManager.getSessionId() === recovery.sessionId &&
-			this.sessionManager.getLeafId() === recovery.leafId &&
-			this.sessionManager.getGeneration() === recovery.generation &&
+			this.isStartupRecoveryTarget(recovery) &&
 			!this.options.initialMessage &&
 			!this.options.initialMessages?.length &&
 			!this.options.initialImages?.length &&
@@ -2908,6 +2918,7 @@ export class InteractiveMode {
 			this.submittedInput === undefined &&
 			!this.isShuttingDown &&
 			this.session.isIdle &&
+			this.sessionManager.hasUnfinishedWork() &&
 			this.session.canRetry
 		);
 	}
@@ -4819,12 +4830,7 @@ export class InteractiveMode {
 		const recovery = this.startupRecovery;
 		if (!recovery?.eligible) return;
 		recovery.eligible = false;
-		if (
-			this.session === recovery.session &&
-			this.sessionManager.getSessionId() === recovery.sessionId &&
-			this.sessionManager.getLeafId() === recovery.leafId &&
-			this.sessionManager.getGeneration() === recovery.generation
-		) {
+		if (this.isStartupRecoveryTarget(recovery)) {
 			// Anchored to the pinned leaf so reopening scopes the cancellation to the
 			// captured work, not to whatever leaf exists then. The record sits outside
 			// the conversation tree; it never becomes a message's parent.

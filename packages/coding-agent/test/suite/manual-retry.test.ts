@@ -104,6 +104,70 @@ describe("manual /retry continuation", () => {
 		},
 	);
 
+	it.each(["first", "second"])(
+		"retries an aborted turn with model selection %s without replaying tools",
+		async (modelId) => {
+			let executions = 0;
+			const tool: AgentTool = {
+				name: "side_effect",
+				label: "Side effect",
+				description: "Run once before the interruption",
+				parameters: Type.Object({}),
+				execute: async () => {
+					executions++;
+					return { content: [{ type: "text", text: "executed" }], details: undefined };
+				},
+			};
+			const created = await createHarness({
+				models: [{ id: "first" }, { id: "second" }],
+				tools: [tool],
+				sessionManagerFactory: (dir) => SessionManager.create(dir, dir),
+				settings: { retry: { enabled: false } },
+			});
+			harnesses.push(created);
+			const started = Promise.withResolvers<void>();
+			const gate = Promise.withResolvers<void>();
+			created.setResponses([
+				fauxAssistantMessage([fauxToolCall("side_effect", {}, { id: "before-abort" })], { stopReason: "toolUse" }),
+				async () => {
+					started.resolve();
+					await gate.promise;
+					return fauxAssistantMessage("too late");
+				},
+			]);
+			const prompt = created.session.prompt("original request");
+			await started.promise;
+			const abort = created.session.abort();
+			gate.resolve();
+			await Promise.all([abort, prompt]);
+
+			const manager = created.sessionManager;
+			const failedId = manager.getLeafId()!;
+			expect(manager.getEntry(failedId)).toMatchObject({ type: "message", message: { stopReason: "aborted" } });
+			const noticeId = manager.appendCustomEntry("watchdog-test:unlock");
+			await created.session.setModel(created.getModel(modelId)!);
+			const modelRecordId = manager.getLeafId()!;
+			const calls = created.faux.state.callCount;
+			created.setResponses([
+				(_context, _options, _state, model) => {
+					expect(model.id).toBe(modelId);
+					return fauxAssistantMessage("continued on selected model");
+				},
+			]);
+			await created.session.retry();
+			expect(created.faux.state.callCount).toBe(calls + 1);
+			expect(executions).toBe(1);
+			expect(getUserTexts(created)).toEqual(["original request"]);
+			const reopened = SessionManager.open(manager.getSessionFile()!, created.tempDir);
+			expect(reopened.getEntry(failedId)).toMatchObject({ type: "message", message: { stopReason: "aborted" } });
+			expect(reopened.getEntry(noticeId)).toMatchObject({ type: "custom", parentId: failedId });
+			expect(reopened.getEntry(modelRecordId)).toMatchObject({ type: "model_change", modelId, parentId: noticeId });
+			expect(reopened.getLeafEntry()).toMatchObject({
+				message: { role: "assistant", content: [{ type: "text", text: "continued on selected model" }] },
+			});
+		},
+	);
+
 	it("closes an interrupted tool call with an unknown result without replaying it", async () => {
 		let executions = 0;
 		const tool: AgentTool = {
