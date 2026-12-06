@@ -1,46 +1,5 @@
+import distributionDefaults from "./distribution-defaults.json" with { type: "json" };
 import type { PackageSource } from "./settings-schema.ts";
 
 /** Packages offered by the downstream CLI without writing declarations into the user's settings. */
-export const DISTRIBUTION_PACKAGES: readonly PackageSource[] = [
-	{
-		source: "git:github.com/mattpocock/skills",
-		skillOverrides: { "grill-with-docs": { disableModelInvocation: false } },
-	},
-	"npm:context-mode",
-	"git:github.com/xz-dev/conventional-commits-skill",
-	"git:github.com/xz-dev/bdd-skill",
-	"git:github.com/xz-dev/pi-continuity",
-	"git:github.com/xz-dev/downstream-fork-maintain-skill",
-	"git:github.com/xz-dev/acceptance-test-driven-development-skill",
-	"git:github.com/xz-dev/pi-notify",
-	"git:github.com/xz-dev/pi-retry",
-	"git:github.com/xz-dev/pi-continue-watchdog",
-	"git:github.com/xz-dev/pi-reflect-watchdog",
-	"git:github.com/championswimmer/pi-cache-graph",
-	"npm:pi-cache-optimizer",
-	"git:github.com/xz-dev/pi-double-confirm-interrupt",
-	"git:github.com/DietrichGebert/ponytail",
-	"git:github.com/nicobailon/pi-subagents",
-	"git:github.com/nicobailon/pi-intercom",
-	"git:github.com/xz-dev/pi-abort-command",
-	"git:github.com/xz-dev/openai-api-pi-extension",
-	"git:github.com/leanprover/skills",
-	"npm:pi-web-access",
-	"git:github.com/xz-dev/SuperAgents-skill",
-	"git:github.com/xz-dev/pi-herdr-extension",
-	"git:github.com/xz-dev/pi-llm-as-jev",
-	"git:github.com/xz-dev/pi-hermes-skill-memory",
-	"npm:@nicknisi/pi-session-name",
-	"git:github.com/xz-dev/pi-end-conversation",
-	"git:github.com/microsoft/TokenEconomizer",
-	"git:github.com/xz-dev/pi-audit-todo",
-	"git:github.com/xz-dev/pi-audit-ask",
-	"npm:@caveman-ai/pi",
-	{
-		source: "git:github.com/JuliusBrussee/caveman",
-		skills: ["skills/caveman/SKILL.md"],
-		extensions: [],
-		prompts: [],
-		themes: [],
-	},
-];
+export const DISTRIBUTION_PACKAGES: readonly PackageSource[] = distributionDefaults.packages;
