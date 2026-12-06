@@ -479,32 +479,34 @@ export default function(pi) {
 }
 
 const pins = [
-  ["pi-notify", "2d69229acd3037c31d4e9d566d02f6c0b92f24b9"],
-  ["pi-subagents", "88639462aae9ba97465b203a305f3abf66bd195c"],
+  ["pi-notify", "xz-dev", "2d69229acd3037c31d4e9d566d02f6c0b92f24b9"],
+  // The distribution inventory already provides nicobailon/pi-subagents; a forked copy
+  // here installs a second extension that also registers the subagent tool.
+  ["pi-subagents", "nicobailon", "88639462aae9ba97465b203a305f3abf66bd195c"],
 ];
-const installed = name => join(env.PI_CODING_AGENT_DIR, "git", "github.com", "xz-dev", name);
-const source = (name, pin) => `git:github.com/xz-dev/${name}@${pin}`;
+const installed = (name, owner) => join(env.PI_CODING_AGENT_DIR, "git", "github.com", owner, name);
+const source = (name, owner, pin) => `git:github.com/${owner}/${name}@${pin}`;
 try {
   receipt.version = (await run("version", ["--version"])).trim();
   receipt.bunVersion = (await run("bun-version", ["--version"], { env: { BUN_BE_BUN: "1" } })).trim();
   if (mode !== "--dependencies-only") {
   receipt.plugins = [];
-  for (const [name, pin] of pins) {
-    await run(`install-${name}`, ["install", source(name, pin)]);
-    const cwd = installed(name);
+  for (const [name, owner, pin] of pins) {
+    await run(`install-${name}`, ["install", source(name, owner, pin)]);
+    const cwd = installed(name, owner);
     const git = args => {
       const result = spawnSync(join(bin, "git"), args, { cwd, env, encoding: "utf8" });
       assert.equal(result.status, 0, result.stderr);
       return result.stdout.trim();
     };
     assert.equal(git(["rev-parse", "HEAD"]), pin);
-    assert.equal(git(["remote", "get-url", "origin"]), `https://github.com/xz-dev/${name}`);
+    assert.equal(git(["remote", "get-url", "origin"]), `https://github.com/${owner}/${name}`);
     assert.equal(git(["diff", "--", "package.json", "package-lock.json"]), "");
     receipt.plugins.push({ name, pin, origin: git(["remote", "get-url", "origin"]), manifestSha256: hash(join(cwd, "package.json")) });
   }
-  assert.ok(existsSync(join(installed("pi-notify"), "node_modules/pi-extension-utils/dist/semantic-hook.js")));
+  assert.ok(existsSync(join(installed("pi-notify", "xz-dev"), "node_modules/pi-extension-utils/dist/semantic-hook.js")));
   const settings = () => JSON.parse(readFileSync(join(env.PI_CODING_AGENT_DIR, "settings.json"), "utf8"));
-  assert.deepEqual(settings().packages, pins.map(([name, pin]) => source(name, pin)));
+  assert.deepEqual(settings().packages, pins.map(([name, owner, pin]) => source(name, owner, pin)));
   const loadArgs = ["--mode", "rpc", "--no-session", "--no-skills", "--no-prompt-templates"];
   const rpc = await run("coexistence-rpc", loadArgs, { env: { PI_OFFLINE: "1" }, input: '{"id":"load","type":"get_state"}\n' });
   assert.ok(rpc.split("\n").some(line => { try { const value = JSON.parse(line); return value.id === "load" && value.success; } catch { return false; } }));
@@ -541,9 +543,9 @@ try {
   await run("update-real-plugins", ["update", "--extensions"]);
   const reload = await run("post-update-rpc", loadArgs, { env: { PI_OFFLINE: "1" }, input: '{"id":"load","type":"get_state"}\n' });
   assert.match(reload, /"success":true/);
-  for (const [name, pin] of pins) {
-    await run(`remove-${name}`, ["remove", source(name, pin)]);
-    assert.ok(!settings().packages.includes(source(name, pin)));
+  for (const [name, owner, pin] of pins) {
+    await run(`remove-${name}`, ["remove", source(name, owner, pin)]);
+    assert.ok(!settings().packages.includes(source(name, owner, pin)));
   }
   await verifyNoDowngrade();
   }
