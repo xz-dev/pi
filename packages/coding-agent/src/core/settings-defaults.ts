@@ -1,4 +1,5 @@
 import { DEFAULT_MAX_AGENT_RETRY_DELAY_MS } from "@earendil-works/pi-ai/utils/retry";
+import distributionDefaults from "./distribution-defaults.json" with { type: "json" };
 
 /** Runtime defaults shared by settings accessors and the published JSON Schema. */
 export const SETTINGS_DEFAULTS = {
@@ -10,7 +11,7 @@ export const SETTINGS_DEFAULTS = {
 		enabled: true,
 		reserveTokens: 16384,
 		keepRecentTokens: 20000,
-		background: true,
+		...distributionDefaults.compaction,
 		backgroundStartRatio: 0.85,
 	},
 	branchSummary: {
@@ -38,9 +39,9 @@ export const SETTINGS_DEFAULTS = {
 	terminal: {
 		showImages: true,
 		imageWidthCells: 60,
-		clearOnShrink: true,
-		showTerminalProgress: true,
+		...distributionDefaults.terminal,
 	},
+	disableBuiltinPackages: distributionDefaults.disableBuiltinPackages,
 	images: {
 		autoResize: true,
 		blockImages: false,
