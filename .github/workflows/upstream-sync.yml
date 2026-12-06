@@ -99,7 +99,6 @@ jobs:
             +refs/heads/patch/retry-error-presentation:refs/remotes/origin/patch/retry-error-presentation \
             +refs/heads/patch/message-origin:refs/remotes/origin/patch/message-origin \
             +refs/heads/patch/model-thinking-sort:refs/remotes/origin/patch/model-thinking-sort \
-            +refs/heads/patch/openrouter-catalog-fixtures:refs/remotes/origin/patch/openrouter-catalog-fixtures \
             +refs/heads/patch/zai-pricing-test-fixture:refs/remotes/origin/patch/zai-pricing-test-fixture \
             +refs/heads/patch/env-native-test-fixtures:refs/remotes/origin/patch/env-native-test-fixtures \
             +refs/heads/patch/chord-sync-test-timeout:refs/remotes/origin/patch/chord-sync-test-timeout \
@@ -166,7 +165,6 @@ jobs:
             retry-error-presentation \
             message-origin \
             model-thinking-sort \
-            openrouter-catalog-fixtures \
             zai-pricing-test-fixture \
             env-native-test-fixtures \
             chord-sync-test-timeout \
