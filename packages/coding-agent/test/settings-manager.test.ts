@@ -468,6 +468,15 @@ describe("SettingsManager", () => {
 	});
 
 	describe("terminal capability overrides", () => {
+		it("enables progress and lets the user disable clearing without disabling progress", () => {
+			const defaults = SettingsManager.inMemory();
+			expect(defaults.getClearOnShrink()).toBe(true);
+			expect(defaults.getShowTerminalProgress()).toBe(true);
+			const custom = SettingsManager.inMemory({ terminal: { clearOnShrink: false } });
+			expect(custom.getClearOnShrink()).toBe(false);
+			expect(custom.getShowTerminalProgress()).toBe(true);
+		});
+
 		it("maps explicit values and omits auto values", () => {
 			const getOverrides = (terminal: NonNullable<Settings["terminal"]>) =>
 				SettingsManager.inMemory({ terminal }).getTerminalCapabilityOverrides();
