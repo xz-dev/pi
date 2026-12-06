@@ -33,7 +33,10 @@ describe("distribution packages", () => {
 	function open(initial?: Settings) {
 		if (initial) writeFileSync(settingsPath, JSON.stringify(initial));
 		const settingsManager = SettingsManager.create(cwd, agentDir, { distributionPackages: defaults });
-		return { settingsManager, manager: new DefaultPackageManager({ cwd, agentDir, settingsManager }) };
+		return {
+			settingsManager,
+			manager: new DefaultPackageManager({ cwd, agentDir, settingsManager, builtinExtensions: ["mcp"] }),
+		};
 	}
 
 	it("offers native MCP and includes only the selected Caveman skill from the Git source", () => {
@@ -57,6 +60,37 @@ describe("distribution packages", () => {
 		const skill = (await manager.resolve()).skills.find((item) => item.path === skillPath);
 		expect(skill?.metadata.skillOverrides).toEqual({ demo: { disableModelInvocation: false } });
 		expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({ packages: [] });
+	});
+
+	it("skips all distribution packages without hiding explicit packages or built-in extensions", async () => {
+		vi.stubEnv("PI_OFFLINE", "0");
+		const { manager } = open({ disableBuiltinPackages: true });
+		const onMissing = vi.fn(async () => "skip" as const);
+		const resolved = await manager.resolve(onMissing);
+		expect(resolved.skills.some((item) => item.path === skillPath)).toBe(false);
+		expect(resolved.extensions.some((item) => item.path === "builtin:mcp" && item.enabled)).toBe(true);
+		expect(existsSync(skillPath)).toBe(true);
+		rmSync(join(agentDir, "git", "github.com", "example", "skills"), { recursive: true });
+		await manager.resolve(onMissing);
+		expect(onMissing).not.toHaveBeenCalled();
+		expect(manager.listConfiguredPackages()).toEqual([]);
+		await expect(manager.update(source)).rejects.toThrow();
+		const explicitManager = open({ disableBuiltinPackages: true, packages: [explicit] }).manager;
+		expect(explicitManager.listConfiguredPackages()).toMatchObject([{ source: explicit, filtered: false }]);
+		await explicitManager.resolve(onMissing);
+		expect(onMissing).toHaveBeenCalledExactlyOnceWith(explicit);
+	});
+
+	it("reads the switch only from personal settings and preserves per-package exclusions", () => {
+		const disabledPackages = [source];
+		expect(open({ disableBuiltinPackages: true, disabledPackages }).manager.listConfiguredPackages()).toEqual([]);
+		expect(open({ disableBuiltinPackages: false, disabledPackages }).manager.listConfiguredPackages()).toEqual([]);
+		expect(open().settingsManager.getGlobalSettings().disabledPackages).toEqual(disabledPackages);
+		mkdirSync(join(cwd, ".pi"));
+		writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ disableBuiltinPackages: true }));
+		const reenabled = open({ disableBuiltinPackages: false });
+		expect(reenabled.settingsManager.getProjectSettings().disableBuiltinPackages).toBe(true);
+		expect(reenabled.manager.listConfiguredPackages()).toMatchObject([{ source }]);
 	});
 
 	it("uses the entire explicit declaration and keeps physically installed packages discoverable", async () => {
