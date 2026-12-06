@@ -375,10 +375,10 @@ export const SettingsSchema = Type.Object(
 				description: "npm or git package sources, as strings or objects with resource filtering.",
 			}),
 		),
-		disableBuiltinPackages: Type.Optional(
+		enableBuiltinPackages: Type.Optional(
 			Type.Boolean({
-				default: SETTINGS_DEFAULTS.disableBuiltinPackages,
-				description: "Skip all distribution packages without disabling explicit packages. Global only.",
+				default: SETTINGS_DEFAULTS.enableBuiltinPackages,
+				description: "Enable all distribution packages without affecting explicit packages. Global only.",
 			}),
 		),
 		disabledPackages: Type.Optional(

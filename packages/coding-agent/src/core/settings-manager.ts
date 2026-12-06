@@ -1260,8 +1260,8 @@ export class SettingsManager {
 		return this.globalSettings.deviceId;
 	}
 
-	getDisableBuiltinPackages(): boolean {
-		return (this.globalSettings.disableBuiltinPackages ?? SETTINGS_DEFAULTS.disableBuiltinPackages) === true;
+	getEnableBuiltinPackages(): boolean {
+		return this.globalSettings.enableBuiltinPackages === true;
 	}
 
 	getPackages(): PackageSource[] {

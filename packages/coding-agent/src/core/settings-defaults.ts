@@ -41,7 +41,7 @@ export const SETTINGS_DEFAULTS = {
 		imageWidthCells: 60,
 		...distributionDefaults.terminal,
 	},
-	disableBuiltinPackages: distributionDefaults.disableBuiltinPackages,
+	enableBuiltinPackages: distributionDefaults.enableBuiltinPackages,
 	images: {
 		autoResize: true,
 		blockImages: false,
