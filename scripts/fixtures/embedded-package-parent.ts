@@ -3,7 +3,7 @@ import fs from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 // Copied to the isolated acceptance root before Pi loads it.
-import registerSubagents from "./agent/git/github.com/xz-dev/pi-subagents/index.ts";
+import registerSubagents from "./agent/git/github.com/nicobailon/pi-subagents/index.ts";
 
 export default function (pi: ExtensionAPI) {
 	const root = process.env.PI_PACKAGE_ACCEPTANCE_ROOT;
