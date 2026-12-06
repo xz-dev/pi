@@ -195,6 +195,7 @@ if (process.platform !== "win32") fs.chmodSync(piPath, 0o755);
 
 	it("lists and removes a distribution package without creating an explicit install", async () => {
 		const source = "git:github.com/example/distribution";
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ enableBuiltinPackages: true }));
 		vi.mocked(SettingsManager.createForDistribution).mockImplementation((cwd, dir, options) =>
 			SettingsManager.create(cwd, dir, { ...options, distributionPackages: [source] }),
 		);
@@ -203,7 +204,10 @@ if (process.platform !== "win32") fs.chmodSync(piPath, 0o755);
 		expect(log.mock.calls.flat().join("\n")).toContain(source);
 		await main(["remove", source]);
 		expect(process.exitCode).toBeUndefined();
-		expect(JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf8"))).toEqual({ disabledPackages: [source] });
+		expect(JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf8"))).toEqual({
+			disabledPackages: [source],
+			enableBuiltinPackages: true,
+		});
 		log.mockClear();
 		await main(["list"]);
 		expect(log.mock.calls.flat().join("\n")).not.toContain(source);
