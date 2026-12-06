@@ -166,6 +166,7 @@ Resource paths in user settings resolve from the agent directory. Paths in proje
 | Setting | Type | Default | Description |
 |---|---|---|---|
 | `packages` | array | `[]` | Explicit npm, git, or local Pi package sources. These override distribution packages with the same identity. See [Pi Packages](packages.md). |
+| `disableBuiltinPackages` | boolean | `false` | Personal settings only. Skip all packages from the distribution template. Explicit packages and built-in extensions remain enabled. |
 | `disabledPackages` | `string[]` | `[]` | Personal settings only. Blocks distribution package sources without affecting explicit installs. |
 | `extensions` | `string[]` | `[]` | Extension files or directories. |
 | `skills` | `string[]` | `[]` | Skill files or directories. |

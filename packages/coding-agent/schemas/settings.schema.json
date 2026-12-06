@@ -367,6 +367,11 @@
       },
       "description": "npm or git package sources, as strings or objects with resource filtering."
     },
+    "disableBuiltinPackages": {
+      "type": "boolean",
+      "default": false,
+      "description": "Skip all distribution packages without disabling explicit packages. Global only."
+    },
     "disabledPackages": {
       "type": "array",
       "items": {
