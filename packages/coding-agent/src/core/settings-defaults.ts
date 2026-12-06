@@ -1,4 +1,5 @@
 import { DEFAULT_MAX_AGENT_RETRY_DELAY_MS } from "@earendil-works/pi-ai/utils/retry";
+import distributionDefaults from "./distribution-defaults.json" with { type: "json" };
 
 /** Runtime defaults shared by settings accessors and the published JSON Schema. */
 export const SETTINGS_DEFAULTS = {
@@ -17,21 +18,7 @@ export const SETTINGS_DEFAULTS = {
 	},
 	retry: {
 		enabled: true,
-		maxRetries: 9,
-		nonRetryableErrorPatterns: [
-			"quota threshold",
-			"使用上限",
-			"quota exhausted",
-			"exceeded your current quota",
-			"usage limit reached",
-			"usage limit exceeded",
-			"usage_limit_reached",
-			"spending limit reached",
-			"insufficient balance",
-			"insufficient credits",
-			"credit balance is too low",
-			"credits exhausted",
-		],
+		...distributionDefaults.retry,
 		baseDelayMs: 2000,
 		maxAgentDelayMs: DEFAULT_MAX_AGENT_RETRY_DELAY_MS,
 		provider: {
