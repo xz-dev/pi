@@ -17,7 +17,8 @@ import { ModelRuntime } from "../src/core/model-runtime.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { createInMemoryModelRegistry } from "./model-runtime-test-utils.ts";
 
-const extensionActions: ExtensionActions = {
+// The integrated host requires appendUsage; the cold-start patch also builds before that API is added.
+const extensionActions: ExtensionActions & { appendUsage(): void } = {
 	sendMessage: () => {},
 	sendUserMessage: () => {},
 	appendEntry: () => {},
