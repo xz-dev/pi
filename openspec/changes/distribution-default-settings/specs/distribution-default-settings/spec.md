@@ -6,7 +6,7 @@
 
 ### Requirement: 普通设置按字段覆盖发行默认值
 
-发行版 SHALL 提供以下默认值。用户显式设置的字段 SHALL 替换对应的发行字段，不影响同级未设置的字段。除 `packages` 外，数组 SHALL 整体替换，不拼接。读取发行默认值 MUST NOT 将它们写作用户的显式设置。
+发行版 SHALL 从随 Pi 分发的单一 JSON 模板读取其普通默认值与包清单。模板 MUST NOT 被复制到用户配置。发行版 SHALL 提供以下普通默认值。用户显式设置的字段 SHALL 替换对应的发行字段，不影响同级未设置的字段。除 `packages` 外，数组 SHALL 整体替换，不拼接。读取发行默认值 MUST NOT 将它们写作用户的显式设置。
 
 ```json
 {
@@ -115,6 +115,20 @@ Pi SHALL 按现有包身份合并发行清单和用户清单：npm 按包名，�
 
 - **WHEN** 用户执行 `pi install git:github.com/mattpocock/skills`，此前只有发行版声明了这个包
 - **THEN** 用户 `packages` 中出现该来源字符串，包只加载一次；发行版给 `grill-with-docs` 设置的 `disableModelInvocation: false` 不再应用。
+
+### Requirement: 个人总开关只屏蔽发行包
+
+个人 `settings.json` 的 `disableBuiltinPackages` SHALL 是布尔值，缺省为 `false`。设为 `true` 时，Pi MUST NOT 自动安装、加载或更新发行清单提供的包。该开关 MUST NOT 影响用户或项目显式包、Pi 的 `builtin:` 扩展、普通默认值或已有 `disabledPackages`；MUST NOT 因启用开关而卸载缓存。
+
+#### Scenario: 禁用发行包但继续使用自己的包
+
+- **WHEN** 个人设置 `{"disableBuiltinPackages":true}`，且用户清单中还显式声明了一个发行包
+- **THEN** 只加载该显式声明而不应用发行条目；其他发行包不参与加载，原生 MCP 不被关闭。
+
+#### Scenario: 恢复发行清单时保留逐包禁用
+
+- **WHEN** 用户将 `disableBuiltinPackages` 恢复为 `false` 或移除该字段
+- **THEN** Pi 恢复发行清单，继续跳过 `disabledPackages` 中仍被禁用的发行包。
 
 ### Requirement: 禁用与移除只屏蔽发行包来源
 
