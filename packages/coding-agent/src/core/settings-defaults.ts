@@ -14,7 +14,7 @@ export const SETTINGS_DEFAULTS = {
 		enabled: true,
 		reserveTokens: 16384,
 		keepRecentTokens: 20000,
-		background: true,
+		...distributionDefaults.compaction,
 		backgroundStartRatio: 0.85,
 	},
 	branchSummary: {
@@ -43,9 +43,9 @@ export const SETTINGS_DEFAULTS = {
 	terminal: {
 		showImages: true,
 		imageWidthCells: 60,
-		clearOnShrink: true,
-		showTerminalProgress: true,
+		...distributionDefaults.terminal,
 	},
+	disableBuiltinPackages: distributionDefaults.disableBuiltinPackages,
 	images: {
 		autoResize: true,
 		blockImages: false,
