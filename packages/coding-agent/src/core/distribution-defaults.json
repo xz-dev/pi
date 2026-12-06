@@ -23,7 +23,7 @@
 	"compaction": {
 		"background": true
 	},
-	"disableBuiltinPackages": false,
+	"enableBuiltinPackages": false,
 	"contextMode": {
 		"excludeTools": [
 			"web_search",
