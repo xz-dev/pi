@@ -1029,7 +1029,7 @@ export class DefaultPackageManager implements PackageManager {
 	private getUserPackages(settings = this.settingsManager.getGlobalSettings()): readonly PackageSource[] {
 		const configured = settings.packages ?? [];
 		const distribution = this.settingsManager.distributionPackages;
-		if (distribution.length === 0 || this.settingsManager.getDisableBuiltinPackages()) return configured;
+		if (distribution.length === 0 || !this.settingsManager.getEnableBuiltinPackages()) return configured;
 
 		const excluded = new Set(
 			configured.map((pkg) => this.getPackageIdentity(this.getPackageSourceString(pkg), "user")),
