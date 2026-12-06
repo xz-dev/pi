@@ -149,7 +149,6 @@ PATCH_ORDER=(
 	retry-error-presentation
 	message-origin
 	model-thinking-sort
-	openrouter-catalog-fixtures
 	zai-pricing-test-fixture
 	env-native-test-fixtures
 	chord-sync-test-timeout
