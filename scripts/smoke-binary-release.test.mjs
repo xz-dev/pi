@@ -265,6 +265,10 @@ case "$1" in
   --version) echo 1.2.3;;
   --help) echo Usage: pi;;
   --list-models) echo model;;
+  --no-extensions)
+    test -f ./extension.js || exit 1
+    echo 'pi-smoke: dynamic SDK loaded (startup)'
+    echo 'pi-smoke: dynamic SDK loaded (reload)';;
   -p) exec "${process.execPath}" "${driver}" "$@";;
   *) exit 0;;
 esac
