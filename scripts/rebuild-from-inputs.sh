@@ -160,6 +160,7 @@ PATCH_ORDER=(
 	plugin-dependency-updates
 	long-turn-runner
 	process-ownership
+	bun-native-sdk-import
 	distribution-retry-defaults
 	distribution-default-settings
 	stabilize-extension-message-clicks
