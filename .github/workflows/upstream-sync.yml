@@ -110,6 +110,7 @@ jobs:
             +refs/heads/patch/plugin-dependency-updates:refs/remotes/origin/patch/plugin-dependency-updates \
             +refs/heads/patch/long-turn-runner:refs/remotes/origin/patch/long-turn-runner \
             +refs/heads/patch/process-ownership:refs/remotes/origin/patch/process-ownership \
+            +refs/heads/patch/bun-native-sdk-import:refs/remotes/origin/patch/bun-native-sdk-import \
             +refs/heads/patch/distribution-retry-defaults:refs/remotes/origin/patch/distribution-retry-defaults \
             +refs/heads/patch/distribution-default-settings:refs/remotes/origin/patch/distribution-default-settings \
             +refs/heads/patch/stabilize-extension-message-clicks:refs/remotes/origin/patch/stabilize-extension-message-clicks
@@ -176,6 +177,7 @@ jobs:
             plugin-dependency-updates \
             long-turn-runner \
             process-ownership \
+            bun-native-sdk-import \
             distribution-retry-defaults \
             distribution-default-settings \
             stabilize-extension-message-clicks \
