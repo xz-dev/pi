@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { cpus, platform, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { bunTarget, EMULATED_SMOKE_SLOWDOWN, PROCESS_OWNER_ENABLED, smokeLimits } from "./lib/bun-targets.mjs";
@@ -89,7 +89,7 @@ function run(name, command, args, options = {}) {
 	// The kill timeout is only a hang guard. Budgets are enforced from the
 	// measured elapsed time below, so a slow run reports its real duration
 	// instead of dying at the budget with SIGTERM.
-	const result = spawnSync(command, args, { encoding: "utf8", timeout: (options.timeout ?? 60_000) * hangGuardScale, env: options.env });
+	const result = spawnSync(command, args, { encoding: "utf8", timeout: (options.timeout ?? 60_000) * hangGuardScale, cwd: options.cwd, env: options.env });
 	const elapsedMs = Math.round(performance.now() - started);
 	commands.push({ name, command: [command, ...args].join(" "), status: result.status, elapsedMs });
 	if (result.status !== 0) throw new Error(`${name} failed after ${elapsedMs}ms (${result.status ?? result.signal ?? result.error?.message ?? "unknown"}): ${result.stdout ?? ""}${result.stderr ?? ""}`);
@@ -125,6 +125,17 @@ try {
 	if (!help.stdout.includes("Usage") && !help.stdout.includes("pi")) throw new Error("help output was not recognized");
 	const listModels = run("list-models", executable, ["--list-models"], { env, maxMs: SMOKE_LIMITS.listModelsMs });
 	if (!listModels.stdout.trim()) throw new Error("list-models produced no output");
+	const sdkFixture = join(work, "sdk-resolution");
+	cpSync(join(import.meta.dirname, "fixtures", "extension-sdk-resolution"), sdkFixture, { recursive: true });
+	const sdkFixtureDependency = join(sdkFixture, "node_modules", "pi-smoke-dependency");
+	mkdirSync(sdkFixtureDependency, { recursive: true });
+	writeFileSync(join(sdkFixtureDependency, "index.js"), 'module.exports = "local dependency";\n');
+	const sdk = run("extension-sdk", executable, ["--no-extensions", "--no-mcp", "--no-session", "-e", "./control.ts", "-e", "./extension.js", "-p", "/smoke-sdk-reload"], { cwd: sdkFixture, env: { ...env, NODE_PATH: "" } });
+	for (const reason of ["startup", "reload"]) {
+		if (!sdk.stdout.includes(`pi-smoke: dynamic SDK loaded (${reason})`)) {
+			throw new Error(`extension-sdk smoke did not pass (${reason}): ${sdk.stdout}${sdk.stderr}`);
+		}
+	}
 	// The owner probe provisions a standard CI user when this host token is privileged.
 	if (PROCESS_OWNER_ENABLED) {
 		const ownerStarted = performance.now();
