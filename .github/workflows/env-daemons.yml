@@ -10,25 +10,33 @@ on:
         description: Source ref to build
         required: false
         type: string
+      include-macos:
+        description: Build Darwin daemons on macOS runners
+        type: boolean
+        default: true
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  platform-matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.matrix.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+      - id: matrix
+        run: node scripts/ci-platform-matrix.mjs "${{ (github.event_name == 'workflow_dispatch' || inputs.include-macos) && 'all' || 'non-macos' }}" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: platform-matrix
     strategy:
       fail-fast: true
-      matrix:
-        include:
-          - { runner: ubuntu-latest, target: x86_64-unknown-linux-musl, name: linux-x64 }
-          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, name: linux-arm64 }
-          - { runner: ubuntu-latest, target: aarch64-linux-android, name: android-arm64, android: aarch64-linux-android24 }
-          - { runner: ubuntu-latest, target: x86_64-linux-android, name: android-x64, android: x86_64-linux-android24 }
-          - { runner: macos-latest, target: aarch64-apple-darwin, name: darwin-arm64 }
-          - { runner: macos-latest, target: x86_64-apple-darwin, name: darwin-x64 }
-          - { runner: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x64 }
-          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, name: windows-arm64 }
+      matrix: ${{ fromJSON(needs.platform-matrix.outputs.build) }}
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
