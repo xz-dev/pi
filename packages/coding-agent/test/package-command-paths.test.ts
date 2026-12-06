@@ -193,6 +193,26 @@ if (process.platform !== "win32") fs.chmodSync(piPath, 0o755);
 		rmSync(tempDir, { recursive: true, force: true });
 	});
 
+	it("lists and removes a distribution package without creating an explicit install", async () => {
+		const source = "git:github.com/example/distribution";
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ enableBuiltinPackages: true }));
+		vi.mocked(SettingsManager.createForDistribution).mockImplementation((cwd, dir, options) =>
+			SettingsManager.create(cwd, dir, { ...options, distributionPackages: [source] }),
+		);
+		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		await main(["list"]);
+		expect(log.mock.calls.flat().join("\n")).toContain(source);
+		await main(["remove", source]);
+		expect(process.exitCode).toBeUndefined();
+		expect(JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf8"))).toEqual({
+			disabledPackages: [source],
+			enableBuiltinPackages: true,
+		});
+		log.mockClear();
+		await main(["list"]);
+		expect(log.mock.calls.flat().join("\n")).not.toContain(source);
+	});
+
 	it("should persist global relative local package paths relative to settings.json", async () => {
 		const relativePkgDir = join(projectDir, "packages", "local-package");
 		mkdirSync(relativePkgDir, { recursive: true });
