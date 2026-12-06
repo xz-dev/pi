@@ -24,6 +24,14 @@
 		"background": true
 	},
 	"disableBuiltinPackages": false,
+	"contextMode": {
+		"excludeTools": [
+			"web_search",
+			"fetch_content",
+			"get_search_content",
+			"source_check"
+		]
+	},
 	"packages": [
 		{
 			"source": "git:github.com/mattpocock/skills",
