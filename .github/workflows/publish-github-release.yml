@@ -173,6 +173,10 @@ jobs:
         if: matrix.smokeInBuild
         shell: bash
         run: node scripts/e2e-embedded-package-manager.mjs "$RUNNER_TEMP/target/pi-${{ matrix.id }}" "$RUNNER_TEMP/package-manager-evidence"
+      - name: Verify extension node fallback without a system node
+        if: matrix.smokeInBuild
+        shell: bash
+        run: node scripts/e2e-extension-node-fallback.mjs "$RUNNER_TEMP/target/pi-${{ matrix.id }}" "$RUNNER_TEMP/extension-node-fallback-evidence"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: matrix.smokeInBuild
         with: { name: "github-release-smoke-${{ github.sha }}-${{ matrix.id }}", path: "${{ runner.temp }}/smoke-record/${{ matrix.id }}.json", if-no-files-found: error, overwrite: true, retention-days: 14 }
@@ -186,6 +190,16 @@ jobs:
           path: |
             ${{ runner.temp }}/package-manager-evidence/receipt.json
             ${{ runner.temp }}/package-manager-evidence/*.log
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 14
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always() && matrix.smokeInBuild
+        with:
+          name: "extension-node-fallback-${{ github.sha }}-${{ matrix.id }}"
+          path: |
+            ${{ runner.temp }}/extension-node-fallback-evidence/receipt.json
+            ${{ runner.temp }}/extension-node-fallback-evidence/*.log
           if-no-files-found: ignore
           overwrite: true
           retention-days: 14
@@ -307,6 +321,14 @@ jobs:
           candidate="$RUNNER_TEMP/pi-github-release"
           archive=$(node -e 'const m=require(process.argv[1]);console.log(m.bundles[process.argv[2]].executable.file)' "$candidate/release-manifest.json" '${{ matrix.target }}')
           node scripts/e2e-embedded-package-manager.mjs "$candidate/$archive" "$RUNNER_TEMP/package-manager-evidence"
+      - name: Verify extension node fallback without a system node
+        if: matrix.target == 'linux-x64-gnu-modern'
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate="$RUNNER_TEMP/pi-github-release"
+          archive=$(node -e 'const m=require(process.argv[1]);console.log(m.bundles[process.argv[2]].executable.file)' "$candidate/release-manifest.json" '${{ matrix.target }}')
+          node scripts/e2e-extension-node-fallback.mjs "$candidate/$archive" "$RUNNER_TEMP/extension-node-fallback-evidence"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always() && matrix.target == 'linux-x64-gnu-modern'
         with:
@@ -314,6 +336,16 @@ jobs:
           path: |
             ${{ runner.temp }}/package-manager-evidence/receipt.json
             ${{ runner.temp }}/package-manager-evidence/*.log
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always() && matrix.target == 'linux-x64-gnu-modern'
+        with:
+          name: "extension-node-fallback-${{ github.sha }}"
+          path: |
+            ${{ runner.temp }}/extension-node-fallback-evidence/receipt.json
+            ${{ runner.temp }}/extension-node-fallback-evidence/*.log
           if-no-files-found: error
           overwrite: true
           retention-days: 14
