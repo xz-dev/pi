@@ -835,6 +835,7 @@ export class InteractiveMode {
 	private readonly extensionOverlays = new Map<OverlayHandle, () => void>();
 	private extensionTerminalInputSubscriptions = new Set<{
 		handler: (data: string) => { consume?: boolean; data?: string } | undefined;
+		unconsumed: boolean;
 		unsubscribe: () => void;
 	}>();
 	/** Idle `app.interrupt` listeners. Absent until the first subscription. Not a raw terminal listener. */
@@ -3302,8 +3303,12 @@ export class InteractiveMode {
 
 	private addExtensionTerminalInputListener(
 		handler: (data: string) => { consume?: boolean; data?: string } | undefined,
+		unconsumed = false,
 	): () => void {
-		const subscription = { handler, unsubscribe: this.ui.addInputListener(handler) };
+		const listen = unconsumed
+			? this.ui.addUnconsumedInputListener.bind(this.ui)
+			: this.ui.addInputListener.bind(this.ui);
+		const subscription = { handler, unconsumed, unsubscribe: listen(handler) };
 		this.extensionTerminalInputSubscriptions.add(subscription);
 		return () => {
 			subscription.unsubscribe();
@@ -3314,7 +3319,10 @@ export class InteractiveMode {
 	private rebindExtensionTerminalInputListeners(): void {
 		for (const subscription of this.extensionTerminalInputSubscriptions) {
 			subscription.unsubscribe();
-			subscription.unsubscribe = this.ui.addInputListener(subscription.handler);
+			const listen = subscription.unconsumed
+				? this.ui.addUnconsumedInputListener.bind(this.ui)
+				: this.ui.addInputListener.bind(this.ui);
+			subscription.unsubscribe = listen(subscription.handler);
 		}
 	}
 
@@ -3349,6 +3357,7 @@ export class InteractiveMode {
 			input: (title, placeholder, opts) => this.showExtensionInput(title, placeholder, opts),
 			notify: (message, type) => this.showExtensionNotify(message, type),
 			onTerminalInput: (handler) => this.addExtensionTerminalInputListener(handler),
+			onUnconsumedTerminalInput: (handler) => this.addExtensionTerminalInputListener(handler, true),
 			setStatus: (key, text) => this.setExtensionStatus(key, text),
 			setWorkingMessage: (message) => {
 				this.workingMessage = message;
