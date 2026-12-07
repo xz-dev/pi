@@ -164,6 +164,7 @@ PATCH_ORDER=(
 	distribution-retry-defaults
 	distribution-default-settings
 	stabilize-extension-message-clicks
+	tui-unconsumed-input
 )
 
 # Dependent chains: the descendant patch must keep the predecessor patch tip
