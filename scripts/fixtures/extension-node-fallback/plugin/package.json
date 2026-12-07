@@ -1,0 +1,14 @@
+{
+	"name": "pi-extension-node-fallback-acceptance",
+	"private": true,
+	"version": "1.0.0",
+	"type": "module",
+	"pi": {
+		"extensions": [
+			"./index.ts"
+		]
+	},
+	"dependencies": {
+		"pi-extension-node-fallback-dependency": "1.0.0"
+	}
+}
