@@ -8,11 +8,13 @@ const workflow = YAML.parse(readFileSync(new URL("../.github/workflows/publish-g
 test("extension node fallback gates the Darwin build and the final Linux release archive", () => {
 	const buildSteps = workflow.jobs["build-target"].steps;
 	const buildGate = buildSteps.find(step => step.name === "Verify extension node fallback without a system node");
-	assert.equal(buildGate.if, "matrix.smokeInBuild");
-	assert.match(buildGate.run, /e2e-extension-node-fallback\.mjs "\$RUNNER_TEMP\/target\/pi-\$\{\{ matrix\.id \}\}" "\$RUNNER_TEMP\/extension-node-fallback-evidence"/);
+	assert.equal(buildGate.if, "matrix.smokeInBuild || startsWith(matrix.id, 'windows-')");
+	assert.match(buildGate.run, /windows-\*/);
+	assert.match(buildGate.run, /bin="\$bin\.exe"/);
+	assert.match(buildGate.run, /e2e-extension-node-fallback\.mjs "\$bin" "\$RUNNER_TEMP\/extension-node-fallback-evidence"/);
 	assert.equal(buildGate["continue-on-error"], undefined);
 	const buildEvidence = buildSteps.find(step => step.with?.name === "extension-node-fallback-${{ github.sha }}-${{ matrix.id }}");
-	assert.equal(buildEvidence.if, "always() && matrix.smokeInBuild");
+	assert.equal(buildEvidence.if, "always() && (matrix.smokeInBuild || startsWith(matrix.id, 'windows-'))");
 	assert.match(buildEvidence.with.path, /extension-node-fallback-evidence\/receipt\.json/);
 
 	const acceptSteps = workflow.jobs["accept-release-candidate"].steps;

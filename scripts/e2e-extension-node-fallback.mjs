@@ -47,7 +47,7 @@ const root = resolve(receiptArg);
 assert.ok(!existsSync(root), "receipt directory must be fresh");
 
 const requiredCommands = isWindows
-	? ["git.exe"]
+	? ["git.exe", "bash.exe"]
 	: ["git", "sh", "bash", "dirname", "basename", "uname", "tr", "sed", "grep", "cat", "mkdir", "rm", "env"];
 const bin = join(root, "bin");
 mkdirSync(bin, { recursive: true });
@@ -73,11 +73,20 @@ const env = {
 	TMPDIR: join(root, "tmp"),
 	XDG_CACHE_HOME: join(root, "cache"),
 	BUN_INSTALL_CACHE_DIR: join(root, "cache", "bun"),
-	GIT_CONFIG_GLOBAL: "/dev/null",
+	GIT_CONFIG_GLOBAL: isWindows ? "NUL" : "/dev/null",
 	GIT_CONFIG_NOSYSTEM: "1",
 	JITI_FS_CACHE: "false",
 	TERM: "dumb",
 };
+if (isWindows) {
+	// spawn() replaces the environment, and a Windows process cannot start without these.
+	env.USERPROFILE = env.HOME;
+	env.TEMP = env.TMPDIR;
+	env.TMP = env.TMPDIR;
+	for (const key of ["SystemRoot", "SYSTEMROOT", "WINDIR", "PATHEXT", "COMSPEC"]) {
+		if (process.env[key]) env[key] = process.env[key];
+	}
+}
 const hash = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
 const receipt = { complete: false, entry, entrySha256: hash(entry), platform: process.platform, architecture: process.arch, checks: [] };
 const save = () => writeFileSync(join(root, "receipt.json"), `${JSON.stringify(receipt, null, 2)}\n`);
