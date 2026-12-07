@@ -45,6 +45,7 @@ import type { OwnedSession } from "../../core/process-registry.ts";
 import { resolveConfigValueOrThrow, resolveHeadersOrThrow } from "../../core/resolve-config-value.ts";
 import { sliceTail } from "../../core/tools/truncate.ts";
 import type { McpServerEntry } from "./config.ts";
+import { type McpLaunchEntry, mcpStdioEnvironment } from "./launch.ts";
 import type { McpServerLog } from "./log.ts";
 import { createMcpAuthProvider, type McpOAuthCredentialStore } from "./oauth.ts";
 import type { McpResourceServer } from "./resources.ts";
@@ -77,7 +78,7 @@ const RESTART_CONNECT_TIMEOUT_MS = 10_000;
 type ServerState = "connecting" | "connected" | "disconnected" | "needs-auth" | "failed" | "closed";
 
 export type McpTransportFactory = (
-	entry: McpServerEntry,
+	entry: McpLaunchEntry,
 	cwd: string,
 	authProvider: AuthProvider | undefined,
 ) => McpTransport;
@@ -116,7 +117,7 @@ function expandHome(value: string): string {
 }
 
 export function createDefaultTransport(
-	entry: McpServerEntry,
+	entry: McpLaunchEntry,
 	cwd: string,
 	authProvider: AuthProvider | undefined,
 	registry?: OwnedSession,
@@ -162,7 +163,7 @@ export function createDefaultTransport(
 		command: expandHome(config.command),
 		args: config.args?.map(expandHome),
 		cwd: resolve(cwd, expandHome(config.cwd ?? ".")),
-		env,
+		...mcpStdioEnvironment(env, entry.nodeFallbackAllowed),
 		stderr: "pipe",
 	});
 }
@@ -183,7 +184,7 @@ function listTemplates(client: McpClient, options: McpRequestOptions = {}): Prom
 
 /** One configured server. Reconnects lazily when a call finds the connection gone. */
 export class McpServerConnection implements McpToolCaller, McpResourceServer {
-	readonly entry: McpServerEntry;
+	readonly entry: McpLaunchEntry;
 	state: ServerState = "connecting";
 	error: string | undefined;
 	tools: McpTool[] = [];
@@ -210,7 +211,7 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 	private readonly log: McpServerLog | undefined;
 
 	constructor(options: {
-		entry: McpServerEntry;
+		entry: McpLaunchEntry;
 		cwd: string;
 		createTransport: McpTransportFactory;
 		credentials: McpOAuthCredentialStore;
