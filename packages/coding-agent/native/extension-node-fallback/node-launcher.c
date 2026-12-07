@@ -1,0 +1,233 @@
+// Native Windows `node.exe` launcher for Pi's embedded Bun fallback.
+// Consumes sibling UTF-8 files written by Pi:
+//   pi-node-target.txt   absolute path of the Pi executable
+//   pi-node-preload.txt  Bun preload specifier that clears BUN_BE_BUN
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <wchar.h>
+
+#define HELPER_PATH_CAPACITY 32768
+#define MAX_CONFIG_BYTES 131072
+
+static void print_error(const char *message) {
+	fprintf(stderr, "pi extension node fallback: %s\n", message);
+}
+
+static WCHAR *read_utf8_config(const WCHAR *path) {
+	HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file == INVALID_HANDLE_VALUE) return NULL;
+
+	LARGE_INTEGER size;
+	if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0 || size.QuadPart > MAX_CONFIG_BYTES) {
+		CloseHandle(file);
+		return NULL;
+	}
+
+	const size_t byte_count = (size_t)size.QuadPart;
+	char *bytes = malloc(byte_count + 1);
+	if (!bytes) {
+		CloseHandle(file);
+		return NULL;
+	}
+	size_t received = 0;
+	while (received < byte_count) {
+		DWORD count = 0;
+		if (!ReadFile(file, bytes + received, (DWORD)(byte_count - received), &count, NULL) || count == 0) {
+			free(bytes);
+			CloseHandle(file);
+			return NULL;
+		}
+		received += count;
+	}
+	CloseHandle(file);
+
+	size_t length = byte_count;
+	while (length > 0 && (bytes[length - 1] == '\r' || bytes[length - 1] == '\n')) length--;
+	bytes[length] = '\0';
+	const int wide_length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes, (int)length, NULL, 0);
+	if (wide_length <= 0) {
+		free(bytes);
+		return NULL;
+	}
+	WCHAR *result = malloc(((size_t)wide_length + 1) * sizeof(WCHAR));
+	if (!result) {
+		free(bytes);
+		return NULL;
+	}
+	if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes, (int)length, result, wide_length) != wide_length) {
+		free(bytes);
+		free(result);
+		return NULL;
+	}
+	result[wide_length] = L'\0';
+	free(bytes);
+	if (wcslen(result) != (size_t)wide_length) {
+		free(result);
+		return NULL;
+	}
+	return result;
+}
+
+static void replace_file_name(WCHAR *path, const WCHAR *name) {
+	WCHAR *separator = wcsrchr(path, L'\\');
+	if (!separator) separator = wcsrchr(path, L'/');
+	if (!separator) {
+		path[0] = L'\0';
+		return;
+	}
+	const size_t prefix_length = (size_t)(separator + 1 - path);
+	if (prefix_length + wcslen(name) + 1 > HELPER_PATH_CAPACITY) {
+		path[0] = L'\0';
+		return;
+	}
+	wcscpy(separator + 1, name);
+}
+
+static WCHAR *sibling_config_path(const WCHAR *file_name) {
+	WCHAR *path = malloc(HELPER_PATH_CAPACITY * sizeof(WCHAR));
+	if (!path) return NULL;
+	const DWORD length = GetModuleFileNameW(NULL, path, HELPER_PATH_CAPACITY);
+	if (length == 0 || length >= HELPER_PATH_CAPACITY) {
+		free(path);
+		return NULL;
+	}
+	replace_file_name(path, file_name);
+	return path;
+}
+
+static WCHAR *arguments_after_launcher(void) {
+	WCHAR *cursor = GetCommandLineW();
+	while (*cursor == L' ' || *cursor == L'\t') cursor++;
+	if (*cursor == L'"') {
+		cursor++;
+		while (*cursor && *cursor != L'"') cursor++;
+		if (*cursor == L'"') cursor++;
+	} else {
+		while (*cursor && *cursor != L' ' && *cursor != L'\t') cursor++;
+	}
+	return cursor;
+}
+
+static WCHAR *make_child_command_line(const WCHAR *target, const WCHAR *preload, const WCHAR *tail) {
+	const size_t length = wcslen(target) + wcslen(preload) + wcslen(tail) + 32;
+	WCHAR *command_line = malloc(length * sizeof(WCHAR));
+	if (!command_line) return NULL;
+	swprintf(command_line, length, L"\"%ls\" --preload \"%ls\"%ls", target, preload, tail);
+	return command_line;
+}
+
+static void terminate_process_and_wait(HANDLE process) {
+	TerminateProcess(process, 1);
+	WaitForSingleObject(process, INFINITE);
+}
+
+static HANDLE create_supervision_job(void) {
+	HANDLE job = CreateJobObjectW(NULL, NULL);
+	if (!job) return NULL;
+
+	JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
+	ZeroMemory(&limits, sizeof(limits));
+	limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+	if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+		CloseHandle(job);
+		return NULL;
+	}
+	return job;
+}
+
+int main(void) {
+	WCHAR *target_path = sibling_config_path(L"pi-node-target.txt");
+	WCHAR *preload_path = sibling_config_path(L"pi-node-preload.txt");
+	WCHAR *target = target_path ? read_utf8_config(target_path) : NULL;
+	WCHAR *preload = preload_path ? read_utf8_config(preload_path) : NULL;
+	if (!target || !preload) {
+		print_error("launcher configuration is missing or invalid");
+		free(target_path);
+		free(preload_path);
+		free(target);
+		free(preload);
+		return 1;
+	}
+
+	WCHAR *command_line = make_child_command_line(target, preload, arguments_after_launcher());
+	HANDLE job = create_supervision_job();
+	if (!command_line || !job) {
+		print_error("launcher initialization failed");
+		free(target_path);
+		free(preload_path);
+		free(target);
+		free(preload);
+		free(command_line);
+		if (job) CloseHandle(job);
+		return 1;
+	}
+
+	if (!SetEnvironmentVariableW(L"BUN_BE_BUN", L"1")) {
+		print_error("could not prepare the embedded Bun child environment");
+		free(target_path);
+		free(preload_path);
+		free(target);
+		free(preload);
+		free(command_line);
+		CloseHandle(job);
+		return 1;
+	}
+
+	STARTUPINFOW parent_startup_info;
+	GetStartupInfoW(&parent_startup_info);
+	STARTUPINFOW startup_info;
+	ZeroMemory(&startup_info, sizeof(startup_info));
+	startup_info.cb = sizeof(startup_info);
+	if (parent_startup_info.dwFlags & STARTF_USESTDHANDLES) {
+		startup_info.dwFlags |= STARTF_USESTDHANDLES;
+		startup_info.hStdInput = parent_startup_info.hStdInput;
+		startup_info.hStdOutput = parent_startup_info.hStdOutput;
+		startup_info.hStdError = parent_startup_info.hStdError;
+	}
+	if (parent_startup_info.dwFlags & STARTF_USESHOWWINDOW) {
+		startup_info.dwFlags |= STARTF_USESHOWWINDOW;
+		startup_info.wShowWindow = parent_startup_info.wShowWindow;
+	}
+	PROCESS_INFORMATION process_info;
+	ZeroMemory(&process_info, sizeof(process_info));
+	DWORD creation_flags = CREATE_SUSPENDED;
+	if (!GetConsoleWindow()) creation_flags |= CREATE_NO_WINDOW;
+	if (!CreateProcessW(target, command_line, NULL, NULL, TRUE, creation_flags, NULL, NULL, &startup_info, &process_info)) {
+		print_error("could not start Pi's embedded Bun");
+		free(target_path);
+		free(preload_path);
+		free(target);
+		free(preload);
+		free(command_line);
+		CloseHandle(job);
+		return 1;
+	}
+
+	DWORD exit_code = 1;
+	if (!AssignProcessToJobObject(job, process_info.hProcess)) {
+		print_error("could not supervise the embedded Bun process");
+		terminate_process_and_wait(process_info.hProcess);
+	} else if (ResumeThread(process_info.hThread) == (DWORD)-1) {
+		print_error("could not resume the embedded Bun process");
+		terminate_process_and_wait(process_info.hProcess);
+	} else if (WaitForSingleObject(process_info.hProcess, INFINITE) == WAIT_OBJECT_0) {
+		DWORD child_exit_code = 0;
+		if (GetExitCodeProcess(process_info.hProcess, &child_exit_code)) exit_code = child_exit_code;
+	} else {
+		print_error("could not wait for the embedded Bun process");
+		terminate_process_and_wait(process_info.hProcess);
+	}
+
+	if (process_info.hThread) CloseHandle(process_info.hThread);
+	if (process_info.hProcess) CloseHandle(process_info.hProcess);
+	CloseHandle(job);
+	free(target_path);
+	free(preload_path);
+	free(target);
+	free(preload);
+	free(command_line);
+	return (int)exit_code;
+}
