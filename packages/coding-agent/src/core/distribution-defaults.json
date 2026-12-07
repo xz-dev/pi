@@ -1,4 +1,5 @@
 {
+	"extensionNodeFallbackExclude": [],
 	"terminal": {
 		"showTerminalProgress": true,
 		"clearOnShrink": true
