@@ -223,9 +223,10 @@ test("complete marker and workflow declare the same common-first patch vector", 
 		assert.deepEqual(applied, ["ci", ...order, "openspec"]);
 		assert.equal(applied.filter(name => name === "session-shutdown-contract").length, 1);
 		assert.equal((marker.match(/^origin\/patch\/session-shutdown-contract /gm) ?? []).length, 1);
-		assert.equal(order.length, 52);
+		assert.equal(order.length, 53);
 		assert.equal(new Set(order).size, order.length);
-		assert.equal(order[order.indexOf("process-ownership") + 1], "bun-native-sdk-import");
+		assert.equal(order[order.indexOf("process-ownership") + 1], "extension-node-fallback");
+		assert.equal(order[order.indexOf("extension-node-fallback") + 1], "bun-native-sdk-import");
 		assert.ok(order.includes("zai-pricing-test-fixture"));
 		assert.equal(order[order.indexOf("responsive-selectors") + 1], "slash-command-argument-completion");
 		assert.equal(order[order.indexOf("slash-command-argument-completion") + 1], "thinking-preview");
@@ -1037,10 +1038,13 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(sync.includes("refs/heads/patch/env-native-test-fixtures:refs/remotes/origin/patch/env-native-test-fixtures"));
 	assert.ok(sync.includes("            env-native-test-fixtures \\\n"));
 	const order = readFileSync(SCRIPT, "utf8").match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
-	assert.equal(order.length, 52);
+	assert.equal(order.length, 53);
 	assert.equal(order[0], "session-shutdown-contract");
 	assert.equal(order.filter(name => name === "session-shutdown-contract").length, 1);
 	assert.equal(order[order.indexOf("async-compaction") + 1], "session-compression");
+	assert.ok(sync.includes("refs/heads/patch/extension-node-fallback:refs/remotes/origin/patch/extension-node-fallback"));
+	assert.ok(sync.includes("            extension-node-fallback \\\n"));
+	assert.equal(order[order.indexOf("process-ownership") + 1], "extension-node-fallback");
 	assert.ok(sync.includes("refs/heads/patch/session-compression:refs/remotes/origin/patch/session-compression"));
 	assert.ok(sync.includes("            session-compression \\\n"));
 	for (const file of ["session-disk-compression.test.ts", "agent-session-runtime-events.test.ts"]) {
