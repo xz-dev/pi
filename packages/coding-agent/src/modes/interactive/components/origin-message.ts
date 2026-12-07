@@ -1,5 +1,14 @@
 import type { MessageOrigin, UserMessage } from "@earendil-works/pi-ai";
-import { Box, type Component, Container, hasBackgroundAtColumn, Image, MouseRegion, Spacer, Text } from "@earendil-works/pi-tui";
+import {
+	Box,
+	type Component,
+	Container,
+	hasBackgroundAtColumn,
+	Image,
+	MouseRegion,
+	Spacer,
+	Text,
+} from "@earendil-works/pi-tui";
 import type { MessageRenderer } from "../../../core/extensions/types.ts";
 import { type CustomMessage, hasMeaningfulContent } from "../../../core/messages.ts";
 import { theme } from "../theme/theme.ts";
