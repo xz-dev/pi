@@ -1,0 +1,280 @@
+diff --git a/packages/coding-agent/docs/prompt-templates.md b/packages/coding-agent/docs/prompt-templates.md
+index 8fee1a3..939e443 100644
+--- a/packages/coding-agent/docs/prompt-templates.md
++++ b/packages/coding-agent/docs/prompt-templates.md
+@@ -48,6 +48,8 @@ Templates support these substitutions:
+ 
+ Arguments follow shell-like quoting, so `/review "API compatibility"` supplies one argument containing a space.
+ 
++In the chat, a template you typed shows as a `[prompt]` card with the command and its arguments. Click the card, or use the tool-output expand key (`app.tools.expand`), to see the expanded text Pi sent at that time. The card is always used, and the `collapseExpandedInput` [setting](settings.md) does not change it. The setting controls only the plain-text forms in `/tree`, `/fork`, input history, and the queue. Messages saved before Pi recorded the typed command show their stored text.
++
+ <a id="choose-where-it-loads"></a>
+ 
+ ## Add it to Pi
+diff --git a/packages/coding-agent/docs/settings.md b/packages/coding-agent/docs/settings.md
+index a08249a..960ec2b 100644
+--- a/packages/coding-agent/docs/settings.md
++++ b/packages/coding-agent/docs/settings.md
+@@ -220,7 +220,7 @@ Resource paths in user settings resolve from the agent directory. Paths in proje
+ | `enableSkillCommands` | boolean | `true` | Register skills as `/skill:name` commands. |
+ | `collapseExpandedInput` | boolean | `true` | In the terminal UI, show the prompt-template or skill command you typed instead of its expansion. See below. |
+ 
+-`collapseExpandedInput` changes only what the terminal UI shows for your interactive messages: chat messages, session restore, `/tree` preview, search, copy and refill, the `/fork` list and refill, input history, and the queued-message list. The model still receives the full expansion, and the session file still stores it as the message content. For a prompt template, Pi also stores the typed command as the `__raw_inputText` field on that message entry. For a skill, Pi rebuilds `/skill:name` from the stored skill block. Older messages without this information show their stored text. The skill card in the chat keeps its current look with either value.
++`collapseExpandedInput` changes only what the terminal UI shows for your interactive messages: chat messages, session restore, `/tree` preview, search, copy and refill, the `/fork` list and refill, input history, and the queued-message list. The model still receives the full expansion, and the session file still stores it as the message content. For a prompt template, Pi also stores the typed command as the `__raw_inputText` field on that message entry. For a skill, Pi rebuilds `/skill:name` from the stored skill block. Older messages without this information show their stored text. The skill card in the chat keeps its current look with either value. In the chat, a prompt template always shows as a `[prompt]` card, independent of this setting (see [Prompt Templates](prompt-templates.md#use-a-template)).
+ 
+ Resource arrays support glob exclusions with `!pattern`, exact inclusion with `+path`, and exact exclusion with `-path`. Pi loads resources listed in both user-level and project settings.
+ 
+diff --git a/packages/coding-agent/src/modes/interactive/components/prompt-invocation-message.ts b/packages/coding-agent/src/modes/interactive/components/prompt-invocation-message.ts
+new file mode 100644
+index 0000000..f8a7729
+--- /dev/null
++++ b/packages/coding-agent/src/modes/interactive/components/prompt-invocation-message.ts
+@@ -0,0 +1,64 @@
++import { Box, Container, Markdown, type MarkdownTheme, MouseRegion, Spacer, Text } from "@earendil-works/pi-tui";
++import { getMarkdownTheme, theme } from "../theme/theme.ts";
++import { keyText } from "./keybinding-hints.ts";
++
++/**
++ * Prompt-template invocation card, styled like the skill card. Collapsed it shows only the command the
++ * user typed; expanded it also shows the stored expansion. Expanded state lives only in this instance.
++ */
++export class PromptInvocationMessageComponent extends Box {
++	private expanded = false;
++	private command: string;
++	private body: string;
++	private markdownTheme: MarkdownTheme;
++
++	constructor(command: string, body: string, markdownTheme: MarkdownTheme = getMarkdownTheme(), outputPad = 1) {
++		super(outputPad, 1, (t) => theme.bg("customMessageBg", t));
++		this.command = command;
++		this.body = body;
++		this.markdownTheme = markdownTheme;
++		this.updateDisplay();
++	}
++
++	setExpanded(expanded: boolean): void {
++		this.expanded = expanded;
++		this.updateDisplay();
++	}
++
++	setOutputPad(outputPad: number): void {
++		this.setPaddingX(outputPad);
++	}
++
++	override invalidate(): void {
++		super.invalidate();
++		this.updateDisplay();
++	}
++
++	private updateDisplay(): void {
++		this.clear();
++		const content = new Container();
++		const label = theme.fg("customMessageLabel", `\x1b[1m[prompt]\x1b[22m `);
++		const command = theme.fg("customMessageText", this.command);
++		if (this.expanded) {
++			content.addChild(new Text(label + command, 0, 0));
++			content.addChild(new Spacer(1));
++			content.addChild(
++				new Markdown(this.body, 0, 0, this.markdownTheme, {
++					color: (text: string) => theme.fg("customMessageText", text),
++				}),
++			);
++		} else {
++			content.addChild(
++				new Text(`${label}${command}${theme.fg("dim", ` (${keyText("app.tools.expand")} to expand)`)}`, 0, 0),
++			);
++		}
++
++		this.addChild(
++			new MouseRegion(content, (event) => {
++				if (event.type !== "click" || event.button !== "left") return undefined;
++				this.setExpanded(!this.expanded);
++				return { handled: true };
++			}),
++		);
++	}
++}
+diff --git a/packages/coding-agent/src/modes/interactive/interactive-mode.ts b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
+index 904105e..630c4f0 100644
+--- a/packages/coding-agent/src/modes/interactive/interactive-mode.ts
++++ b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
+@@ -169,6 +169,7 @@ import {
+ } from "./components/oauth-selector.ts";
+ import { formatMessageOrigin, OriginMessageComponent } from "./components/origin-message.ts";
+ import { piLogoLines, piWordmark, supportsPiLogo } from "./components/pi-logo.ts";
++import { PromptInvocationMessageComponent } from "./components/prompt-invocation-message.ts";
+ import { createLoginMenuSelector } from "./components/radius-login-selector.ts";
+ import { ScopedModelsSelectorComponent } from "./components/scoped-models-selector.ts";
+ import { SelectorHost } from "./components/selector-host.ts";
+@@ -4368,6 +4369,7 @@ export class InteractiveMode {
+ 						this.chatContainer.addChild(new Spacer(1));
+ 					}
+ 					const skillBlock = parseSkillBlock(textContent);
++					const rawInputText = getRawInputText(message);
+ 					if (skillBlock) {
+ 						// Render skill block (collapsible)
+ 						const component = new SkillInvocationMessageComponent(
+@@ -4388,6 +4390,16 @@ export class InteractiveMode {
+ 							);
+ 							this.chatContainer.addChild(userComponent);
+ 						}
++					} else if (rawInputText) {
++						// Prompt-template card: always shown for recorded commands, independent of collapseExpandedInput.
++						const component = new PromptInvocationMessageComponent(
++							rawInputText,
++							textContent,
++							this.getMarkdownThemeWithSettings(),
++							this.outputPad,
++						);
++						component.setExpanded(this.toolOutputExpanded);
++						this.chatContainer.addChild(component);
+ 					} else {
+ 						const userComponent = new UserMessageComponent(
+ 							this.getUserMessageDisplayText(message),
+diff --git a/packages/coding-agent/test/interactive-input-presentation.test.ts b/packages/coding-agent/test/interactive-input-presentation.test.ts
+index fb0aad3..24b4c04 100644
+--- a/packages/coding-agent/test/interactive-input-presentation.test.ts
++++ b/packages/coding-agent/test/interactive-input-presentation.test.ts
+@@ -4,6 +4,7 @@ import { Container } from "@earendil-works/pi-tui";
+ import { beforeAll, describe, expect, it, vi } from "vitest";
+ import { setRawInputText } from "../src/core/raw-input-text.ts";
+ import { SessionManager } from "../src/core/session-manager.ts";
++import { PromptInvocationMessageComponent } from "../src/modes/interactive/components/prompt-invocation-message.ts";
+ import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
+ import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+ 
+@@ -58,23 +59,37 @@ function rendered(container: Container): string {
+ describe("collapsed expanded input presentation", () => {
+ 	beforeAll(() => initTheme("dark"));
+ 
+-	it("shows and records the template command when enabled", () => {
+-		const { host, history } = createHost(true);
++	it.each([true, false])("shows a collapsed prompt card regardless of the setting (%s)", (collapse) => {
++		const { host, history } = createHost(collapse);
+ 		controller.addMessageToChat.call(host, userMessage("Review this code: a.ts", "interactive", "/review a.ts"), {
+ 			populateHistory: true,
+ 		});
+-		expect(rendered(host.chatContainer)).toContain("/review a.ts");
++		expect(host.chatContainer.children.at(-1)).toBeInstanceOf(PromptInvocationMessageComponent);
++		expect(rendered(host.chatContainer)).toContain("[prompt] /review a.ts");
+ 		expect(rendered(host.chatContainer)).not.toContain("Review this code");
+-		expect(history).toHaveBeenCalledWith("/review a.ts");
++		// History keeps following the base setting.
++		expect(history).toHaveBeenCalledWith(collapse ? "/review a.ts" : "Review this code: a.ts");
+ 	});
+ 
+-	it("keeps the expanded body when disabled", () => {
+-		const { host, history } = createHost(false);
+-		controller.addMessageToChat.call(host, userMessage("Review this code: a.ts", "interactive", "/review a.ts"), {
+-			populateHistory: true,
++	it("expands prompt cards through the existing tools-expand dispatch", () => {
++		const { host } = createHost(true);
++		controller.addMessageToChat.call(host, userMessage("Review this code: a.ts", "interactive", "/review a.ts"));
++		const view = Object.assign(host, {
++			loadedResourcesContainer: new Container(),
++			builtInHeader: undefined,
++			showStatus: vi.fn(),
+ 		});
++		(proto.setToolsExpanded as (this: object, expanded: boolean) => void).call(view, true);
++		expect(rendered(host.chatContainer)).toContain("Review this code: a.ts");
++		(proto.setToolsExpanded as (this: object, expanded: boolean) => void).call(view, false);
++		expect(rendered(host.chatContainer)).not.toContain("Review this code");
++	});
++
++	it("shows the stored body for an old template message without metadata when disabled", () => {
++		const { host } = createHost(false);
++		controller.addMessageToChat.call(host, userMessage("Review this code: a.ts"));
++		expect(host.chatContainer.children.at(-1)).not.toBeInstanceOf(PromptInvocationMessageComponent);
+ 		expect(rendered(host.chatContainer)).toContain("Review this code: a.ts");
+-		expect(history).toHaveBeenCalledWith("Review this code: a.ts");
+ 	});
+ 
+ 	it("keeps the skill card in chat and uses the skill command for history", () => {
+@@ -91,6 +106,8 @@ describe("collapsed expanded input presentation", () => {
+ 		const { host } = createHost(true);
+ 		const message = userMessage(SKILL_TEXT, "sdk", "/review spoof");
+ 		expect(controller.getUserMessageDisplayText.call(host, message)).toBe(SKILL_TEXT);
++		controller.addMessageToChat.call(host, message);
++		expect(host.chatContainer.children.at(-1)).not.toBeInstanceOf(PromptInvocationMessageComponent);
+ 	});
+ 
+ 	it("resolves fork and tree refill text from the selected entry", () => {
+diff --git a/packages/coding-agent/test/prompt-invocation-message.test.ts b/packages/coding-agent/test/prompt-invocation-message.test.ts
+new file mode 100644
+index 0000000..b62517e
+--- /dev/null
++++ b/packages/coding-agent/test/prompt-invocation-message.test.ts
+@@ -0,0 +1,73 @@
++import { stripVTControlCharacters } from "node:util";
++import { setKeybindings, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
++import { beforeAll, describe, expect, it } from "vitest";
++import { KeybindingsManager } from "../src/core/keybindings.ts";
++import { PromptInvocationMessageComponent } from "../src/modes/interactive/components/prompt-invocation-message.ts";
++import { initTheme } from "../src/modes/interactive/theme/theme.ts";
++
++function lines(component: PromptInvocationMessageComponent, width = 80): string[] {
++	return component.render(width).map(stripVTControlCharacters);
++}
++
++function click(component: PromptInvocationMessageComponent, width = 80): void {
++	const rendered = lines(component, width);
++	const y = rendered.findIndex((line) => line.includes("[prompt]"));
++	const event: TuiMouseEvent = {
++		type: "click",
++		button: "left",
++		x: 2,
++		y,
++		screenX: 2,
++		screenY: y,
++		width,
++		height: rendered.length,
++		shift: false,
++		alt: false,
++		ctrl: false,
++	};
++	expect(component.handleMouse(event)?.handled).toBe(true);
++}
++
++describe("PromptInvocationMessageComponent", () => {
++	beforeAll(() => {
++		initTheme("dark");
++		setKeybindings(new KeybindingsManager());
++	});
++
++	it("shows only the command when collapsed and the stored body when expanded", () => {
++		const component = new PromptInvocationMessageComponent('/review "src/a b.ts"', "Review this code: src/a b.ts");
++		let text = lines(component).join("\n");
++		expect(text).toContain('[prompt] /review "src/a b.ts"');
++		expect(text).toContain("to expand");
++		expect(text).not.toContain("Review this code");
++
++		click(component);
++		text = lines(component).join("\n");
++		expect(text).toContain('[prompt] /review "src/a b.ts"');
++		expect(text).toContain("Review this code: src/a b.ts");
++		expect(text).not.toContain("to expand");
++
++		click(component);
++		expect(lines(component).join("\n")).not.toContain("Review this code");
++	});
++
++	it("follows setExpanded and keeps its state across invalidate", () => {
++		const component = new PromptInvocationMessageComponent("/review a", "Body text");
++		component.setExpanded(true);
++		component.invalidate();
++		expect(lines(component).join("\n")).toContain("Body text");
++		component.setExpanded(false);
++		expect(lines(component).join("\n")).not.toContain("Body text");
++	});
++
++	it("fits narrow widths with wide characters and multi-line commands", () => {
++		const component = new PromptInvocationMessageComponent("/审查 第一行参数很长很长很长\n第二行", "正文".repeat(40));
++		for (const expanded of [false, true]) {
++			component.setExpanded(expanded);
++			for (const width of [12, 20, 40]) {
++				for (const line of component.render(width)) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
++			}
++		}
++		expect(lines(component, 40).join("\n")).toContain("第二行");
++	});
++});
