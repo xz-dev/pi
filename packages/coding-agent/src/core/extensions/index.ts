@@ -10,6 +10,7 @@ export {
 	loadExtensionFromFactory,
 	loadExtensions,
 } from "./loader.ts";
+export { currentExtensionNodeFallbackAllowed } from "./node-fallback-owner.ts";
 export type {
 	ExtensionErrorListener,
 	ForkHandler,
