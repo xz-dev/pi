@@ -5,6 +5,7 @@ import chalk from "chalk";
 import { APP_NAME, CONFIG_DIR_NAME } from "../config.ts";
 import { loadThemeFromPath, type Theme } from "../modes/interactive/theme/theme.ts";
 import type { ResourceDiagnostic } from "./diagnostics.ts";
+import { allowsExtensionNodeFallback } from "./extension-node-fallback-policy.ts";
 
 export type { ResourceCollision, ResourceDiagnostic } from "./diagnostics.ts";
 
@@ -17,6 +18,11 @@ import {
 	loadExtensionFromFactory,
 	loadExtensionsCached,
 } from "./extensions/loader.ts";
+import {
+	type ExtensionNodeFallbackPolicy,
+	setExtensionNodeFallbackExclusions,
+	updateExtensionNodeFallbackOwner,
+} from "./extensions/node-fallback-owner.ts";
 import type {
 	Extension,
 	ExtensionFactory,
@@ -629,7 +635,8 @@ export class DefaultResourceLoader implements ResourceLoader {
 		);
 
 		const packageWarnings = collectExtensionPackageWarnings(extensionPaths, metadataByPath);
-		const extensionsResult = await this.loadFinalExtensionSet(extensionPaths, preTrustExtensions);
+		const nodeFallbackPolicy = this.createExtensionNodeFallbackPolicy(metadataByPath);
+		const extensionsResult = await this.loadFinalExtensionSet(extensionPaths, preTrustExtensions, nodeFallbackPolicy);
 		mergeExtensionWarnings(extensionsResult, [...installWarnings, ...packageWarnings]);
 		for (const p of this.additionalExtensionPaths) {
 			if (isLocalPath(p)) {
@@ -746,13 +753,20 @@ export class DefaultResourceLoader implements ResourceLoader {
 			resolvedPaths.installFailures,
 			cliExtensionPaths.installFailures,
 		);
-		const extensionsResult = await loadExtensionsCached(extensionPaths, this.cwd, this.eventBus);
+		const nodeFallbackPolicy = this.createExtensionNodeFallbackPolicy(metadataByPath);
+		const extensionsResult = await loadExtensionsCached(
+			extensionPaths,
+			this.cwd,
+			this.eventBus,
+			undefined,
+			nodeFallbackPolicy,
+		);
 		mergeExtensionWarnings(extensionsResult, [...installWarnings, ...packageWarnings]);
 		if (!options.includeInlineFactories) {
 			return extensionsResult;
 		}
 
-		const inlineExtensions = await this.loadExtensionFactories(extensionsResult.runtime);
+		const inlineExtensions = await this.loadExtensionFactories(extensionsResult.runtime, nodeFallbackPolicy);
 		extensionsResult.extensions.push(...inlineExtensions.extensions);
 		extensionsResult.errors.push(...inlineExtensions.errors);
 		const replacementWarnings: Array<{ path: string; warning: string }> = [];
@@ -769,14 +783,43 @@ export class DefaultResourceLoader implements ResourceLoader {
 		return getResourcePathKey(this.resolveExtensionLoadPath(path));
 	}
 
+	/**
+	 * Resolve the fallback policy for one loading pass. Package resources use their configured package
+	 * identity; loose files use the actual file path rather than an inferred installer.
+	 */
+	private createExtensionNodeFallbackPolicy(metadataByPath: Map<string, PathMetadata>): ExtensionNodeFallbackPolicy {
+		const exclusions = [...this.settingsManager.getExtensionNodeFallbackExclude()];
+		const metadataByKey = new Map(
+			[...metadataByPath.entries()].map(
+				([resourcePath, metadata]) => [getResourcePathKey(resourcePath), metadata] as const,
+			),
+		);
+		return {
+			exclusions,
+			isExtensionAllowed: (extensionPath) => {
+				if (isSyntheticPath(extensionPath)) return false;
+				const metadata = metadataByKey.get(getResourcePathKey(extensionPath));
+				if (!metadata) return false;
+				const identitySource = metadata.origin === "package" ? metadata.source : extensionPath;
+				const identity = this.packageManager.getPackageIdentity(identitySource, metadata.scope);
+				return allowsExtensionNodeFallback(exclusions, identity);
+			},
+		};
+	}
+
 	/** Load extension paths: files from disk and `builtin:<name>` paths from the built-in extensions. */
-	private async loadExtensionPaths(paths: string[], runtime?: ExtensionRuntime): Promise<LoadExtensionsResult> {
+	private async loadExtensionPaths(
+		paths: string[],
+		runtime: ExtensionRuntime | undefined,
+		nodeFallbackPolicy: ExtensionNodeFallbackPolicy,
+	): Promise<LoadExtensionsResult> {
 		const isBuiltinPath = (path: string) => path.startsWith(BUILTIN_PATH_PREFIX);
 		const result = await loadExtensionsCached(
 			paths.filter((path) => !isBuiltinPath(path)),
 			this.cwd,
 			this.eventBus,
 			runtime,
+			nodeFallbackPolicy,
 		);
 		for (const path of paths.filter(isBuiltinPath)) {
 			const builtin = this.builtinExtensions.get(path.slice(BUILTIN_PATH_PREFIX.length));
@@ -791,6 +834,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 					this.eventBus,
 					result.runtime,
 					path,
+					nodeFallbackPolicy,
 				);
 				extension.hidden = true;
 				extension.replaceable = builtin.replaceable === true;
@@ -805,6 +849,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 	private async loadFinalExtensionSet(
 		extensionPaths: string[],
 		preTrustExtensions: LoadExtensionsResult | undefined,
+		nodeFallbackPolicy: ExtensionNodeFallbackPolicy,
 	): Promise<LoadExtensionsResult> {
 		// Without a pre-trust pass nothing is preloaded, and inline extensions load here.
 		const preloaded = preTrustExtensions?.extensions ?? [];
@@ -820,7 +865,25 @@ export class DefaultResourceLoader implements ResourceLoader {
 			const pathKey = this.getExtensionPathKey(path);
 			return !preloadedByPath.has(pathKey) && !failedPreloadPaths.has(pathKey);
 		});
-		const remainingExtensions = await this.loadExtensionPaths(remainingPaths, preTrustExtensions?.runtime);
+		// Pre-trust extensions are reused to preserve startup order, but their trusted session policy
+		// is known only now. Correct the shared owner objects before loading more extensions, since
+		// those factories can already emit events handled by preloaded extensions.
+		if (preTrustExtensions) {
+			setExtensionNodeFallbackExclusions(preTrustExtensions.runtime, nodeFallbackPolicy.exclusions);
+			for (const extension of preloaded) {
+				updateExtensionNodeFallbackOwner(
+					preTrustExtensions.runtime,
+					extension.path,
+					extension.resolvedPath,
+					nodeFallbackPolicy.isExtensionAllowed(extension.resolvedPath),
+				);
+			}
+		}
+		const remainingExtensions = await this.loadExtensionPaths(
+			remainingPaths,
+			preTrustExtensions?.runtime,
+			nodeFallbackPolicy,
+		);
 		const loadedByPath = new Map(preloadedByPath);
 		for (const extension of remainingExtensions.extensions) {
 			loadedByPath.set(getResourcePathKey(extension.resolvedPath), extension);
@@ -828,7 +891,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 		const inlineExtensions = preTrustExtensions
 			? { extensions: preloaded.filter((extension) => extension.path.startsWith("<inline:")), errors: [] }
-			: await this.loadExtensionFactories(remainingExtensions.runtime);
+			: await this.loadExtensionFactories(remainingExtensions.runtime, nodeFallbackPolicy);
 		const orderedExtensions = extensionPaths
 			.map((path) => loadedByPath.get(this.getExtensionPathKey(path)))
 			.filter((extension): extension is Extension => extension !== undefined);
@@ -1178,7 +1241,10 @@ export class DefaultResourceLoader implements ResourceLoader {
 		}
 	}
 
-	private async loadExtensionFactories(runtime: ExtensionRuntime): Promise<{
+	private async loadExtensionFactories(
+		runtime: ExtensionRuntime,
+		nodeFallbackPolicy: ExtensionNodeFallbackPolicy,
+	): Promise<{
 		extensions: Extension[];
 		errors: Array<{ path: string; error: string }>;
 	}> {
@@ -1190,7 +1256,14 @@ export class DefaultResourceLoader implements ResourceLoader {
 			const factory = isNamed ? input.factory : input;
 			const extensionPath = `<inline:${isNamed ? input.name : index + 1}>`;
 			try {
-				const extension = await loadExtensionFromFactory(factory, this.cwd, this.eventBus, runtime, extensionPath);
+				const extension = await loadExtensionFromFactory(
+					factory,
+					this.cwd,
+					this.eventBus,
+					runtime,
+					extensionPath,
+					nodeFallbackPolicy,
+				);
 				extension.hidden = isNamed && input.hidden;
 				extension.replaceable = isNamed && input.replaceable === true;
 				extensions.push(extension);
