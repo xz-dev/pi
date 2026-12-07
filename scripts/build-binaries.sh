@@ -146,6 +146,15 @@ for target in "${PLATFORMS_REQUESTED[@]}"; do
 		fi
 		asset_args+=(--asset="$build_dir/native")
 	fi
+	# Windows has no POSIX shell for the runtime-written node launcher, so the
+	# product reads a packaged native executable next to the binary and fails
+	# closed without it. Cross-compile both arches; a missing zig must fail the
+	# build rather than ship a binary whose fallback is silently off.
+	if [[ "$target" == windows-* ]]; then
+		launcher_dir="$build_dir/extension-node-fallback"
+		bash native/extension-node-fallback/build-zig.sh "$launcher_dir"
+		asset_args+=(--asset="$launcher_dir")
+	fi
 	# Do not load project .env files into the standalone process (upstream #10473). Enable
 	# package.json autoload so extension dependencies resolve through their package.json
 	# main/exports entries instead of only a root index.* (upstream #12012).
