@@ -160,6 +160,7 @@ PATCH_ORDER=(
 	plugin-dependency-updates
 	long-turn-runner
 	process-ownership
+	extension-node-fallback
 	bun-native-sdk-import
 	distribution-retry-defaults
 	distribution-default-settings
@@ -207,6 +208,7 @@ CHAIN_EDGES=(
 	compact-input-dock:responsive-selectors
 	ws-retry-jitter:distribution-retry-defaults
 	async-compaction:distribution-default-settings
+	process-ownership:extension-node-fallback
 )
 
 print_marker() {

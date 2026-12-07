@@ -110,6 +110,7 @@ jobs:
             +refs/heads/patch/plugin-dependency-updates:refs/remotes/origin/patch/plugin-dependency-updates \
             +refs/heads/patch/long-turn-runner:refs/remotes/origin/patch/long-turn-runner \
             +refs/heads/patch/process-ownership:refs/remotes/origin/patch/process-ownership \
+            +refs/heads/patch/extension-node-fallback:refs/remotes/origin/patch/extension-node-fallback \
             +refs/heads/patch/bun-native-sdk-import:refs/remotes/origin/patch/bun-native-sdk-import \
             +refs/heads/patch/distribution-retry-defaults:refs/remotes/origin/patch/distribution-retry-defaults \
             +refs/heads/patch/distribution-default-settings:refs/remotes/origin/patch/distribution-default-settings \
@@ -178,6 +179,7 @@ jobs:
             plugin-dependency-updates \
             long-turn-runner \
             process-ownership \
+            extension-node-fallback \
             bun-native-sdk-import \
             distribution-retry-defaults \
             distribution-default-settings \
@@ -223,6 +225,17 @@ jobs:
           if ! git diff --quiet -- packages/coding-agent/install-lock/package.json packages/coding-agent/install-lock/package-lock.json; then
             git add -- packages/coding-agent/install-lock/package.json packages/coding-agent/install-lock/package-lock.json
             git commit -m "regenerate coding-agent install lock after upstream integration"
+          fi
+
+      - name: Regenerate settings schemas from the rebuilt defaults
+        run: |
+          # Schema defaults derive from SETTINGS_DEFAULTS, so a distribution overlay patch and a
+          # feature patch can each be self-consistent while the merged default differs from both.
+          # Regenerate after the squash merges instead of forcing one patch to predict the other.
+          npm --prefix packages/coding-agent run generate:schemas
+          if ! git diff --quiet -- packages/coding-agent/schemas; then
+            git add -- packages/coding-agent/schemas
+            git commit -m "regenerate coding-agent schemas after upstream integration"
           fi
 
       - name: Hydrate model data for pre-push gates
