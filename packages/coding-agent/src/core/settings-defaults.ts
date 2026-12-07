@@ -69,4 +69,5 @@ export const SETTINGS_DEFAULTS = {
 	fullscreenScrollbar: "auto",
 	fullscreenCopyOnSelect: true,
 	fullscreenWheelScrollLines: "auto",
+	extensionNodeFallbackExclude: distributionDefaults.extensionNodeFallbackExclude,
 } as const;
