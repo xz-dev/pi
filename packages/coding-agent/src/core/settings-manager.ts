@@ -1515,4 +1515,9 @@ export class SettingsManager {
 		this.markModified("notices", key);
 		this.save();
 	}
+
+	/** Sources excluded from embedded-Bun fallback for extension and local MCP subprocesses. */
+	getExtensionNodeFallbackExclude(): string[] {
+		return [...(this.settings.extensionNodeFallbackExclude ?? SETTINGS_DEFAULTS.extensionNodeFallbackExclude)];
+	}
 }

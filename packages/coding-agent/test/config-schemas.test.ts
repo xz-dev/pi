@@ -7,6 +7,7 @@ import { renderConfigSchemas } from "../scripts/generate-schemas.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { validateMcpServerConfig } from "../src/core/mcp-servers.ts";
 import { ModelConfig } from "../src/core/model-config.ts";
+import { BASE_EXTENSION_DEFAULTS, SETTINGS_DEFAULTS } from "../src/core/settings-defaults.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { SettingsSchema } from "../src/core/settings-schema.ts";
 import { loadMcpConfig, OVERRIDE_KEYS, updateMcpServerConfig } from "../src/extensions/mcp/config.ts";
@@ -88,6 +89,24 @@ describe("generated configuration schemas", () => {
 			defaultTools: { description: expect.stringContaining("+name and -name") },
 			fullscreenWheelScrollLines: { description: expect.stringContaining("1 to 100") },
 		});
+	});
+
+	it("keeps the extension fallback default and documented lists aligned with runtime defaults", () => {
+		const settings = JSON.parse(renderConfigSchemas().get("schemas/settings.schema.json") ?? "");
+		const property = settings.properties.extensionNodeFallbackExclude;
+		expect(BASE_EXTENSION_DEFAULTS.extensionNodeFallbackExclude).toEqual(["*"]);
+		expect(property.default).toEqual([...SETTINGS_DEFAULTS.extensionNodeFallbackExclude]);
+		expect(property.description).toContain('"mcp:*"');
+
+		const validator = Compile(settings);
+		for (const extensionNodeFallbackExclude of [
+			[],
+			["*"],
+			["npm:@example/search-tools", "git:github.com/nicobailon/pi-intercom", "mcp:docs-search", "*"],
+		]) {
+			expect(validator.Check({ extensionNodeFallbackExclude })).toBe(true);
+		}
+		expect(validator.Check({ extensionNodeFallbackExclude: ["*", 42] })).toBe(false);
 	});
 
 	it.each([
