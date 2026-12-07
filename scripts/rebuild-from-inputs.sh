@@ -206,7 +206,7 @@ CHAIN_EDGES=(
 	collapse-expanded-input:prompt-invocation-cards
 	prompt-invocation-cards:long-turn-runner
 	compact-input-dock:responsive-selectors
-	extension-node-fallback:distribution-retry-defaults
+	ws-retry-jitter:distribution-retry-defaults
 	async-compaction:distribution-default-settings
 	process-ownership:extension-node-fallback
 )
