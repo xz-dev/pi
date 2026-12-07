@@ -113,7 +113,8 @@ jobs:
             +refs/heads/patch/bun-native-sdk-import:refs/remotes/origin/patch/bun-native-sdk-import \
             +refs/heads/patch/distribution-retry-defaults:refs/remotes/origin/patch/distribution-retry-defaults \
             +refs/heads/patch/distribution-default-settings:refs/remotes/origin/patch/distribution-default-settings \
-            +refs/heads/patch/stabilize-extension-message-clicks:refs/remotes/origin/patch/stabilize-extension-message-clicks
+            +refs/heads/patch/stabilize-extension-message-clicks:refs/remotes/origin/patch/stabilize-extension-message-clicks \
+            +refs/heads/patch/tui-unconsumed-input:refs/remotes/origin/patch/tui-unconsumed-input \
 
           # Driver source: the replay script comes
           # from the reviewed ci snapshot, never from a stale generated-main
@@ -181,6 +182,7 @@ jobs:
             distribution-retry-defaults \
             distribution-default-settings \
             stabilize-extension-message-clicks \
+            tui-unconsumed-input \
           ; do
             rebuild_args+=(--patch "$ref=$(git rev-parse "origin/patch/$ref")")
           done
