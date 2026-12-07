@@ -223,7 +223,7 @@ test("complete marker and workflow declare the same common-first patch vector", 
 		assert.deepEqual(applied, ["ci", ...order, "openspec"]);
 		assert.equal(applied.filter(name => name === "session-shutdown-contract").length, 1);
 		assert.equal((marker.match(/^origin\/patch\/session-shutdown-contract /gm) ?? []).length, 1);
-		assert.equal(order.length, 51);
+		assert.equal(order.length, 52);
 		assert.equal(new Set(order).size, order.length);
 		assert.equal(order[order.indexOf("process-ownership") + 1], "bun-native-sdk-import");
 		assert.ok(order.includes("zai-pricing-test-fixture"));
@@ -1037,7 +1037,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(sync.includes("refs/heads/patch/env-native-test-fixtures:refs/remotes/origin/patch/env-native-test-fixtures"));
 	assert.ok(sync.includes("            env-native-test-fixtures \\\n"));
 	const order = readFileSync(SCRIPT, "utf8").match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
-	assert.equal(order.length, 51);
+	assert.equal(order.length, 52);
 	assert.equal(order[0], "session-shutdown-contract");
 	assert.equal(order.filter(name => name === "session-shutdown-contract").length, 1);
 	assert.equal(order[order.indexOf("async-compaction") + 1], "session-compression");
@@ -1050,7 +1050,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 		assert.ok(!sync.includes(`test/${file}`));
 	}
 	const downstreamChanges = readFileSync(join(ROOT, "docs/downstream-changes.md"), "utf8");
-	assert.equal(order.at(-1), "stabilize-extension-message-clicks");
+	assert.equal(order.at(-1), "tui-unconsumed-input");
 	assert.ok(sync.includes("refs/heads/openspec:refs/remotes/origin/openspec"));
 	assert.ok(sync.includes("refs/heads/patch/process-ownership:refs/remotes/origin/patch/process-ownership"));
 	assert.ok(sync.includes("            process-ownership \\\n"));
@@ -1061,7 +1061,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(!sync.includes("            chord-registry-gc-observation \\\n"));
 	assert.ok(!order.includes("mimo-thinking-toggle-test"));
 	assert.ok(!sync.includes("refs/heads/patch/mimo-thinking-toggle-test"));
-	assert.deepEqual(order.slice(-11), [
+	assert.deepEqual(order.slice(-12), [
 		"responses-background-replay",
 		"ws-retry-jitter",
 		"collapse-expanded-input",
@@ -1073,6 +1073,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 		"distribution-retry-defaults",
 		"distribution-default-settings",
 		"stabilize-extension-message-clicks",
+		"tui-unconsumed-input",
 	]);
 	for (const name of ["env-process-output-drain", "chord-sync-test-timeout", "collapse-expanded-input", "prompt-invocation-cards", "plugin-dependency-updates", "long-turn-runner", "bun-native-sdk-import"]) {
 		assert.ok(sync.includes(`refs/heads/patch/${name}:refs/remotes/origin/patch/${name}`));
