@@ -1065,7 +1065,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(!sync.includes("            chord-registry-gc-observation \\\n"));
 	assert.ok(!order.includes("mimo-thinking-toggle-test"));
 	assert.ok(!sync.includes("refs/heads/patch/mimo-thinking-toggle-test"));
-	assert.deepEqual(order.slice(-12), [
+	assert.deepEqual(order.slice(-13), [
 		"responses-background-replay",
 		"ws-retry-jitter",
 		"collapse-expanded-input",
@@ -1073,6 +1073,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 		"plugin-dependency-updates",
 		"long-turn-runner",
 		"process-ownership",
+		"extension-node-fallback",
 		"bun-native-sdk-import",
 		"distribution-retry-defaults",
 		"distribution-default-settings",
