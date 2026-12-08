@@ -581,6 +581,13 @@ export const SettingsSchema = Type.Object(
 				default: SETTINGS_DEFAULTS.fullscreenWheelScrollLines,
 			}),
 		),
+		extensionNodeFallbackExclude: Type.Optional(
+			Type.Array(Type.String(), {
+				description:
+					'Sources excluded from embedded-Bun fallback for bare node subprocesses. "*" disables all fallback; package identities use npm:<name>, git:<host>/<path>, or local:<path>; "mcp:<server>" and "mcp:*" exclude MCP servers.',
+				default: SETTINGS_DEFAULTS.extensionNodeFallbackExclude,
+			}),
+		),
 		queueMode: Type.Optional(
 			Type.Union([Type.Literal("all"), Type.Literal("one-at-a-time")], {
 				description: "Legacy setting migrated to steeringMode.",
