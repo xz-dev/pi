@@ -33,6 +33,23 @@ const fixtureRoot = join(scriptDir, "fixtures", "extension-node-fallback");
 const echoFixture = join(resolve(scriptDir, ".."), "packages", "mcp", "test", "fixtures", "stdio-server.mjs");
 const isWindows = process.platform === "win32";
 
+function findWindowsBash() {
+	const candidates = [];
+	if (process.env.ProgramFiles) candidates.push(join(process.env.ProgramFiles, "Git", "bin", "bash.exe"));
+	if (process.env["ProgramFiles(x86)"]) candidates.push(join(process.env["ProgramFiles(x86)"], "Git", "bin", "bash.exe"));
+	for (const candidate of candidates) {
+		if (existsSync(candidate)) return candidate;
+	}
+	const found = spawnSync("where", ["bash.exe"], { encoding: "utf8" });
+	if (found.status === 0) {
+		const first = found.stdout.trim().split(/\r?\n/)[0];
+		if (first && existsSync(first) && !first.toLowerCase().includes("windowsapps")) return first;
+	}
+	throw new Error("Windows acceptance needs Git Bash");
+}
+
+const windowsBash = isWindows ? findWindowsBash() : undefined;
+
 const args = process.argv.slice(2);
 const caseFlag = args.indexOf("--case");
 const requestedCase = caseFlag === -1 ? "all" : args[caseFlag + 1];
@@ -237,6 +254,7 @@ function settings(exclude) {
 		packages: [pluginDir],
 	};
 	if (exclude) value.extensionNodeFallbackExclude = exclude;
+	if (windowsBash) value.shellPath = windowsBash;
 	return `${JSON.stringify(value, null, 2)}\n`;
 }
 
