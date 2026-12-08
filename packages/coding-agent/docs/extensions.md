@@ -1834,6 +1834,8 @@ mode and would not execute if sent via `prompt`.
 
 Register a custom TUI renderer for custom messages with your `customType`. Custom messages are created with `pi.sendMessage()` and participate in LLM context. See [Custom UI](#custom-ui).
 
+In fullscreen, a renderer can set `canExpand: false` on the component it returns when that message looks the same in both states. Pi then skips the outer expand/collapse action without calling the renderer again. Omit the field to retain the default action. This does not prevent revealing a hidden message (`display: false`) or handling clicks inside the returned component.
+
 ### pi.registerMarkdownTransformer(transformer, options?)
 
 Register a transformer for Markdown before Pi renders it in interactive mode. Transformers run in extension load order, and each transformer receives the Markdown returned by the previous transformer. After the chain finishes, Pi renders the transformed content with its built-in renderer.
