@@ -19,7 +19,7 @@ import {
 	watchFile,
 	writeFileSync,
 } from "node:fs";
-import { delimiter, join, resolve, sep } from "node:path";
+import { delimiter, join, resolve, sep, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const usage = `Usage: node scripts/e2e-extension-node-fallback.mjs <standalone-pi> <fresh-receipt-dir> [--case positive|mcp-excluded|plugin-excluded|real-node|intercom|all]
@@ -217,7 +217,8 @@ function stagePlugin(name) {
 }
 
 const pluginDir = stagePlugin("acceptance");
-const pluginIdentity = `local:${pluginDir}`;
+// Package identity lowercases Windows paths. A raw path does not match, so the exclusion never applies.
+const pluginIdentity = `local:${process.platform === "win32" ? win32.resolve(pluginDir).toLowerCase() : resolve(pluginDir)}`;
 
 // The fallback must never rewrite the externally prepared plugin: snapshot file digests once at staging.
 function treeDigests(dir) {
