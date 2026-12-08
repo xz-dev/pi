@@ -19,7 +19,7 @@ import {
 	watchFile,
 	writeFileSync,
 } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { delimiter, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const usage = `Usage: node scripts/e2e-extension-node-fallback.mjs <standalone-pi> <fresh-receipt-dir> [--case positive|mcp-excluded|plugin-excluded|real-node|intercom|all]
@@ -91,6 +91,12 @@ const hash = (file) => createHash("sha256").update(readFileSync(file)).digest("h
 const receipt = { complete: false, entry, entrySha256: hash(entry), platform: process.platform, architecture: process.arch, checks: [] };
 const save = () => writeFileSync(join(root, "receipt.json"), `${JSON.stringify(receipt, null, 2)}\n`);
 save();
+
+function pathHasLauncherDir(pathValue) {
+	// The evidence directory is named extension-node-fallback-evidence and is on PATH on purpose.
+	// Only an actual launcher path component counts as a leak.
+	return pathValue.split(delimiter).some((entry) => entry.split(/[/\\]/).includes("extension-node-fallback"));
+}
 
 function runPi(label, args, options = {}) {
 	return new Promise((resolveRun, rejectRun) => {
@@ -285,7 +291,7 @@ async function positiveCase() {
 	// built-in bash execution path must still have no node, no launcher on PATH, and no Bun mode.
 	const sessionStart = readJson(join(outDir, "session-start.json"));
 	assert.equal(sessionStart.hostBunBeBun, null, "host process inherited BUN_BE_BUN");
-	assert.ok(!sessionStart.hostPath.includes("extension-node-fallback"), `launcher directory leaked into host PATH: ${sessionStart.hostPath}`);
+	assert.ok(!pathHasLauncherDir(sessionStart.hostPath), `launcher directory leaked into host PATH: ${sessionStart.hostPath}`);
 	const interleaveLine = result.stdout
 		.split("\n")
 		.filter((line) => line.includes('"id":"bash-interleave"') && line.includes('"command":"bash"'))
@@ -296,7 +302,7 @@ async function positiveCase() {
 	assert.match(interleaveOutput, /node-exit=(127|1)\b/, `built-in bash found node in the fallback session: ${interleaveOutput}`);
 	const pathMatch = interleaveOutput.match(/interleave-path=(.*)/);
 	assert.ok(pathMatch, `no interleave-path in output: ${interleaveOutput}`);
-	assert.ok(!pathMatch[1].includes("extension-node-fallback"), `launcher directory leaked into built-in bash PATH: ${pathMatch[1]}`);
+	assert.ok(!pathHasLauncherDir(pathMatch[1]), `launcher directory leaked into built-in bash PATH: ${pathMatch[1]}`);
 	assert.match(interleaveOutput, /interleave-bunmode=unset/, `built-in bash inherited BUN_BE_BUN: ${interleaveOutput}`);
 	// Agent-driven negative control: the model's own bash tool call ran in this same session.
 	const agentBashText = JSON.stringify(observed.bashToolResult ?? {});
