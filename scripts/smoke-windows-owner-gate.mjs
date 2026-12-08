@@ -10,6 +10,8 @@ export const WINDOWS_OWNER_GATE_SOURCES = [
 	"package.json",
 	"src/config.ts",
 	"src/core/exec.ts",
+	"src/core/extension-node-fallback-env.ts",
+	"src/core/extensions/node-fallback-owner.ts",
 	"src/core/process-ownership.ts",
 	"src/core/process-registry.ts",
 	"src/core/tools/owned-exec.ts",
