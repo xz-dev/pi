@@ -47,10 +47,9 @@ import type {
 	ToolDefinition,
 	ToolNamespace,
 	ToolRendererResolver,
-	ToolRenderers,
-	UsageRecord,
 } from "./types.ts";
 import { installExtensionNodeFallbackBunPlugin } from "./node-fallback-bun-plugin.ts";
+import type { ToolRenderers } from "./types.ts";
 import {
 	bindExtensionNodeFallbackCallback,
 	type ExtensionNodeFallbackOwner,
