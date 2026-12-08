@@ -47,6 +47,7 @@ import type {
 	ToolDefinition,
 	ToolNamespace,
 	ToolRendererResolver,
+	ToolRenderers,
 	UsageRecord,
 } from "./types.ts";
 import { installExtensionNodeFallbackBunPlugin } from "./node-fallback-bun-plugin.ts";
@@ -432,12 +433,19 @@ function createExtensionAPI(
 			extension.toolRenderers ??= [];
 			extension.toolRenderers.push(
 				ownedCallback((toolName, next) => {
-					const renderers = resolver(toolName, next);
+					let passed: ToolRenderers | undefined;
+					const renderers = resolver(toolName, () => {
+						passed = next();
+						return passed;
+					});
 					if (!renderers) return renderers;
+					// A passthrough of the next resolver's functions must stay identical.
+					const keep = <Fn extends (...args: never[]) => unknown>(fn: Fn | undefined, base: Fn | undefined) =>
+						fn && fn !== base ? ownedCallback(fn) : fn;
 					return {
 						...(renderers.renderShell ? { renderShell: renderers.renderShell } : {}),
-						...(renderers.renderCall ? { renderCall: ownedCallback(renderers.renderCall) } : {}),
-						...(renderers.renderResult ? { renderResult: ownedCallback(renderers.renderResult) } : {}),
+						...(renderers.renderCall ? { renderCall: keep(renderers.renderCall, passed?.renderCall) } : {}),
+						...(renderers.renderResult ? { renderResult: keep(renderers.renderResult, passed?.renderResult) } : {}),
 					};
 				}) as ToolRendererResolver,
 			);
