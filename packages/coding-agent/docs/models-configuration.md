@@ -163,6 +163,7 @@ Also applies to `azure-openai-responses` and `openai-codex-responses`.
 | `supportsMidConvoEffort` | boolean | `false` | Whether thinking level changes are sent as configuration_update input items instead of changing reasoning.effort, so a change keeps the prompt cache. Used by the openai-responses and openai-codex-responses APIs, and ignored with Sign in with ChatGPT on the openai provider. |
 | `supportsMaxOutputTokens` | boolean | `true` | Whether the provider accepts max_output_tokens. Some Codex-protocol gateways reject it. |
 | `supportsTemperature` | `boolean \| "effort-none"` | `true` | Whether the model accepts the temperature request field. When false, temperature is omitted. "effort-none" sends it only when the request's reasoning effort is none, as OpenAI GPT-5.1+ and GPT-6 models require, and not when the request sends no effort. The generated catalog sets "effort-none" for OpenAI GPT-5.1+ and GPT-6 models, and false for the first GPT-5 models and o-series models. Ignored by openai-codex-responses, which never sends temperature because the ChatGPT Codex backend rejects it. |
+| `supportsResponseCheckpoints` | boolean | `false` | Whether the endpoint provides durable, persistent response state for previous_response_id continuation (store:true hydration across connections). Only used by responseCheckpointMode 'auto' (skips an explicit false) and 'declared' (requires true, or the official OpenAI Responses WebSocket service); the default 'always' mode tries checkpoints regardless. |
 
 ### `anthropic-messages`
 
