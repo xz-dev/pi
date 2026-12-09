@@ -138,6 +138,24 @@ export interface ExtensionWidgetOptions {
 /** Raw terminal input listener for extensions. */
 export type TerminalInputHandler = (data: string) => { consume?: boolean; data?: string } | undefined;
 
+/** `app.interrupt` reached the focused main editor while the agent was idle. */
+export interface IdleInterruptEvent {
+	/** The action that matched. The terminal bytes are `data`. */
+	keybinding: "app.interrupt";
+	/** Terminal data that matched `app.interrupt` through the active keybindings. */
+	data: string;
+}
+
+/**
+ * `{ action: "handled" }` suppresses the default idle behavior for this key:
+ * double-Escape opens the session tree or fork selector on an empty editor.
+ */
+export type IdleInterruptResult = { action: "handled" };
+
+/** Synchronous. The key path decides the default idle behavior before it returns. */
+// biome-ignore lint/suspicious/noConfusingVoidType: bare return means the listener did not handle the key
+export type IdleInterruptHandler = (event: IdleInterruptEvent) => IdleInterruptResult | void;
+
 /** Working indicator configuration for the interactive streaming loader. */
 export interface WorkingIndicatorOptions {
 	/** Animation frames. Use an empty array to hide the indicator entirely. Custom frames are rendered verbatim. */
@@ -262,6 +280,27 @@ export interface ExtensionUIContext {
 
 	/** Get the current text from the core input editor. */
 	getEditorText(): string;
+
+	/**
+	 * Subscribe to Pi's interrupt action when it reaches the focused main editor
+	 * while the agent is idle. Interactive mode only; RPC, print, and JSON return
+	 * an unsubscribe function that never fires. Returns an unsubscribe function.
+	 *
+	 * The key must resolve to `app.interrupt` through the active keybindings.
+	 * Escape is the default; a user binding is honored and raw Escape is not special.
+	 * Not delivered when an overlay, selector, or dialog has focus, when autocomplete
+	 * consumes the key, or when the editor is leaving bash mode. A streaming turn,
+	 * a running `!` command, compaction, retry, and branch summary still abort and
+	 * do not notify listeners.
+	 *
+	 * Every listener runs. Return `{ action: "handled" }` to suppress the default
+	 * idle behavior (double-Escape tree or fork on an empty editor, from
+	 * `doubleEscapeAction`). Returning nothing leaves that behavior in place.
+	 * Editor text is not cleared either way.
+	 *
+	 * Feature-detect with `typeof ctx.ui.onIdleInterrupt === "function"`.
+	 */
+	onIdleInterrupt(handler: IdleInterruptHandler): () => void;
 
 	/** Show a multi-line editor for text editing. */
 	editor(title: string, prefill?: string): Promise<string | undefined>;
