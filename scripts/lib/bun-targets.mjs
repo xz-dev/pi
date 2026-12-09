@@ -122,6 +122,7 @@ function target({ id, bunTarget, os, arch, libc, cpu, runner, buildRunner = runn
 			"help",
 			"list-models",
 			"extension-sdk",
+			"codemode",
 			...(PROCESS_OWNER_ENABLED ? ["owner-lifecycle"] : []),
 			os === "windows" ? "tui-pseudoconsole" : "tui-pseudoterminal",
 			"resource-materialization",
