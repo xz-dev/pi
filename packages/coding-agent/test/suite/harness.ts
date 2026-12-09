@@ -93,6 +93,7 @@ export function createTestUiContext(overrides: Partial<ExtensionUIContext> = {})
 		pasteToEditor: () => {},
 		setEditorText: () => {},
 		getEditorText: () => "",
+		onIdleInterrupt: () => () => {},
 		editor: async () => undefined,
 		addAutocompleteProvider: () => {},
 		setEditorComponent: () => {},
