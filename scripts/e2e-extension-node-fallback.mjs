@@ -691,7 +691,8 @@ import { delimiter, join } from "node:path";
 const work = process.env.PI_AUTO_WORK;
 const nodeDir = process.env.PI_AUTO_NODE_DIR;
 const fakeBun = process.env.PI_AUTO_FAKE_BUN;
-const shim = process.env.PI_EXTENSION_NODE_TOOLCHAIN_SHIM_DIR;
+const shim = (process.env.PATH || "").split(delimiter).find((entry) => entry.split(/[/\\\\]/).includes("extension-node-fallback"));
+if (!shim) throw new Error("toolchain shim is not on PATH");
 mkdirSync(work, { recursive: true });
 
 function script(lines) {
