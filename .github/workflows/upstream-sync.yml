@@ -113,6 +113,7 @@ jobs:
             +refs/heads/patch/long-turn-runner:refs/remotes/origin/patch/long-turn-runner \
             +refs/heads/patch/process-ownership:refs/remotes/origin/patch/process-ownership \
             +refs/heads/patch/extension-node-fallback:refs/remotes/origin/patch/extension-node-fallback \
+            +refs/heads/patch/node-fallback-pi-fabric-compat:refs/remotes/origin/patch/node-fallback-pi-fabric-compat \
             +refs/heads/patch/bun-native-sdk-import:refs/remotes/origin/patch/bun-native-sdk-import \
             +refs/heads/patch/distribution-retry-defaults:refs/remotes/origin/patch/distribution-retry-defaults \
             +refs/heads/patch/distribution-default-settings:refs/remotes/origin/patch/distribution-default-settings \
@@ -184,6 +185,7 @@ jobs:
             long-turn-runner \
             process-ownership \
             extension-node-fallback \
+            node-fallback-pi-fabric-compat \
             bun-native-sdk-import \
             distribution-retry-defaults \
             distribution-default-settings \

@@ -2,27 +2,33 @@
 
 The xz-dev standalone build of Pi ships with an embedded Bun runtime and does not require Node.js. Many extensions and MCP servers were written for Node and start their helpers with a bare `node` command. On a machine without Node.js those calls fail with `Executable not found in $PATH: "node"` even though Pi itself runs fine.
 
-The Node fallback closes this gap: when an extension or a local MCP server that is attributed to an extension package spawns bare `node`, Pi transparently offers its own embedded Bun as the runtime. JavaScript that is compatible with Bun runs without any change to the extension.
+The Node fallback closes this gap. While an extension callback runs, and for child processes it spawns, Pi prepends a private toolchain directory so bare `node`, `npm`, `npx`, and `corepack` resolve to the bundled runtime. JavaScript that is compatible with Bun runs without any change to the extension. That includes CommonJS packages loaded with `require()` (for example `yaml` from an ESM extension) and dependencies of a `.js` extension entry, not only TypeScript entries.
+
+`node --version` and `process.versions.node` report Bun's Node-compatible version, which is Node 24 or newer. The shim does not set `process.versions.bun`, so a program that re-executes `node` when it sees Bun — pi-fabric's default `agents.run` runner is one — stays on this shim and does not need `PI_FABRIC_NODE_BINARY`. `process.execPath` inside the shim is still the Pi binary.
 
 ## What the fallback does and does not do
 
-- It applies only to **bare `node` lookups** inside extension-owned child processes. A real Node.js installation always wins: Pi's launcher directory is appended last on the child's `PATH`, never before the system paths.
+- The toolchain directory is **first on `PATH`** for an attributed extension callback and the processes it spawns, so it wins over a system Node. `npm` and `npx` run the real npm CLI (`npm@12.2.3`) on the bundled runtime; `corepack` runs `corepack@0.37.0` the same way. The first call downloads that CLI into Bun's cache.
+- Set `extensionNodeToolchain` to `"system"`, or export `PI_EXTENSION_NODE_TOOLCHAIN=system`, to append the directory instead. A real Node then wins, and the toolchain is only used when `node` is missing. `PI_EXTENSION_NODE_TOOLCHAIN=off` injects nothing.
 - It applies only to code attributed to an extension package or an extension-registered local MCP server. Pi's built-in Bash and PowerShell tools, the interactive `!` / `!!` shell, and everything the agent itself runs keep the original environment — they still fail to find `node` when there is no real Node, exactly as before.
 - It is a runtime compatibility mechanism. Pi never reinstalls extensions, never rewrites their `package.json`, lockfiles, or `node_modules` trees, and never migrates them between package managers. A local plugin whose dependencies were prepared outside Pi loads through its normal local entry without `pi install`, and that tree stays as it was.
 - It is not a full Node.js. Bun implements a large compatible subset, but native Node addons (`.node` binaries) and Node-specific behavior outside that subset still fail. Bun-specific incompatibilities are not masked or retried.
-- Explicit executable paths are never redirected. Only the bare command name `node` resolved through `PATH` is affected; a failing explicit path or a crashing real Node is never retried under Bun.
+- Explicit executable paths are never redirected. Only the bare command names resolved through `PATH` are affected.
 
 Remote MCP servers (HTTP transports) are unaffected: there is no local process to launch, and no launcher, `PATH`, or Bun-mode setting is ever sent to them.
 
 ## Settings
 
-The fallback is controlled by one setting in `settings.json`:
+The fallback is controlled by settings in `settings.json`:
 
 ```json
 {
-  "extensionNodeFallbackExclude": []
+  "extensionNodeFallbackExclude": [],
+  "extensionNodeToolchain": "fork"
 }
 ```
+
+`extensionNodeToolchain` is `"fork"` (prepend, the default) or `"system"` (append). The environment variable `PI_EXTENSION_NODE_TOOLCHAIN` overrides it for one process and also accepts `off`.
 
 The xz-dev distribution default is `[]` (fallback enabled for everything attributable). The list contains exclusions, not inclusions: every entry names something that must **not** use the fallback. A user-provided list replaces the default wholesale — entries are never merged across settings files beyond the normal user/project precedence.
 
@@ -72,7 +78,7 @@ Here `npm:pi-intercom` subprocesses and the two named MCP servers keep the origi
 
 ## Verifying what runs where
 
-Extension child processes that use the fallback still report their real identity: `process.execPath` is the Pi binary, `process.versions.bun` is set, and `process.versions.node` reports Bun's compatibility version. If an extension misbehaves, first check whether it is actually running under Bun — and if so, whether it also fails under a real Node.js installation. Problems that only appear under Bun belong to the Bun compatibility surface, not to Pi, and excluding the package is a valid workaround.
+Extension child processes that use the shim report `process.execPath` as the Pi binary, `process.versions.node` as Bun's Node-compatible version (24 or newer), and no `process.versions.bun`. `PI_EXTENSION_NODE_SHIM=1` is set only inside the shim. If an extension misbehaves, compare it with `PI_EXTENSION_NODE_TOOLCHAIN=system` on a machine that has Node. Problems that only appear under the shim belong to the Bun compatibility surface, not to Pi, and excluding the package is a valid workaround.
 
 ## Limits
 
