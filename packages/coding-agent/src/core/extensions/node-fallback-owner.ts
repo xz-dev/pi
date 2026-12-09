@@ -32,20 +32,31 @@ export function runWithExtensionNodeFallbackOwner<T>(owner: ExtensionNodeFallbac
 	return fallbackOwnerStorage.run(owner, () => {
 		const restore = enterExtensionNodeToolchainPath(owner.allowed);
 		try {
-			const result = callback();
-			// T covers both sync results and Promises. The signature cannot say which, and an awaited
-			// extension handler must keep the toolchain on PATH until that promise settles.
-			if (typeof result === "object" && result !== null && "then" in result && typeof result.then === "function") {
-				const settled = (result as Promise<unknown>).finally(restore);
-				return settled as T;
-			}
-			restore();
-			return result;
+			return keepToolchainUntilSettled(callback(), restore);
 		} catch (error) {
 			restore();
 			throw error;
 		}
 	});
+}
+
+/**
+ * T is a plain value or a Promise, and the signature cannot say which.
+ * The thenable check is on unknown because that is the only type this boundary has.
+ */
+function isPromise(value: unknown): value is Promise<unknown> {
+	if (typeof value !== "object" || value === null) return false;
+	if (!("then" in value) || typeof value.then !== "function") return false;
+	return "finally" in value && typeof value.finally === "function";
+}
+
+function keepToolchainUntilSettled<T>(result: T, restore: () => void): T {
+	if (!isPromise(result)) {
+		restore();
+		return result;
+	}
+	// Promise.finally is declared to return Promise<unknown>. In this branch T is that promise.
+	return result.finally(restore) as T;
 }
 
 /** Bind a host-invoked callback to the extension that registered it. */
