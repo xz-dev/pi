@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
 import {
 	chmodSync,
+	existsSync,
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	readlinkSync,
 	rmSync,
@@ -24,6 +26,9 @@ import {
 	decideAutoFallback,
 	discardProjectSnapshot,
 	isMutatingInvocation,
+	MANAGED_NODE_VERSION,
+	managedNodeBinary,
+	managedNodePackage,
 	packageJsonMtime,
 	recordActiveSnapshot,
 	restoreProjectSnapshot,
@@ -307,5 +312,150 @@ exit 0
 		const log = join(root, "auto.log");
 		appendToolchainDebugLog(log, "fallback npm key=app signature");
 		expect(readFileSync(log, "utf8")).toContain("fallback npm");
+	});
+
+	it("names the managed Node package per platform and never offers one on musl or FreeBSD", () => {
+		expect(managedNodePackage("linux", "x64", false)).toBe("node-linux-x64");
+		expect(managedNodePackage("linux", "arm64", false)).toBe("node-linux-arm64");
+		expect(managedNodePackage("darwin", "arm64", false)).toBe("node-darwin-arm64");
+		expect(managedNodePackage("win32", "x64", false)).toBe("node-win-x64");
+		expect(managedNodePackage("linux", "x64", true)).toBeUndefined();
+		expect(managedNodePackage("freebsd", "x64", false)).toBeUndefined();
+		expect(managedNodePackage("linux", "ia32", false)).toBeUndefined();
+		expect(managedNodeBinary("node-win-x64", "win32")).toContain("node.exe");
+		expect(MANAGED_NODE_VERSION).toMatch(/^24\.\d+\.\d+$/);
+	});
+
+	it("reruns on a managed Node when no real Node exists, even though Bun has no module.registerHooks", () => {
+		const decision = decideAutoFallback({
+			mode: "auto",
+			hasSystemNode: false,
+			canProvisionNode: true,
+			cacheHit: false,
+			stdin: "replayable",
+			snapshotSkipped: false,
+			exitCode: 1,
+			elapsedMs: 120,
+			signature: stderrMatchesBunIncompatibility("TypeError: module.registerHooks is not a function."),
+			windowMs: AUTO_FALLBACK_WINDOW_MS,
+		});
+		expect(decision).toBe("fallback");
+		expect(
+			decideAutoFallback({
+				mode: "auto",
+				hasSystemNode: false,
+				canProvisionNode: false,
+				cacheHit: false,
+				stdin: "replayable",
+				snapshotSkipped: false,
+				exitCode: 1,
+				elapsedMs: 120,
+				signature: true,
+				windowMs: AUTO_FALLBACK_WINDOW_MS,
+			}),
+		).toBe("bundled-direct");
+	});
+
+	describe.skipIf(
+		process.platform === "win32" || (existsSync("/lib") && readdirSync("/lib").some((n) => n.startsWith("ld-musl-"))),
+	)("managed Node provisioning", () => {
+		const pkg = managedNodePackage(process.platform, process.arch, false);
+
+		function setup(installScript: string) {
+			const root = tempDir();
+			const project = join(root, "app");
+			const empty = join(root, "empty");
+			const agent = join(root, "agent", "extension-node-toolchain");
+			mkdirSync(project);
+			mkdirSync(empty);
+			mkdirSync(agent, { recursive: true });
+			writeFileSync(join(project, "package.json"), '{"name":"app"}\n');
+			writeFileSync(join(project, "index.js"), "");
+			const bundled = join(root, "bundled.sh");
+			writeFileSync(
+				bundled,
+				[
+					"#!/bin/sh",
+					"PATH=/usr/bin:/bin",
+					'if [ "$1" = "install" ]; then',
+					installScript,
+					"fi",
+					'echo "bun-ran" >> "$BUN_RAN_LOG"',
+					'echo "TypeError: module.registerHooks is not a function. (In module.registerHooks)" >&2',
+					"exit 1",
+					"",
+				].join("\n"),
+			);
+			chmodSync(bundled, 0o755);
+			const supervisor = join(root, "auto-supervisor.mjs");
+			writeFileSync(supervisor, autoSupervisorSource());
+			const env = {
+				...process.env,
+				PATH: empty,
+				BUN_RAN_LOG: join(root, "bun-ran.log"),
+				PI_EXTENSION_NODE_TOOLCHAIN_SHIM_DIR: join(root, "missing-shim"),
+				PI_EXTENSION_NODE_TOOLCHAIN_CACHE: join(agent, "auto-cache.json"),
+				PI_EXTENSION_NODE_TOOLCHAIN_LOG: join(agent, "auto.log"),
+				PI_EXTENSION_NODE_BUNDLED_EXEC: bundled,
+				PI_EXTENSION_NODE_PRELOAD: "data:text/javascript,void%200",
+			};
+			const run = (extra: Record<string, string> = {}) =>
+				spawnSync(process.execPath, [supervisor, "node", "index.js"], {
+					cwd: project,
+					encoding: "utf8",
+					input: "",
+					env: { ...env, ...extra },
+				});
+			return {
+				root,
+				agent,
+				run,
+				bunRan: () => (existsSync(env.BUN_RAN_LOG) ? readFileSync(env.BUN_RAN_LOG, "utf8") : ""),
+			};
+		}
+
+		const goodInstall = [
+			`mkdir -p node_modules/${pkg}/bin`,
+			`printf '#!/bin/sh\\nif [ "$1" = "-p" ]; then echo function; else echo real-node "$@"; fi\\n' > node_modules/${pkg}/bin/node`,
+			`chmod +x node_modules/${pkg}/bin/node`,
+			"exit 0",
+		].join("\n");
+
+		it("downloads a real Node once, reruns the failed script on it, and remembers the choice", () => {
+			const { agent, run, bunRan } = setup(goodInstall);
+			const first = run();
+			expect(first.status, first.stderr).toBe(0);
+			expect(first.stdout.trim()).toBe("real-node index.js");
+			expect(readFileSync(join(agent, "real-node", "version"), "utf8").trim()).toBe(MANAGED_NODE_VERSION);
+			expect(readFileSync(join(agent, "auto.log"), "utf8")).toContain(
+				`provisioned node ${pkg}@${MANAGED_NODE_VERSION}`,
+			);
+			expect(bunRan().trim().split("\n")).toHaveLength(1);
+			const second = run();
+			expect(second.status, second.stderr).toBe(0);
+			expect(second.stdout.trim()).toBe("real-node index.js");
+			expect(bunRan().trim().split("\n")).toHaveLength(1);
+		});
+
+		it("keeps Bun's failure when downloads are disabled", () => {
+			const { agent, run } = setup(goodInstall);
+			const result = run({ PI_EXTENSION_NODE_TOOLCHAIN_DOWNLOAD: "0" });
+			expect(result.status).not.toBe(0);
+			expect(result.stderr).toContain("registerHooks is not a function");
+			expect(existsSync(join(agent, "real-node"))).toBe(false);
+		});
+
+		it("keeps Bun's failure and backs off for an hour when the download fails", () => {
+			const { agent, run, bunRan } = setup("echo offline >&2\nexit 1");
+			const first = run();
+			expect(first.status).not.toBe(0);
+			expect(first.stderr).toContain("registerHooks is not a function");
+			expect(readFileSync(join(agent, "auto.log"), "utf8")).toContain("provision-failed node");
+			expect(existsSync(join(agent, "real-node", "failed"))).toBe(true);
+			const second = run();
+			expect(second.status).not.toBe(0);
+			expect(bunRan().trim().split("\n")).toHaveLength(2);
+			expect(readFileSync(join(agent, "auto.log"), "utf8").match(/provision node/g)).toHaveLength(1);
+		});
 	});
 });
