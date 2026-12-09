@@ -115,6 +115,13 @@ hand-edit `bun.lock` to force a notification away: the lock records real
 constraints, and removing it can change the dependency set Pi is trying to
 preserve.
 
+One `pi update --extensions` also records every selected npm package in the
+Bun-managed install, including a package whose version is already current. If
+`package.json` does not declare it, or a text `bun.lock` exists and does not
+contain it, Pi asks Bun to add it before reporting the extensions as up to date.
+The result line is `npm:<name> merged into the Bun-managed install`. A copy
+newer than the registry is left unchanged, so this recording cannot downgrade it.
+
 Dependency availability checks do not modify installed plugins, dependency
 graphs or author locks, and do not run lifecycle scripts. For Bun registry
 dependencies, Pi copies only solver metadata into an owned temporary directory,
