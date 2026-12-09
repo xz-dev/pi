@@ -256,6 +256,11 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			return "";
 		},
 
+		onIdleInterrupt(): () => void {
+			// Idle interrupt is delivered only by the interactive editor.
+			return () => {};
+		},
+
 		async editor(title: string, prefill?: string): Promise<string | undefined> {
 			const id = crypto.randomUUID();
 			return new Promise((resolve, reject) => {
