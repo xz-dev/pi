@@ -662,7 +662,7 @@ async function autoCase() {
 		);
 		writeFileSync(
 			fakeBun,
-			"@echo off\r\nif \"%PI_FAKE_BUN%\"==\"signature\" (\r\n  if not exist node_modules mkdir node_modules\r\n  if exist node_modules\\pkg\\manual.txt del /q node_modules\\pkg\\manual.txt\r\n  echo bun> node_modules\\from-bun.txt\r\n  echo require() async module \"x\" is unsupported 1>&2\r\n  exit /b 1\r\n)\r\necho plain failure 1>&2\r\nif not exist node_modules mkdir node_modules\r\necho bun-kept> node_modules\\from-bun.txt\r\nexit /b 1\r\n",
+			"@echo off\r\nif \"%PI_FAKE_BUN%\"==\"signature\" (\r\n  if not exist node_modules mkdir node_modules\r\n  if exist node_modules\\pkg\\manual.txt del /q node_modules\\pkg\\manual.txt\r\n  echo bun> node_modules\\from-bun.txt\r\n  echo require() async module \"x\" is unsupported 1>&2\r\n  exit /b 1\r\n)\r\necho plain failure 1>&2\r\nif not exist node_modules mkdir node_modules\r\nif exist node_modules\\pkg\\manual.txt del /q node_modules\\pkg\\manual.txt\r\necho bun-kept> node_modules\\from-bun.txt\r\nexit /b 1\r\n",
 		);
 	} else {
 		writeFileSync(
@@ -671,7 +671,7 @@ async function autoCase() {
 		);
 		writeFileSync(
 			fakeBun,
-			"#!/bin/sh\nif [ \"$PI_FAKE_BUN\" = signature ]; then\n  mkdir -p node_modules\n  rm -f node_modules/pkg/manual.txt\n  printf '%s\\n' bun > node_modules/from-bun.txt\n  echo 'require() async module \"x\" is unsupported' >&2\n  exit 1\nfi\nmkdir -p node_modules\nprintf '%s\\n' bun-kept > node_modules/from-bun.txt\necho plain failure >&2\nexit 1\n",
+			"#!/bin/sh\nif [ \"$PI_FAKE_BUN\" = signature ]; then\n  mkdir -p node_modules\n  rm -f node_modules/pkg/manual.txt\n  printf '%s\\n' bun > node_modules/from-bun.txt\n  echo 'require() async module \"x\" is unsupported' >&2\n  exit 1\nfi\nmkdir -p node_modules\nrm -f node_modules/pkg/manual.txt\nprintf '%s\\n' bun-kept > node_modules/from-bun.txt\necho plain failure >&2\nexit 1\n",
 		);
 		chmodSync(fakeNpm, 0o755);
 		chmodSync(fakeBun, 0o755);
