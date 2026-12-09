@@ -591,7 +591,7 @@ function findNpmCli() {
 	return undefined;
 }
 function logLine(text) {
-	const file = process.env.PI_EXTENSION_NODE_TOOLCHAIN_LOG;
+	const file = process.env.PI_EXTENSION_NODE_TOOLCHAIN_LOG || (process.env.PI_CODING_AGENT_DIR ? path.join(process.env.PI_CODING_AGENT_DIR, "extension-node-toolchain", "auto.log") : "");
 	if (!file) return;
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	fs.appendFileSync(file, text + "\\n");
