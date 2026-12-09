@@ -667,10 +667,10 @@ export class InteractiveMode {
 	private pendingBashComponents: BashExecutionComponent[] = [];
 
 	// Auto-compaction state
-	private autoCompactionEscapeHandler?: (data?: string) => void;
+	private autoCompactionEscapeHandler?: () => void;
 
 	// Auto-retry state
-	private retryEscapeHandler?: (data?: string) => void;
+	private retryEscapeHandler?: () => void;
 
 	// Messages queued while compaction is running
 	private compactionQueuedMessages: CompactionQueuedMessage[] = [];
@@ -708,6 +708,8 @@ export class InteractiveMode {
 	}>();
 	/** Idle `app.interrupt` listeners. Not a raw terminal listener: focus routing runs first. */
 	private readonly idleInterruptHandlers = new Set<IdleInterruptHandler>();
+	/** Bytes of the `app.interrupt` key currently being handled. */
+	private pendingInterruptData = "";
 
 	// Extension widgets (components rendered above/below the editor)
 	private extensionWidgetsAbove = new Map<string, Component & { dispose?(): void }>();
@@ -3135,7 +3137,10 @@ export class InteractiveMode {
 			const customEditor = newEditor as unknown as Record<string, unknown>;
 			if ("actionHandlers" in customEditor && customEditor.actionHandlers instanceof Map) {
 				if (!customEditor.onEscape) {
-					customEditor.onEscape = (data?: string) => this.defaultEditor.onEscape?.(data);
+					customEditor.onEscape = () => this.defaultEditor.onEscape?.();
+				}
+				if (!customEditor.onBeforeInterrupt) {
+					customEditor.onBeforeInterrupt = (data: string) => this.defaultEditor.onBeforeInterrupt?.(data);
 				}
 				if (!customEditor.onCtrlD) {
 					customEditor.onCtrlD = () => this.defaultEditor.onCtrlD?.();
@@ -3332,7 +3337,11 @@ export class InteractiveMode {
 	private setupKeyHandlers(): void {
 		// Set up handlers on defaultEditor - they use this.editor for text access
 		// so they work correctly regardless of which editor is active
-		this.defaultEditor.onEscape = (data?: string) => {
+		this.pendingInterruptData = "";
+		this.defaultEditor.onBeforeInterrupt = (data) => {
+			this.pendingInterruptData = data;
+		};
+		this.defaultEditor.onEscape = () => {
 			if (this.session.isStreaming) {
 				this.restoreQueuedMessagesToEditor({ abort: true });
 			} else if (this.session.isBashRunning) {
@@ -3341,7 +3350,7 @@ export class InteractiveMode {
 				this.editor.setText("");
 				this.isBashMode = false;
 				this.updateEditorBorderColor();
-			} else if (!this.dispatchIdleInterrupt(data ?? "") && !this.editor.getText().trim()) {
+			} else if (!this.dispatchIdleInterrupt(this.pendingInterruptData) && !this.editor.getText().trim()) {
 				// Double-escape with empty editor triggers /tree, /fork, or nothing based on setting
 				const action = this.settingsManager.getDoubleEscapeAction();
 				if (action !== "none") {
