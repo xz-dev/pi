@@ -16,7 +16,7 @@
 
 ## 4. 发行验收与回退说明
 
-- [ ] 4.1 对 Linux、macOS 和 Windows 的独立产物验证无外部 Node 的插件/MCP/内置 shell 正反例；对 PATH 有真实 Node 和不具备内嵌 Bun 的宿主验证原行为。加入已在 Pi 之外准备好依赖的本地插件：通过正常本地入口加载，不运行 `pi install`，确认子进程工作且插件清单、锁文件与安装树未被改写。保留现有双包 install/update/reload/remove 与 native child 验收，并单独验证官方未改造 Intercom 的健康握手、RPC 及退出清理，不用测试专用 Node 替身当作发布验收。
+- [x] 4.1 对 Linux、macOS 和 Windows 的独立产物验证无外部 Node 的插件/MCP/内置 shell 正反例；对 PATH 有真实 Node 和不具备内嵌 Bun 的宿主验证原行为。加入已在 Pi 之外准备好依赖的本地插件：通过正常本地入口加载，不运行 `pi install`，确认子进程工作且插件清单、锁文件与安装树未被改写。保留现有双包 install/update/reload/remove 与 native child 验收，并单独验证官方未改造 Intercom 的健康握手、RPC 及退出清理，不用测试专用 Node 替身当作发布验收。
 - [x] 4.2 更新用户设置及 MCP 文档，给出单包、单服务、全部服务和全局关闭示例。运行相关定向测试、`npm run check` 与 `openspec validate add-extension-node-fallback --strict`；默认发行启用以真实产物验收通过为前提，回滚仅需恢复 `["*"]`。
 
 ## 验证记录
