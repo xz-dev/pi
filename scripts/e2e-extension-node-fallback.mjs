@@ -771,7 +771,8 @@ const npmKeep = run("npm", ["install"], {
 npmKeep.tree = tree(npmKeepDir);
 const leftovers = readdirSync(work).filter((name) => name.startsWith(".pi-node-toolchain-snap-"));
 let log = "";
-try { log = readFileSync(process.env.PI_EXTENSION_NODE_TOOLCHAIN_LOG, "utf8"); } catch { log = ""; }
+const logFile = process.env.PI_EXTENSION_NODE_TOOLCHAIN_LOG || join(process.env.PI_CODING_AGENT_DIR || "", "extension-node-toolchain", "auto.log");
+try { log = readFileSync(logFile, "utf8"); } catch { log = ""; }
 console.error("AUTO_JSON " + JSON.stringify({ signature, plain, noNode, npmFallback, npmKeep, leftovers, log }));
 `,
 	);
