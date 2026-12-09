@@ -1514,20 +1514,18 @@ export class DefaultPackageManager implements PackageManager {
 		const names = new Set<string>();
 		const manifestPath = join(installRoot, "package.json");
 		if (!existsSync(manifestPath)) return names;
-		try {
-			const manifest = JSON.parse(stripBom(readFileSync(manifestPath, "utf8"))) as {
-				dependencies?: Record<string, unknown>;
-				devDependencies?: Record<string, unknown>;
-				optionalDependencies?: Record<string, unknown>;
-			};
-			for (const dependencies of [manifest.dependencies, manifest.devDependencies, manifest.optionalDependencies]) {
-				if (!dependencies || typeof dependencies !== "object" || Array.isArray(dependencies)) continue;
-				for (const [name, value] of Object.entries(dependencies)) {
-					if (typeof value === "string") names.add(name);
-				}
+		// A present manifest that does not parse must reject the update. Swallowing it
+		// looks like "nothing declared" and the install path would replace the file.
+		const manifest = JSON.parse(stripBom(readFileSync(manifestPath, "utf8"))) as {
+			dependencies?: Record<string, unknown>;
+			devDependencies?: Record<string, unknown>;
+			optionalDependencies?: Record<string, unknown>;
+		};
+		for (const dependencies of [manifest.dependencies, manifest.devDependencies, manifest.optionalDependencies]) {
+			if (!dependencies || typeof dependencies !== "object" || Array.isArray(dependencies)) continue;
+			for (const [name, value] of Object.entries(dependencies)) {
+				if (typeof value === "string") names.add(name);
 			}
-		} catch {
-			// An unreadable manifest declares nothing, so the install path rewrites it.
 		}
 		return names;
 	}
