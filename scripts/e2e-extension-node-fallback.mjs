@@ -596,8 +596,8 @@ export default function () {
 		timeout: 180000,
 		env: { PI_TOOLCHAIN_PKG: pkg },
 	});
-	assert.match(result.stderr, /TOOL node status=0 out="v(\d+)\./, result.stderr);
-	const nodeMajor = Number(result.stderr.match(/TOOL node status=0 out="v(\d+)\./)?.[1]);
+	assert.match(result.stderr, /TOOL node status=0 out="v?(\d+)\./, result.stderr);
+	const nodeMajor = Number(result.stderr.match(/TOOL node status=0 out="v?(\d+)\./)?.[1]);
 	assert.ok(nodeMajor >= 24, result.stderr);
 	assert.match(result.stderr, /TOOL npm status=0 out="12\.2\.3"/, result.stderr);
 	assert.match(result.stderr, /TOOL npx status=0 out="1\.2\.3"/, result.stderr);
