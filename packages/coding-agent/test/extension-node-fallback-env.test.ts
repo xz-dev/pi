@@ -36,6 +36,7 @@ describe("extensionNodeChildEnv", () => {
 		vi.doMock("../src/config.ts", () => ({
 			getBinDir: () => binDir,
 			getPackageDir: () => packageDir,
+			getAgentDir: () => join(tempDir, "agent"),
 			isBunBinary,
 		}));
 		return import("../src/core/extension-node-fallback-env.ts");
@@ -134,7 +135,7 @@ describe("extensionNodeChildEnv", () => {
 		const components = pathValue(childEnv)?.split(delimiter) ?? [];
 		expect(components[0]).toBe("/real-node");
 		expect(components.at(-1)).toContain(join(binDir, "extension-node-fallback"));
-		setExtensionNodeToolchainMode("fork");
+		setExtensionNodeToolchainMode("auto");
 	});
 
 	it("omits the toolchain when PI_EXTENSION_NODE_TOOLCHAIN=off", async () => {
@@ -208,7 +209,7 @@ describe("extensionNodeChildEnv", () => {
 			expect(result.error).toBeUndefined();
 			expect(result.status).toBe(0);
 			expect(result.stdout).toBe("real node\n");
-			setExtensionNodeToolchainMode("fork");
+			setExtensionNodeToolchainMode("auto");
 		},
 	);
 
