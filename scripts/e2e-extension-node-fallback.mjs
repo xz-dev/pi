@@ -534,7 +534,13 @@ const expectedProbe = '{"sync":"NODE_OK","spawn":"NODE_OK","cjs":"NODE_OK","esm"
 
 async function compatCase() {
 	const compatDir = join(root, "plugins", "compat");
-	cpSync(join(fixtureRoot, "compat"), compatDir, { recursive: true });
+	cpSync(join(fixtureRoot, "compat"), compatDir, { recursive: true, filter: (source) => !source.includes(`${sep}vendor${sep}`) && !source.endsWith(`${sep}vendor`) });
+	const vendor = join(fixtureRoot, "compat", "vendor");
+	for (const name of readdirSync(vendor)) {
+		const destination = join(compatDir, "node_modules", name);
+		mkdirSync(join(compatDir, "node_modules"), { recursive: true });
+		cpSync(join(vendor, name), destination, { recursive: true });
+	}
 	for (const extension of ["index.js", "index.ts"]) {
 		writeFileSync(
 			join(compatDir, "package.json"),
