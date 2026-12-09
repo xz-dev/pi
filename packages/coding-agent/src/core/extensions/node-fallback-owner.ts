@@ -40,18 +40,10 @@ export function runWithExtensionNodeFallbackOwner<T>(owner: ExtensionNodeFallbac
 	});
 }
 
-/**
- * T is a plain value or a Promise, and the signature cannot say which.
- * The thenable check is on unknown because that is the only type this boundary has.
- */
-function isPromise(value: unknown): value is Promise<unknown> {
-	if (typeof value !== "object" || value === null) return false;
-	if (!("then" in value) || typeof value.then !== "function") return false;
-	return "finally" in value && typeof value.finally === "function";
-}
-
 function keepToolchainUntilSettled<T>(result: T, restore: () => void): T {
-	if (!isPromise(result)) {
+	// Async handlers return a native Promise. `instanceof` is the type guard: duck-typing
+	// `.then` would invoke a custom thenable's getter, which the lifecycle probe counts once.
+	if (!(result instanceof Promise)) {
 		restore();
 		return result;
 	}
