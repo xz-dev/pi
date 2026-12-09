@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { InMemoryCredentialStore } from "../src/auth/credential-store.ts";
 import { anthropicOAuth } from "../src/auth/oauth/anthropic.ts";
 import { githubCopilotOAuth } from "../src/auth/oauth/github-copilot.ts";
+import { createGoogleAiUltraOAuth } from "../src/auth/oauth/google-ai-ultra.ts";
 import { kimiCodingOAuth } from "../src/auth/oauth/kimi-coding.ts";
 import { registerBundledOAuthFlowLoaders } from "../src/auth/oauth/load.ts";
 import { metaOAuth } from "../src/auth/oauth/meta.ts";
@@ -28,6 +29,7 @@ import { githubCopilotProvider } from "../src/providers/github-copilot.ts";
 registerBundledOAuthFlowLoaders({
 	anthropic: () => anthropicOAuth,
 	githubCopilot: () => githubCopilotOAuth,
+	googleAiUltra: createGoogleAiUltraOAuth,
 	kimiCoding: () => kimiCodingOAuth,
 	meta: () => metaOAuth,
 	openaiChatGPT: () => openaiChatGPTOAuth,
