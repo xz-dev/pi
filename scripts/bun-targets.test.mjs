@@ -103,7 +103,7 @@ test("release compiler settings and smoke descriptors cover every target", () =>
 	}
 	assert.equal(SMOKE_LIMITS.coldVersionMs, 5000);
 	assert.equal(SMOKE_LIMITS.versionMs, 2500);
-	assert.ok(BUN_TARGETS.every(({ requiredCommands }) => requiredCommands.includes("bytecode") && requiredCommands.includes("cold-version") && requiredCommands.includes("version")));
+	assert.ok(BUN_TARGETS.every(({ requiredCommands }) => requiredCommands.includes("bytecode") && requiredCommands.includes("cold-version") && requiredCommands.includes("version") && requiredCommands.includes("codemode")));
 	const smoke = githubSmokeMatrix().include;
 	assert.deepEqual(smoke.map(({ target }) => target), EXPECTED.filter((id) => !id.startsWith("freebsd-")));
 	assert.ok(smoke.every(({ runner, executor }) => runner && ["native", "pinned-musl-container"].includes(executor)));
