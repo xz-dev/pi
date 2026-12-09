@@ -730,10 +730,11 @@ function bundledRuntime() {
 }
 function bundledArgs(command, args) {
 	const preload = process.env.PI_EXTENSION_NODE_PRELOAD;
+	// Bun 1.4.5 treats the token after --preload as a script, so x cannot follow it.
 	if (command === "node") return ["--preload", preload, ...args];
-	if (command === "npx") return ["--preload", preload, "x", "--bun", "-p", NPM_SPEC, "npx", ...args];
-	if (command === "corepack") return ["--preload", preload, "x", "--bun", COREPACK_SPEC, ...args];
-	return ["--preload", preload, "x", "--bun", NPM_SPEC, ...args];
+	if (command === "npx") return ["x", "--bun", "-p", NPM_SPEC, "npx", ...args];
+	if (command === "corepack") return ["x", "--bun", COREPACK_SPEC, ...args];
+	return ["x", "--bun", NPM_SPEC, ...args];
 }
 function systemLaunch(command, args, systemNode) {
 	const env = systemEnv();
