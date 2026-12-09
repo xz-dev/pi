@@ -83,7 +83,10 @@ describe("MCP Node fallback launch boundary", () => {
 			const serverSource = readFileSync(fixture, "utf8").replace('version: "1.0.0"', "Version_PLACEHOLDER");
 			writeFileSync(
 				join(fixtureDir, "server.mjs"),
-				serverSource.replace("Version_PLACEHOLDER", `version: process.versions.bun ? "bun" : "node"`),
+				serverSource.replace(
+					"Version_PLACEHOLDER",
+					`version: process.env.PI_EXTENSION_NODE_SHIM === "1" ? "bun" : "node"`,
+				),
 			);
 			const helperPath = join(fixtureDir, "helper.sh");
 			writeFileSync(helperPath, '#!/bin/sh\nexec node "$@"\n', { mode: 0o755 });
