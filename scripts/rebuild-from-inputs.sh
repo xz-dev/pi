@@ -154,6 +154,7 @@ PATCH_ORDER=(
 	chord-sync-test-timeout
 	preserve-tool-arguments-json
 	codemode-standalone-worker
+	idle-interrupt-hook
 	responses-background-replay
 	ws-retry-jitter
 	collapse-expanded-input

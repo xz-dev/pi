@@ -170,6 +170,11 @@ The same settings decide automatic backgrounding and explicit `long_turn`. Unset
 
 Interactive input, layout, selectors, thinking display, and startup screen.
 
+- Extensions can subscribe with `ctx.ui.onIdleInterrupt` when `app.interrupt` reaches the main editor while the agent is idle. The user's keybinding is honored. A focused overlay, open autocomplete, or bash mode does not notify. Return `{ action: "handled" }` to suppress double-Escape on an empty editor; otherwise that behavior stays. Feature-detect with `typeof ctx.ui.onIdleInterrupt === "function"`.
+  - Use case: Cancel a private idle decision without taking Escape away from `/model`, selectors, or the editor's own autocomplete.
+  - Limits: Streaming, a running `!` command, compaction, retry, and branch summary still abort and do not notify. RPC, print, and JSON expose the method and never call it. This is not `onUnconsumedTerminalInput`, which still delivers raw bytes the focused UI did not consume.
+  - Details: [Idle interrupt](../packages/coding-agent/docs/extensions.md#idle-interrupt)
+  - Patch branch: [`patch/idle-interrupt-hook`](https://github.com/xz-dev/pi/tree/patch/idle-interrupt-hook)
 - Slash-command completion works in two stages. Tab confirms the command name. Space or another Tab at the empty argument position opens the argument list if the command supplies candidates.
   - Use case: Browse `/ponytail` modes and actions without guessing the first letter.
   - Limits: Only commands with argument candidates show a list. Tab followed by Enter still runs a command without arguments, so `/model` keeps its model selector.
