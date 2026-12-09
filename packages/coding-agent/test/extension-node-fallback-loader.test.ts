@@ -34,8 +34,10 @@ vi.mock("../src/core/extension-node-fallback-env.ts", () => ({
 		const separator = process.platform === "win32" ? ";" : ":";
 		return { ...env, PATH: `${env.PATH}${separator}${fallbackEnvState.fallbackDir}` };
 	},
-	// The real helper is a no-op outside a compiled binary. Tests assert child-env calls, not PATH depth.
+	// The real helpers are no-ops outside a compiled binary. Tests assert child-env calls, not PATH depth.
 	enterExtensionNodeToolchainPath: () => () => {},
+	setExtensionNodeToolchainMode: () => {},
+	extensionNodeToolchainDirectory: () => undefined,
 }));
 
 async function waitForFile(path: string): Promise<void> {
