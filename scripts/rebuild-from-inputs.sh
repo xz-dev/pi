@@ -153,6 +153,7 @@ PATCH_ORDER=(
 	env-native-test-fixtures
 	chord-sync-test-timeout
 	preserve-tool-arguments-json
+	codemode-standalone-worker
 	responses-background-replay
 	ws-retry-jitter
 	collapse-expanded-input
@@ -166,7 +167,6 @@ PATCH_ORDER=(
 	distribution-default-settings
 	stabilize-extension-message-clicks
 	tui-unconsumed-input
-	codemode-standalone-worker
 )
 
 # Dependent chains: the descendant patch must keep the predecessor patch tip
