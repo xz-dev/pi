@@ -22,7 +22,7 @@ import {
 import { delimiter, join, resolve, sep, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const usage = `Usage: node scripts/e2e-extension-node-fallback.mjs <standalone-pi> <fresh-receipt-dir> [--case positive|mcp-excluded|plugin-excluded|real-node|compat|toolchain|fabric|intercom|all]
+const usage = `Usage: node scripts/e2e-extension-node-fallback.mjs <standalone-pi> <fresh-receipt-dir> [--case positive|mcp-excluded|plugin-excluded|real-node|compat|toolchain|auto|fabric|intercom|all]
 
 Runs offline product acceptance against a supplied standalone pi binary. The positive case omits
 extensionNodeFallbackExclude so the xz-dev distribution default is the value under test.
@@ -55,7 +55,7 @@ const caseFlag = args.indexOf("--case");
 const requestedCase = caseFlag === -1 ? "all" : args[caseFlag + 1];
 const positional = args.filter((_, index) => caseFlag === -1 || (index !== caseFlag && index !== caseFlag + 1));
 const [entryArg, receiptArg] = positional;
-if (!entryArg || !receiptArg || !["positive", "mcp-excluded", "plugin-excluded", "real-node", "compat", "toolchain", "fabric", "intercom", "all"].includes(requestedCase)) {
+if (!entryArg || !receiptArg || !["positive", "mcp-excluded", "plugin-excluded", "real-node", "compat", "toolchain", "auto", "fabric", "intercom", "all"].includes(requestedCase)) {
 	process.stderr.write(usage);
 	process.exit(2);
 }
@@ -649,6 +649,184 @@ export default async function () {
 	assert.doesNotMatch(result.stdout + result.stderr, /PI_FABRIC_NODE_BINARY is unset/, result.stderr);
 }
 
+async function autoCase() {
+	const nodeDir = join(root, "system-node");
+	mkdirSync(nodeDir);
+	symlinkSync(process.execPath, join(nodeDir, isWindows ? "node.exe" : "node"));
+	const fakeNpm = join(nodeDir, isWindows ? "npm.cmd" : "npm");
+	const fakeBun = join(root, isWindows ? "fake-bun.cmd" : "fake-bun.sh");
+	if (isWindows) {
+		writeFileSync(
+			fakeNpm,
+			"@echo off\r\nif not exist node_modules\\pkg mkdir node_modules\\pkg\r\necho edited by hand> node_modules\\pkg\\manual.txt\r\nif exist node_modules\\from-bun.txt del /q node_modules\\from-bun.txt\r\necho system-npm\r\nexit /b 0\r\n",
+		);
+		writeFileSync(
+			fakeBun,
+			"@echo off\r\nif \"%PI_FAKE_BUN%\"==\"signature\" (\r\n  if not exist node_modules mkdir node_modules\r\n  if exist node_modules\\pkg\\manual.txt del /q node_modules\\pkg\\manual.txt\r\n  echo bun> node_modules\\from-bun.txt\r\n  echo require() async module \"x\" is unsupported 1>&2\r\n  exit /b 1\r\n)\r\necho plain failure 1>&2\r\nif not exist node_modules mkdir node_modules\r\necho bun-kept> node_modules\\from-bun.txt\r\nexit /b 1\r\n",
+		);
+	} else {
+		writeFileSync(
+			fakeNpm,
+			"#!/bin/sh\nmkdir -p node_modules/pkg\nprintf '%s\\n' 'edited by hand' > node_modules/pkg/manual.txt\nrm -f node_modules/from-bun.txt\necho system-npm\nexit 0\n",
+		);
+		writeFileSync(
+			fakeBun,
+			"#!/bin/sh\nif [ \"$PI_FAKE_BUN\" = signature ]; then\n  mkdir -p node_modules\n  rm -f node_modules/pkg/manual.txt\n  printf '%s\\n' bun > node_modules/from-bun.txt\n  echo 'require() async module \"x\" is unsupported' >&2\n  exit 1\nfi\nmkdir -p node_modules\nprintf '%s\\n' bun-kept > node_modules/from-bun.txt\necho plain failure >&2\nexit 1\n",
+		);
+		chmodSync(fakeNpm, 0o755);
+		chmodSync(fakeBun, 0o755);
+	}
+	const ext = join(root, "plugins", "auto");
+	mkdirSync(ext, { recursive: true });
+	writeFileSync(
+		join(ext, "package.json"),
+		`${JSON.stringify({ name: "repro-auto", type: "module", pi: { extensions: ["./index.js"] } })}\n`,
+	);
+	writeFileSync(
+		join(ext, "index.js"),
+		`import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
+
+const work = process.env.PI_AUTO_WORK;
+const nodeDir = process.env.PI_AUTO_NODE_DIR;
+const fakeBun = process.env.PI_AUTO_FAKE_BUN;
+const shim = process.env.PI_EXTENSION_NODE_TOOLCHAIN_SHIM_DIR;
+mkdirSync(work, { recursive: true });
+
+function script(lines) {
+	return ["const fs = require('node:fs');", ...lines, ""].join("\\n");
+}
+
+function project(name) {
+	const dir = join(work, name);
+	mkdirSync(join(dir, "node_modules", "pkg"), { recursive: true });
+	writeFileSync(join(dir, "package.json"), "{\\"name\\":\\"" + name + "\\"}\\n");
+	writeFileSync(join(dir, "node_modules", "pkg", "manual.txt"), "edited by hand\\n");
+	return dir;
+}
+
+function run(cmd, args, options) {
+	const child = spawnSync(cmd, args, { encoding: "utf8", input: "", timeout: 60000, ...options });
+	return { status: child.status, stdout: child.stdout || "", stderr: child.stderr || "" };
+}
+
+const withNode = { env: { ...process.env, PATH: process.env.PATH + delimiter + nodeDir } };
+const sigDir = project("sig");
+const sigFile = join(sigDir, "run.js");
+writeFileSync(sigFile, script([
+	"fs.appendFileSync(process.env.PI_AUTO_RUNS, process.env.PI_EXTENSION_NODE_SHIM === '1' ? 'bun' : 'system');",
+	"fs.appendFileSync(process.env.PI_AUTO_RUNS, String.fromCharCode(10));",
+	"if (process.env.PI_EXTENSION_NODE_SHIM === '1') { console.error('require() async module is unsupported'); process.exit(1); }",
+	"console.log('from-node');",
+]));
+const sigRuns = join(sigDir, "runs.txt");
+const signature = run("node", [sigFile], { ...withNode, cwd: sigDir, env: { ...withNode.env, PI_AUTO_RUNS: sigRuns } });
+signature.runs = readFileSync(sigRuns, "utf8");
+
+const plainDir = project("plain");
+const plainFile = join(plainDir, "run.js");
+writeFileSync(plainFile, script([
+	"fs.appendFileSync(process.env.PI_AUTO_RUNS, process.env.PI_EXTENSION_NODE_SHIM === '1' ? 'bun' : 'system');",
+	"fs.appendFileSync(process.env.PI_AUTO_RUNS, String.fromCharCode(10));",
+	"console.error('plain failure');",
+	"process.exit(1);",
+]));
+const plainRuns = join(plainDir, "runs.txt");
+const plain = run("node", [plainFile], { ...withNode, cwd: plainDir, env: { ...withNode.env, PI_AUTO_RUNS: plainRuns } });
+plain.runs = readFileSync(plainRuns, "utf8");
+
+const noneDir = project("none");
+const noneFile = join(noneDir, "run.js");
+writeFileSync(noneFile, script([
+	"fs.appendFileSync(process.env.PI_AUTO_RUNS, process.env.PI_EXTENSION_NODE_SHIM === '1' ? 'bun' : 'system');",
+	"fs.appendFileSync(process.env.PI_AUTO_RUNS, String.fromCharCode(10));",
+	"if (process.env.PI_EXTENSION_NODE_SHIM === '1') { console.error('require() async module is unsupported'); process.exit(1); }",
+	"console.log('from-node');",
+]));
+const noneRuns = join(noneDir, "runs.txt");
+const noNode = run("node", [noneFile], { cwd: noneDir, env: { ...process.env, PATH: shim, PI_AUTO_RUNS: noneRuns } });
+noNode.runs = readFileSync(noneRuns, "utf8");
+
+function tree(dir) {
+	return {
+		manual: existsSync(join(dir, "node_modules", "pkg", "manual.txt")) ? readFileSync(join(dir, "node_modules", "pkg", "manual.txt"), "utf8") : null,
+		fromBun: existsSync(join(dir, "node_modules", "from-bun.txt")) ? readFileSync(join(dir, "node_modules", "from-bun.txt"), "utf8") : null,
+	};
+}
+
+const npmFallbackDir = project("npm-fallback");
+const npmFallback = run("npm", ["install"], {
+	cwd: npmFallbackDir,
+	env: { ...withNode.env, PI_FAKE_BUN: "signature", PI_EXTENSION_NODE_BUNDLED_EXEC: fakeBun },
+});
+npmFallback.tree = tree(npmFallbackDir);
+
+const npmKeepDir = project("npm-keep");
+const npmKeep = run("npm", ["install"], {
+	cwd: npmKeepDir,
+	env: { ...withNode.env, PI_FAKE_BUN: "plain", PI_EXTENSION_NODE_BUNDLED_EXEC: fakeBun },
+});
+npmKeep.tree = tree(npmKeepDir);
+const leftovers = readdirSync(work).filter((name) => name.startsWith(".pi-node-toolchain-snap-"));
+let log = "";
+try { log = readFileSync(process.env.PI_EXTENSION_NODE_TOOLCHAIN_LOG, "utf8"); } catch { log = ""; }
+console.error("AUTO_JSON " + JSON.stringify({ signature, plain, noNode, npmFallback, npmKeep, leftovers, log }));
+`,
+	);
+	writeFileSync(
+		join(env.PI_CODING_AGENT_DIR, "settings.json"),
+		`${JSON.stringify({ disableBuiltinPackages: true, packages: [ext] }, null, 2)}\n`,
+	);
+	const autoWork = join(root, "work", "auto");
+	const result = await runPi("auto", ["--mode", "rpc", "--no-session", "--no-skills", "--no-prompt-templates"], {
+		timeout: 180000,
+		env: {
+			PI_AUTO_WORK: autoWork,
+			PI_AUTO_NODE_DIR: nodeDir,
+			PI_AUTO_FAKE_BUN: fakeBun,
+			PI_EXTENSION_NODE_TOOLCHAIN: "auto",
+			PI_EXTENSION_NODE_TOOLCHAIN_WINDOW_MS: "20000",
+		},
+	});
+	const matched = result.stderr.match(/AUTO_JSON (\{.*\})/);
+	assert.ok(matched, `auto report missing\n${result.stderr}`);
+	const report = JSON.parse(matched[1]);
+	assert.equal(report.signature.status, 0, JSON.stringify(report.signature));
+	assert.equal(report.signature.stdout.trim(), "from-node");
+	assert.equal(report.signature.stderr.includes("is unsupported"), false, report.signature.stderr);
+	assert.equal(report.signature.runs, "bun\nsystem\n");
+	assert.equal(report.plain.status, 1, JSON.stringify(report.plain));
+	assert.equal(report.plain.runs, "bun\n");
+	assert.match(report.plain.stderr, /plain failure/);
+	assert.equal(report.noNode.status, 1, JSON.stringify(report.noNode));
+	assert.equal(report.noNode.runs, "bun\n");
+	assert.match(report.noNode.stderr, /is unsupported/);
+	assert.equal(report.noNode.stdout.includes("from-node"), false);
+	assert.equal(report.npmFallback.status, 0, JSON.stringify(report.npmFallback));
+	assert.equal(report.npmFallback.stdout.trim(), "system-npm");
+	assert.equal(report.npmFallback.stderr.includes("is unsupported"), false);
+	assert.equal(report.npmKeep.status, 1, JSON.stringify(report.npmKeep));
+	assert.equal(report.npmKeep.stdout.includes("system-npm"), false);
+	assert.match(report.npmKeep.stderr, /plain failure/);
+	assert.equal(report.npmKeep.tree.fromBun.replace(/\r\n/g, "\n"), "bun-kept\n");
+	assert.equal(report.npmKeep.tree.manual, null);
+	assert.deepEqual(report.leftovers, []);
+	assert.match(report.log, /fallback npm/);
+	assert.equal(report.npmFallback.stdout.includes("fallback npm"), false);
+	const clean = join(root, "npm-clean");
+	mkdirSync(join(clean, "node_modules", "pkg"), { recursive: true });
+	writeFileSync(join(clean, "package.json"), "{\"name\":\"app\"}\n");
+	writeFileSync(join(clean, "node_modules", "pkg", "manual.txt"), "edited by hand\n");
+	const cleanRun = spawnSync(fakeNpm, ["install"], { cwd: clean, encoding: "utf8" });
+	assert.equal(cleanRun.status, 0, cleanRun.stderr);
+	assert.equal(cleanRun.stdout.trim(), report.npmFallback.stdout.trim());
+	const cleanManual = readFileSync(join(clean, "node_modules", "pkg", "manual.txt"), "utf8");
+	assert.equal(report.npmFallback.tree.manual, cleanManual);
+	assert.equal(report.npmFallback.tree.fromBun, null);
+	assert.equal(existsSync(join(clean, "node_modules", "from-bun.txt")), false);
+}
+
 const cases = {
 	positive: positiveCase,
 	"mcp-excluded": mcpExcludedCase,
@@ -656,10 +834,11 @@ const cases = {
 	"real-node": realNodeCase,
 	compat: compatCase,
 	toolchain: toolchainCase,
+	auto: autoCase,
 	fabric: fabricCase,
 	intercom: intercomCase,
 };
-const selected = requestedCase === "all" ? ["positive", "mcp-excluded", "plugin-excluded", "compat", "toolchain"] : [requestedCase];
+const selected = requestedCase === "all" ? ["positive", "mcp-excluded", "plugin-excluded", "compat", "toolchain", "auto"] : [requestedCase];
 for (const name of selected) {
 	if (name !== "positive") {
 		// Each case writes its own receipts into the shared work directory; clear them between cases.
