@@ -33,14 +33,14 @@ Features:
 - Single executable, no Node.js needed (Bun JIT + precompiled bytecode)
 - [Nix installation](#nix) from fixed, authenticated Release archives
 - FreeBSD support
-- Resume interrupted work (`/retry`, eligible sessions also recover on startup)
+- Resume interrupted work (`/retry`, eligible sessions also recover on startup). A later model selection or extension `custom` state does not block a safe continuation
 - WebSocket recovery and incremental context for OpenAI Responses and Codex
 - [Response checkpoints](docs/downstream-changes.md#response-checkpoints) across reconnects and session restarts
 - Lossless [request-body compression](docs/request-compression.md) for model JSON posts and Responses WebSocket frames, with the active algorithm beside the protocol
-- [Process ownership](docs/downstream-changes.md#process-ownership) with [procward](https://github.com/xz-dev/procward): Pi stops owned process trees when their task or Pi exits. Cleanup is best effort on macOS. Use `process_list` and `process_kill` to manage tasks, or `--no-process-ownership` to opt out.
+- [Process ownership](docs/downstream-changes.md#process-ownership) with [procward](https://github.com/xz-dev/procward): Pi stops owned process trees when their task or Pi exits, and reaps an ordinary command's background jobs with that command. Cleanup is best effort on macOS. Use `process_list` and `process_kill` to manage tasks, or `--no-process-ownership` to opt out.
 - Custom fail-fast patterns for terminal gateway errors
 - Actual connection and request mode beside Working (`SSE`, `WS/full`, `WS/continuation`, or another reported protocol)
-- Detach long tool calls, keep chatting (`tool_task`)
+- Detach long tool calls, keep chatting (`tool_task`). Use `long_turn` only when the call must run asynchronously and is expected to take more than a minute; otherwise call the tool directly
 - [Session disk compression](docs/downstream-changes.md#session-disk-compression): sessions stay plain JSONL; `/session-disk-compression` helps set up transparent OS or filesystem compression
 - Optional background compaction: keep working while summarizing (`/settings`, off by default)
 - Thinking shown as one preview line (`Ctrl+T` to expand)
@@ -50,7 +50,9 @@ Features:
 - [Self-update and mirrors](docs/updating.md) (`pi update --self`, `--mirror`)
 - [Update retries](docs/updating.md#automatic-retries) with 3, 6 and 12 second waits
 - [Verified downloads](docs/updating.md#verification-backups-and-managed-installs) (Sigstore signatures)
-- Install extensions without npm or Node
+- [Install extensions without npm or Node](docs/extension-node-fallback.md), including a local plugin prepared outside Pi; its manifest, lock, and install tree stay unchanged
+- [Codemode in the standalone binary](docs/codemode-standalone.md): the worker is embedded, and every release target checks a script result with no source tree
+- [Distribution packages](docs/downstream-changes.md#distribution-defaults) stay off until personal settings set `enableBuiltinPackages` to `true`
 - [Update extension dependencies](docs/updating.md#extension-dependencies) (available only in builds containing `patch/plugin-dependency-updates`; older binaries lack dependency refresh): compatible registry updates and eligible Git HEAD/branch changes even when the extension itself has not changed; manager-specific limits apply
 - English locale for tools, keeps your UI language
 - Quieter startup screen
@@ -65,7 +67,7 @@ Features:
 Fixes:
 
 - [Discover slash-command arguments](docs/downstream-changes.md#tui-and-display) with Space or a second Tab, without typing a prefix
-- Esc now aborts stuck hooks and streams ([#6234](https://github.com/earendil-works/pi/issues/6234))
+- Esc aborts stuck hooks and streams ([#6234](https://github.com/earendil-works/pi/issues/6234)). A focused overlay, including Escape that closes it, gets the key first; extensions can watch what it did not consume
 - Provider errors stay visible during retries without fake tool failures
 - Selection panels fit small screens and phone keyboards
 - No wasted summary after a finished answer
@@ -145,7 +147,7 @@ Expand-Archive pi-<target>.zip -DestinationPath pi
 
 Download `pi-<target>.zip` from the exact `xz-v<VERSION>` Release instead of Latest, then extract and run it using the same commands above. Minimal Debian/Ubuntu images need `apt install unzip` first; `bsdtar -xf pi-<target>.zip` also works.
 
-Release assets include `SHA256SUMS` and GitHub build-provenance attestations for independent verification.
+Release assets include `SHA256SUMS`, `attestation-subjects.jsonl`, and `binary-acceptance.json` (all 14 targets). GitHub build-provenance attestations cover the archives. Scoop and Nix installs are channel-managed and refuse `pi update --self`.
 
 ### Install through a GitHub mirror
 

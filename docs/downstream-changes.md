@@ -48,18 +48,29 @@ commit has not changed.
 - Commands: `pi update --extensions`, `pi update <source>` and `pi update --all`. Bare `pi update` remains self-only; the existing notification distinguishes package, dependency and combined updates without installing them automatically.
 - Managers: npm/Bun cover direct and indirect registry dependencies and eligible Git HEAD/named branches in managed npm and Git-plugin roots, including Bun hoisted/isolated layouts. pnpm covers direct/indirect registry dependencies, but Git refresh is limited to direct, unaliased dependencies of Git-sourced extensions. Its default exotic-subdependency policy still blocks indirect Git, including managed npm-plugin paths; Pi does not disable it.
 - Limits: Exact dependency versions, Git SHAs/tags, effective author locks and shared constraints remain enforced. Pi-generated installation locks may refresh. Dependency-only planning skips unsupported refs/native locks, unsafe or unknown graphs, workspace/override contexts and bundled/author-locked subtrees rather than downgrade another instance or advertise an impossible update. Local development directories, development dependencies and host-provided peers are not maintained. Restart Pi after updating.
+- Bun-managed npm roots: one `pi update --extensions` records every selected npm package in `package.json` and, when a text `bun.lock` already exists, in that lock, even if the installed version is already current. The result line is `npm:<name> merged into the Bun-managed install`. A copy newer than the registry is left unchanged. If that `package.json` exists but is not valid JSON, the update rejects and does not rewrite the file.
 - Details: [Extension dependencies](updating.md#extension-dependencies)
 - Patch branch: [`patch/plugin-dependency-updates`](https://github.com/xz-dev/pi/tree/patch/plugin-dependency-updates)
+
+## Distribution defaults
+
+Ordinary fork defaults (terminal, retry word list, background compaction) come from the built-in JSON template. A user field replaces that field only. The template is not copied into `settings.json`.
+
+The distribution package list is off until personal `settings.json` sets `enableBuiltinPackages` to `true`. Unset and `false` do not install, load, or update those packages, and they do not delete an existing cache. Project settings and the template cannot turn the list on. `disableBuiltinPackages` is not the switch. Explicit user or project packages still load. With the list on, `disabledPackages` skips matching distribution entries, and `pi remove` of a distribution-only package records that source so it is not installed again. An explicit install of the same identity replaces the distribution entry for that package and does not inherit its filters.
+
+- Details: [spec](../openspec/specs/distribution-default-settings/spec.md)
+- Patch branch: [`patch/distribution-default-settings`](https://github.com/xz-dev/pi/tree/patch/distribution-default-settings)
 
 ## Retry and recovery
 
 Manual and automatic retry of interrupted work, plus transport-level recovery.
 
-- Continue from the nearest protocol-safe conversation boundary with `/retry` or RPC `retry`, preserving superseded history as an append-only sibling branch, retaining completed tool results, and synthesizing explicit unknown-outcome errors only for missing results without replaying old tool calls.
-  - Use case: Resume after Pi or its provider was interrupted, without replaying completed tool calls.
+- Continue from the nearest protocol-safe conversation boundary with `/retry` or RPC `retry`, preserving superseded history as an append-only sibling branch, retaining completed tool results, and synthesizing explicit unknown-outcome errors only for missing results without replaying old tool calls. Trailing `model_change` entries, or those interleaved with extension `custom` state, do not move that boundary. Pi keeps those records and continues with the model selected now. A finished reply, or an interrupted reply that was already unsafe, stays rejected for the same reason. Selecting a non-message entry explicitly is still rejected.
+  - Use case: Resume after Pi or its provider was interrupted, or after an extension records an unlock and selects the same or another model, without replaying completed tool calls or resending the prompt.
+  - Details: [spec](../openspec/specs/session-retry-recovery/spec.md)
   - Patch branch: [`patch/manual-retry`](https://github.com/xz-dev/pi/tree/patch/manual-retry)
-- Recover once on interactive cold startup, such as `pi -c` or `pi --session`, when an unfinished working run has a safe retryable conversation tail and no new input takes priority. Closed runs and sessions without run records remain manual-only; older run records derive working flags from their state. Pending recovery shows `This session will automatically run /retry shortly.`; otherwise idle retryable sessions show a dim `/retry` hint, clickable in fullscreen with `(click to run)`.
-  - Use case: Continue interrupted work after restarting Pi, or click the hint to retry manually without losing an editor draft.
+- Recover once on interactive cold startup, such as `pi -c` or `pi --session`, when an unfinished working run has a safe retryable conversation tail and no new input takes priority. `model_change` and extension `custom` entries appended on that same branch during shutdown or startup do not cancel the recovery or count as navigation. Closed runs and sessions without run records remain manual-only; older run records derive working flags from their state. An explicit abort stays manual: reopening does not auto-retry, and `/retry` still can. Pending recovery shows `This session will automatically run /retry shortly.`; otherwise idle retryable sessions show a dim `/retry` hint, clickable in fullscreen with `(click to run)`.
+  - Use case: Continue interrupted work after Ctrl-D, including when a watchdog wrote an unlock and a model selection, or click the hint to retry manually without losing an editor draft.
   - Limits: Explicit user cancellation, natural completion, and output-limit endings do not auto-recover; in-process `/resume` does not trigger recovery. New input takes priority, including during authentication. Esc or Ctrl+C cancels pending recovery durably, and startup navigation cannot redirect it to another branch. Runtime error-retry limits and backoff are unchanged. Concurrent writers to one session file and exactly-once external tool effects are not guaranteed.
   - Details: [Interrupted work](../packages/coding-agent/docs/sessions.md#retry-interrupted-work)
   - Patch branch: [`patch/cold-start-retry`](https://github.com/xz-dev/pi/tree/patch/cold-start-retry)
@@ -94,6 +105,9 @@ Manual and automatic retry of interrupted work, plus transport-level recovery.
 - [earendil-works/pi#6234](https://github.com/earendil-works/pi/issues/6234): make Esc abort recover from lifecycle hooks, extension hooks, provider setup, provider streams, or listener dispatch that never settle.
   - Use case: Recover control when Esc is pressed during a hook, provider setup, stream, or listener that does not settle.
   - Patch branch: [`patch/esc-abort`](https://github.com/xz-dev/pi/tree/patch/esc-abort)
+- Extensions can subscribe to terminal input the focused UI did not consume (`ctx.ui.onUnconsumedTerminalInput`). A focused overlay receives the key first, including Escape that closes it. Only what that UI does not consume is delivered. This is interactive input, not a second abort path.
+  - Use case: An extension reacts to a key that no overlay, editor, or selector took.
+  - Patch branch: [`patch/tui-unconsumed-input`](https://github.com/xz-dev/pi/tree/patch/tui-unconsumed-input)
 
 ## Response checkpoints
 
@@ -143,9 +157,13 @@ Pi owns every subprocess it starts and stops the whole tree, including `cmd &`, 
 
 ## Long-turn runner
 
-Run a built-in owned shell concurrently without leaving the Pi session. `long_turn` returns a task ID immediately; `tool_task` renews, lists, cancels, and returns retained output. Manual cancellation of an owned shell waits for native cleanup evidence rather than treating a signal as proof of cleanup.
+Run an allowed tool concurrently without leaving the Pi session. `long_turn` returns a task ID immediately; `tool_task` renews, lists, cancels, and returns retained output. Manual cancellation of an owned shell waits for native cleanup evidence rather than treating a signal as proof of cleanup.
 
-- Details: [Manage long-running tool calls](../packages/coding-agent/docs/usage.md#manage-long-running-tool-calls)
+The model-visible description says to use `long_turn` only when the target is allowed to run in the background, the call must be asynchronous, and it is expected to take more than one minute. Otherwise call the original tool. That is a choice hint, not a minimum runtime or a lease check. A call of about 60 seconds, or a longer call the model should wait on, stays direct.
+
+The same settings decide automatic backgrounding and explicit `long_turn`. Unset is the same as `disabledBackgroundToolCalls: []`. An explicit empty `backgroundToolCalls` object allows only the built-in shell names. Setting both lists is a configuration error. A background gateway cannot run a foreground-only child, and a child already running in the foreground is not moved to the background when an outer call later crosses the threshold.
+
+- Details: [Manage long-running tool calls](../packages/coding-agent/docs/usage.md#manage-long-running-tool-calls), [spec](../openspec/specs/long-turn-runner/spec.md)
 - Patch branch: [`patch/long-turn-runner`](https://github.com/xz-dev/pi/tree/patch/long-turn-runner)
 
 ## TUI and display
@@ -255,6 +273,9 @@ Extension tooling, skills, and subprocess environment.
 - Show awaited extension handlers exceeding `slowSyncHookThresholdMs` (plain-value handlers) or `slowAsyncHookThresholdMs` (promise-returning handlers) only in interactive TUI, with synchronous handlers in warning yellow and asynchronous handlers in default gray. During shutdown, show the current handler while waiting, clear fast handlers, and keep slow handlers on the terminal without writing timing diagnostics to session history, model context, RPC/print events, or disk. Both thresholds default to `-1` (disabled); set a value `>= 0` in `settings.json` to opt in.
   - Use case: Diagnose slow extension hooks without persisting diagnostic records.
   - Patch branch: [`patch/slow-hook-tui-only`](https://github.com/xz-dev/pi/tree/patch/slow-hook-tui-only)
+- Run codemode scripts from the standalone executable with no Pi source tree. The worker is loaded from the binary, not from `./src/extensions/codemode/worker.ts`. Publish acceptance runs that check on every target's built binary; a missing script result fails that target.
+  - Details: [Codemode in the standalone binary](codemode-standalone.md)
+  - Patch branch: [`patch/codemode-standalone-worker`](https://github.com/xz-dev/pi/tree/patch/codemode-standalone-worker)
 - Run extension and local-MCP bare `node` subprocesses on Pi's embedded Bun when the machine has no real Node.js. Attribution comes from the extension owner active at load and call time, not from how the package was installed; a private launcher directory is appended last on the child's `PATH` so a real Node always wins. Built-in Bash/PowerShell, interactive `!` / `!!` shells, and their subtrees keep the original environment. The distribution ships `extensionNodeFallbackExclude: []` (enabled); exclusions name packages by canonical identity (`npm:<name>`, `git:<host>/<path>`, `local:<path>`) or MCP servers (`mcp:<server>`, `mcp:*`), and `*` disables the whole feature.
   - Use case: Install and use extensions written for Node — such as brokers or MCP servers spawning `node` helpers — on a machine that has only the standalone Pi binary, without installing Node.js and without reinstalling or migrating the extension.
   - Limits: Bun compatibility, not full Node.js — native addons and Node-specific behavior outside Bun's subset still fail. Host-preloaded or unattributable modules keep original errors. Explicit executable paths are never redirected, and a failing real Node is never retried under Bun. Extension manifests, lockfiles, and install trees are never rewritten. Windows requires the packaged native launcher and fails closed without it.
@@ -285,6 +306,9 @@ Patches with no direct user-facing surface: test stability, fork CI plumbing, be
   - Patch branch: [`patch/quarantine-auth-storage-flake`](https://github.com/xz-dev/pi/tree/patch/quarantine-auth-storage-flake)
 - Bound and report startup benchmarks: emit synchronous startup stage/completion markers, exit benchmark runs without waiting on arbitrary handles, and bound fd/rg version probes.
   - Patch branch: [`patch/startup-benchmark-exit`](https://github.com/xz-dev/pi/tree/patch/startup-benchmark-exit)
+- macOS release jobs: a target that still builds natively builds and smokes in one macOS job; signed self-update stays a separate native job. Linux cross-build replaces the native build only after that target has its own passing native evidence. The acceptance record must match the executable inside the published ZIP. A DNS failure in one Darwin job is not a reason to skip the installed-extension check or to retry every failed publish job. Publish Runner Retry still reruns a release only when every failed job was a runner-acquisition cancellation.
+  - Details: [spec](../openspec/specs/macos-release-pipeline/spec.md)
+  - Branch: [`ci`](https://github.com/xz-dev/pi/tree/ci)
 
 The Esc and manual-retry patches share [`patch/agent-run-failure-seam`](https://github.com/xz-dev/pi/tree/patch/agent-run-failure-seam). Managed tool executions are integrated before those two patches, and `patch/esc-abort` carries the managed-execution abort drain. See [downstream maintenance](../MAINTAIN.md) for the current integration rules.
 
