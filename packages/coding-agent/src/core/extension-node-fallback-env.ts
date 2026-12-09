@@ -12,8 +12,9 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
-import { getBinDir, getPackageDir, isBunBinary } from "../config.ts";
+import { getAgentDir, getBinDir, getPackageDir, isBunBinary } from "../config.ts";
 import { pathsEqual } from "../utils/paths.ts";
+import { autoSupervisorSource } from "./extension-node-toolchain-auto.ts";
 
 const LAUNCHER_FORMAT_VERSION = 2;
 // Hide Bun from programs that re-exec `node` whenever process.versions.bun is set
@@ -26,9 +27,9 @@ const SHIM_ENV = "PI_EXTENSION_NODE_SHIM";
 const NPM_SPEC = "npm@12.2.3";
 const COREPACK_SPEC = "corepack@0.37.0";
 
-export type ExtensionNodeToolchainMode = "fork" | "system" | "off";
+export type ExtensionNodeToolchainMode = "auto" | "bundled" | "system" | "off";
 
-let configuredToolchainMode: ExtensionNodeToolchainMode = "fork";
+let configuredToolchainMode: ExtensionNodeToolchainMode = "auto";
 let toolchainDepth = 0;
 let savedToolchainPath: { key: string; value: string | undefined } | undefined;
 
@@ -37,10 +38,10 @@ export function setExtensionNodeToolchainMode(mode: ExtensionNodeToolchainMode):
 	configuredToolchainMode = mode;
 }
 
-/** Effective placement: `fork` prepends, `system` appends, `off` injects nothing. */
+/** Effective mode. `auto` and `bundled` prepend the shim; `system` appends it; `off` injects nothing. */
 export function extensionNodeToolchainMode(): ExtensionNodeToolchainMode {
 	const override = process.env[TOOLCHAIN_MODE_ENV];
-	if (override === "fork" || override === "system" || override === "off") return override;
+	if (override === "auto" || override === "bundled" || override === "system" || override === "off") return override;
 	return configuredToolchainMode;
 }
 
@@ -55,8 +56,8 @@ let launcherLocation: LauncherLocation | undefined;
 
 /**
  * Return `env` for an extension child, placing Pi's toolchain directory on PATH when allowed.
- * `fork` (the default) prepends it so the shim wins over a system Node. `system` appends it,
- * restoring the previous "real Node wins" order. `off` and excluded children only remove the directory.
+ * `auto` (the default) and `bundled` prepend it. `auto` may rerun a fast Bun incompatibility on a real Node.
+ * `system` appends the directory so a real Node wins. `off` and excluded children only remove the directory.
  */
 export function extensionNodeChildEnv(env: NodeJS.ProcessEnv, allowed: boolean): NodeJS.ProcessEnv {
 	if (!isBunBinary) return env;
@@ -85,8 +86,18 @@ export function extensionNodeChildEnv(env: NodeJS.ProcessEnv, allowed: boolean):
 		mode === "system"
 			? [...withoutLauncher, location.directory].join(delimiter)
 			: [location.directory, ...withoutLauncher].join(delimiter);
-	if (nextPath === pathValue) return env;
-	return { ...env, [pathKey]: nextPath };
+	const toolchainState = join(getAgentDir(), "extension-node-toolchain");
+	return {
+		...env,
+		[pathKey]: nextPath,
+		PI_EXTENSION_NODE_TOOLCHAIN_EFFECTIVE: mode,
+		PI_EXTENSION_NODE_TOOLCHAIN_SHIM_DIR: location.directory,
+		PI_EXTENSION_NODE_PRELOAD: CLEAR_BUN_MODE_PRELOAD,
+		PI_EXTENSION_NODE_NPM_SPEC: NPM_SPEC,
+		PI_EXTENSION_NODE_COREPACK_SPEC: COREPACK_SPEC,
+		PI_EXTENSION_NODE_TOOLCHAIN_CACHE: join(toolchainState, "auto-cache.json"),
+		PI_EXTENSION_NODE_TOOLCHAIN_LOG: join(toolchainState, "auto.log"),
+	};
 }
 
 /** Directory of the prepared toolchain, when this process is a compiled Pi binary. */
@@ -160,24 +171,29 @@ function prepareLauncherLocation(location: LauncherLocation): boolean {
 		} else {
 			const runtime = quotePosixShell(location.executablePath);
 			const preload = quotePosixShell(CLEAR_BUN_MODE_PRELOAD);
+			writeFileIfNeeded(join(location.directory, "auto-supervisor.mjs"), Buffer.from(autoSupervisorSource()), 0o600);
 			writeFileIfNeeded(
 				join(location.directory, "node"),
-				Buffer.from(makePosixNodeLauncher(runtime, preload)),
+				Buffer.from(makePosixNodeLauncher(runtime, preload, location.directory)),
 				0o700,
 			);
 			writeFileIfNeeded(
 				join(location.directory, "npm"),
-				Buffer.from(makePosixPackageLauncher(runtime, preload, `x --bun ${NPM_SPEC}`)),
+				Buffer.from(makePosixPackageLauncher(runtime, preload, `x --bun ${NPM_SPEC}`, "npm", location.directory)),
 				0o700,
 			);
 			writeFileIfNeeded(
 				join(location.directory, "npx"),
-				Buffer.from(makePosixPackageLauncher(runtime, preload, `x --bun -p ${NPM_SPEC} npx`)),
+				Buffer.from(
+					makePosixPackageLauncher(runtime, preload, `x --bun -p ${NPM_SPEC} npx`, "npx", location.directory),
+				),
 				0o700,
 			);
 			writeFileIfNeeded(
 				join(location.directory, "corepack"),
-				Buffer.from(makePosixPackageLauncher(runtime, preload, `x --bun ${COREPACK_SPEC}`)),
+				Buffer.from(
+					makePosixPackageLauncher(runtime, preload, `x --bun ${COREPACK_SPEC}`, "corepack", location.directory),
+				),
 				0o700,
 			);
 		}
@@ -202,6 +218,7 @@ function prepareWindowsLauncher(location: { directory: string; executablePath: s
 		Buffer.from(CLEAR_BUN_MODE_PRELOAD, "utf8"),
 		0o600,
 	);
+	writeFileIfNeeded(join(location.directory, "auto-supervisor.mjs"), Buffer.from(autoSupervisorSource()), 0o600);
 	writeFileIfNeeded(join(location.directory, "npm.cmd"), Buffer.from(makeWindowsPackageCmd("npm", NPM_SPEC)), 0o700);
 	writeFileIfNeeded(
 		join(location.directory, "npx.cmd"),
@@ -268,28 +285,44 @@ function shimPrefix(): string {
 	return `${SHIM_ENV}=1 BUN_BE_BUN=1 exec`;
 }
 
-function makePosixNodeLauncher(runtime: string, preload: string): string {
+function autoDispatch(runtime: string, preload: string, command: string, directory: string): string {
+	const supervisor = quotePosixShell(join(directory, "auto-supervisor.mjs"));
+	return `if [ "\${PI_EXTENSION_NODE_TOOLCHAIN_EFFECTIVE:-auto}" = auto ]; then
+	PI_EXTENSION_NODE_PRELOAD=${preload} ${shimPrefix()} ${runtime} --preload ${preload} ${supervisor} ${command} "$@"
+fi
+`;
+}
+
+function makePosixNodeLauncher(runtime: string, preload: string, directory: string): string {
 	return `#!/bin/sh
 # Bun's own --version flag prints the Bun version. Node 24+ checks parse \`node --version\`,
 # so those flags print Bun's Node-compatible process.version instead.
 if [ "$1" = "--version" ] || [ "$1" = "-v" ]; then
 	${shimPrefix()} ${runtime} --preload ${preload} -p process.version
 fi
-# The preload removes Bun mode and process.versions.bun before extension code runs.
+# auto may rerun a fast Bun incompatibility on a real Node. bundled execs Bun directly.
+# The supervisor path is absolute so a child whose PATH has no dirname still finds it.
+${autoDispatch(runtime, preload, "node", directory)}# The preload removes Bun mode and process.versions.bun before extension code runs.
 ${shimPrefix()} ${runtime} --preload ${preload} "$@"
 `;
 }
 
-function makePosixPackageLauncher(runtime: string, preload: string, bunArgs: string): string {
+function makePosixPackageLauncher(
+	runtime: string,
+	preload: string,
+	bunArgs: string,
+	command: string,
+	directory: string,
+): string {
 	return `#!/bin/sh
-# Real CLI on the bundled runtime. \`x --bun\` does not search for a separate Node.
+${autoDispatch(runtime, preload, command, directory)}# Real CLI on the bundled runtime. \`x --bun\` does not search for a separate Node.
 ${shimPrefix()} ${runtime} --preload ${preload} ${bunArgs} "$@"
 `;
 }
 
 function makeWindowsPackageCmd(command: string, spec: string, packageBin = false): string {
 	const launch = packageBin ? `x --bun -p ${spec} ${command}` : `x --bun ${spec}`;
-	return `@echo off\r\n"%~dp0node.exe" ${launch} %*\r\n`;
+	return `@echo off\r\nif "%PI_EXTENSION_NODE_TOOLCHAIN_EFFECTIVE%"=="auto" (\r\n  "%~dp0node.exe" "%~dp0auto-supervisor.mjs" ${command} %*\r\n) else (\r\n  "%~dp0node.exe" ${launch} %*\r\n)\r\n`;
 }
 
 function quotePosixShell(value: string): string {
