@@ -120,12 +120,24 @@ static int is_node_version_request(const WCHAR *tail) {
 	return 0;
 }
 
-static WCHAR *make_child_command_line(const WCHAR *target, const WCHAR *preload, const WCHAR *tail) {
-	const WCHAR *effective_tail = is_node_version_request(tail) ? L" -p process.version" : tail;
-	const size_t length = wcslen(target) + wcslen(preload) + wcslen(effective_tail) + 32;
+static int env_is_auto(void) {
+	WCHAR value[16];
+	DWORD count = GetEnvironmentVariableW(L"PI_EXTENSION_NODE_TOOLCHAIN_EFFECTIVE", value, 16);
+	return count == 4 && wcscmp(value, L"auto") == 0;
+}
+
+static WCHAR *make_child_command_line(const WCHAR *target, const WCHAR *preload, const WCHAR *supervisor, const WCHAR *tail) {
+	const int version = is_node_version_request(tail);
+	const int wrap_auto = !version && supervisor && env_is_auto() && wcsstr(tail, L"auto-supervisor.mjs") == NULL;
+	const WCHAR *effective_tail = version ? L" -p process.version" : tail;
+	const size_t length = wcslen(target) + wcslen(preload) + (supervisor ? wcslen(supervisor) : 0) + wcslen(effective_tail) + 64;
 	WCHAR *command_line = malloc(length * sizeof(WCHAR));
 	if (!command_line) return NULL;
-	swprintf(command_line, length, L"\"%ls\" --preload \"%ls\"%ls", target, preload, effective_tail);
+	if (wrap_auto) {
+		swprintf(command_line, length, L"\"%ls\" --preload \"%ls\" \"%ls\" node%ls", target, preload, supervisor, effective_tail);
+	} else {
+		swprintf(command_line, length, L"\"%ls\" --preload \"%ls\"%ls", target, preload, effective_tail);
+	}
 	return command_line;
 }
 
@@ -162,7 +174,9 @@ int main(void) {
 		return 1;
 	}
 
-	WCHAR *command_line = make_child_command_line(target, preload, arguments_after_launcher());
+	WCHAR *supervisor = sibling_config_path(L"auto-supervisor.mjs");
+	WCHAR *command_line = make_child_command_line(target, preload, supervisor, arguments_after_launcher());
+	SetEnvironmentVariableW(L"PI_EXTENSION_NODE_PRELOAD", preload);
 	HANDLE job = create_supervision_job();
 	if (!command_line || !job) {
 		print_error("launcher initialization failed");
@@ -170,6 +184,7 @@ int main(void) {
 		free(preload_path);
 		free(target);
 		free(preload);
+		free(supervisor);
 		free(command_line);
 		if (job) CloseHandle(job);
 		return 1;
@@ -181,6 +196,7 @@ int main(void) {
 		free(preload_path);
 		free(target);
 		free(preload);
+		free(supervisor);
 		free(command_line);
 		CloseHandle(job);
 		return 1;
@@ -211,6 +227,7 @@ int main(void) {
 		free(preload_path);
 		free(target);
 		free(preload);
+		free(supervisor);
 		free(command_line);
 		CloseHandle(job);
 		return 1;
@@ -238,6 +255,7 @@ int main(void) {
 	free(preload_path);
 	free(target);
 	free(preload);
+	free(supervisor);
 	free(command_line);
 	return (int)exit_code;
 }

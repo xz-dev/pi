@@ -99,6 +99,7 @@ export interface SettingsConfig {
 	fullscreenScrollbar: ScrollViewScrollbar;
 	fullscreenCopyOnSelect: boolean;
 	fullscreenWheelScrollLines: WheelScrollLines;
+	extensionNodeToolchain: "auto" | "bundled" | "system" | "off";
 	warnings: WarningSettings;
 	notices: NoticeSettings;
 }
@@ -138,6 +139,7 @@ export interface SettingsCallbacks {
 	onFullscreenScrollbarChange: (mode: ScrollViewScrollbar) => void;
 	onFullscreenCopyOnSelectChange: (enabled: boolean) => void;
 	onFullscreenWheelScrollLinesChange: (lines: WheelScrollLines) => void;
+	onExtensionNodeToolchainChange: (mode: "auto" | "bundled" | "system" | "off") => void;
 	onWarningsChange: (warnings: WarningSettings) => void;
 	onNoticeChange: (key: keyof NoticeSettings, shown: boolean) => void;
 	onCancel: () => void;
@@ -535,6 +537,14 @@ export class SettingsSelectorComponent extends Container {
 				description: `${followUpKey} queues follow-up messages until agent stops. 'one-at-a-time': deliver one, wait for response. 'all': deliver all at once.`,
 				currentValue: config.followUpMode,
 				values: ["one-at-a-time", "all"],
+			},
+			{
+				id: "node-toolchain",
+				label: "Node toolchain",
+				description:
+					"auto reruns a fast Bun incompatibility on a real Node. bundled stays on Bun. system prefers a real Node. off injects nothing",
+				currentValue: config.extensionNodeToolchain ?? "auto",
+				values: ["auto", "bundled", "system", "off"],
 			},
 			{
 				id: "transport",
@@ -943,6 +953,9 @@ export class SettingsSelectorComponent extends Container {
 						break;
 					case "follow-up-mode":
 						callbacks.onFollowUpModeChange(newValue as "all" | "one-at-a-time");
+						break;
+					case "node-toolchain":
+						callbacks.onExtensionNodeToolchainChange(newValue as "auto" | "bundled" | "system" | "off");
 						break;
 					case "transport":
 						callbacks.onTransportChange(newValue as Transport);

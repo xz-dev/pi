@@ -98,13 +98,14 @@ describe("generated configuration schemas", () => {
 		expect(property.default).toEqual([...SETTINGS_DEFAULTS.extensionNodeFallbackExclude]);
 		expect(property.description).toContain('"mcp:*"');
 		const toolchain = settings.properties.extensionNodeToolchain;
-		expect(BASE_EXTENSION_DEFAULTS.extensionNodeToolchain).toBe("fork");
+		expect(BASE_EXTENSION_DEFAULTS.extensionNodeToolchain).toBe("auto");
 		expect(toolchain.default).toBe(SETTINGS_DEFAULTS.extensionNodeToolchain);
 
 		const validator = Compile(settings);
-		expect(validator.Check({ extensionNodeToolchain: "fork" })).toBe(true);
-		expect(validator.Check({ extensionNodeToolchain: "system" })).toBe(true);
-		expect(validator.Check({ extensionNodeToolchain: "off" })).toBe(false);
+		for (const mode of ["auto", "bundled", "system", "off"]) {
+			expect(validator.Check({ extensionNodeToolchain: mode })).toBe(true);
+		}
+		expect(validator.Check({ extensionNodeToolchain: "fork" })).toBe(false);
 		for (const extensionNodeFallbackExclude of [
 			[],
 			["*"],

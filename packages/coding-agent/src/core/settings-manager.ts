@@ -8,6 +8,7 @@ import lockfile from "proper-lockfile";
 import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
 import { normalizePath, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
+import { setExtensionNodeToolchainMode } from "./extension-node-fallback-env.ts";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS, parseHttpIdleTimeoutMs } from "./http-dispatcher.ts";
 import { SETTINGS_DEFAULTS } from "./settings-defaults.ts";
 import type {
@@ -1510,8 +1511,18 @@ export class SettingsManager {
 		return [...(this.settings.extensionNodeFallbackExclude ?? SETTINGS_DEFAULTS.extensionNodeFallbackExclude)];
 	}
 
-	/** Whether the extension toolchain is prepended (`fork`) or appended after a real Node (`system`). */
-	getExtensionNodeToolchain(): "fork" | "system" {
-		return this.settings.extensionNodeToolchain === "system" ? "system" : "fork";
+	/** How extension child processes see the Bun-backed node/npm/npx/corepack toolchain. */
+	getExtensionNodeToolchain(): "auto" | "bundled" | "system" | "off" {
+		const value = this.settings.extensionNodeToolchain;
+		if (value === "bundled" || value === "system" || value === "off" || value === "auto") return value;
+		return "auto";
+	}
+
+	/** Persist the toolchain mode and apply it to this process. */
+	setExtensionNodeToolchain(mode: "auto" | "bundled" | "system" | "off"): void {
+		this.globalSettings.extensionNodeToolchain = mode;
+		this.markModified("extensionNodeToolchain");
+		this.save();
+		setExtensionNodeToolchainMode(mode);
 	}
 }

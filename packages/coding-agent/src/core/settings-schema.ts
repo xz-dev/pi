@@ -494,9 +494,9 @@ export const SettingsSchema = Type.Object(
 			}),
 		),
 		extensionNodeToolchain: Type.Optional(
-			Type.Union([Type.Literal("fork"), Type.Literal("system")], {
+			Type.Union([Type.Literal("auto"), Type.Literal("bundled"), Type.Literal("system"), Type.Literal("off")], {
 				description:
-					'Where the standalone binary places its node/npm/npx/corepack toolchain on extension PATH. "fork" prepends it so it wins over a system Node. "system" appends it so a real Node wins and the toolchain is only a fallback. PI_EXTENSION_NODE_TOOLCHAIN=fork|system|off overrides this for one process.',
+					'How the standalone binary exposes node/npm/npx/corepack to extensions. "auto" prepends the Bun toolchain and reruns a fast Bun-incompatibility failure on a real Node. "bundled" prepends the toolchain and never reruns. "system" appends it so a real Node wins. "off" injects nothing. PI_EXTENSION_NODE_TOOLCHAIN accepts the same four values and overrides this for one process.',
 				default: SETTINGS_DEFAULTS.extensionNodeToolchain,
 			}),
 		),
