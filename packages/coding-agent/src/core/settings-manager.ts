@@ -1,3 +1,4 @@
+// biome-ignore-all assist/source/organizeImports: the toolchain import stays below SETTINGS_DEFAULTS so distribution-default-settings can insert its imports above the http dispatcher
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import type { ScrollViewScrollbar, TerminalCapabilities, WheelScrollLines } from "@earendil-works/pi-tui";
@@ -8,9 +9,11 @@ import lockfile from "proper-lockfile";
 import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
 import { normalizePath, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
-import { setExtensionNodeToolchainMode } from "./extension-node-fallback-env.ts";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS, parseHttpIdleTimeoutMs } from "./http-dispatcher.ts";
 import { SETTINGS_DEFAULTS } from "./settings-defaults.ts";
+// Kept after SETTINGS_DEFAULTS so it does not share the import site that
+// patch/distribution-default-settings inserts above the http dispatcher.
+import { setExtensionNodeToolchainMode } from "./extension-node-fallback-env.ts";
 import type {
 	CacheWarmingMode,
 	CompactionModelOverride,
