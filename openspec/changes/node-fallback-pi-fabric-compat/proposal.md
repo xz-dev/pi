@@ -7,7 +7,7 @@
 - CommonJS 回退加载改为同步 `onLoad`，`require()` 可以加载被标记的 `*.pi-node-fallback.js`。
 - 加载扩展前把入口路径记为已归属导入者，`.js` 与 `.ts` 入口的 `node_modules`（静态 CJS、静态 ESM、动态 `import()`）都走同一套 child_process 替换。
 - 扩展回调期间把现有启动器目录放在 PATH 最前，并在同一目录提供 `node`、`npm`、`npx`、`corepack`。`node --version` 与 `process.versions.node` 为 Node 24+；shim 不暴露 `process.versions.bun`。
-- `extensionNodeToolchain: "system"` 或 `PI_EXTENSION_NODE_TOOLCHAIN=system` 改回追加，真实 Node 优先。`PI_EXTENSION_NODE_TOOLCHAIN=off` 或排除列表 `*` 不注入。内置 shell 仍剥离该目录。
+- `extensionNodeToolchain` 为 `auto`（默认）、`bundled`、`system` 或 `off`。`auto` 先跑捆绑工具链，仅在窗口内的 Bun 不兼容签名失败且标准输入可重放时改跑系统工具链；会改项目树的 npm/npx/corepack 命令先做整目录快照，回退时还原。`system` 追加，真实 Node 优先。`off` 或排除列表 `*` 不注入。内置 shell 仍剥离该目录。
 
 ## Capabilities
 

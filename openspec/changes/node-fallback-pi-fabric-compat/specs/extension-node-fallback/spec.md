@@ -2,7 +2,7 @@
 
 ### Requirement: 真实 Node 优先，仅为裸命令回退
 
-对于有内置 Bun 且可以归属到未排除来源的调用，Pi SHALL 把私有工具链目录放在该扩展回调的 `PATH` 以及其子进程 `PATH` 的最前，使裸 `node`（Windows 包括 `node.exe`）解析到该目录。`extensionNodeToolchain` 为 `system` 或 `PI_EXTENSION_NODE_TOOLCHAIN=system` 时，Pi SHALL 改为把该目录追加到末尾，使已有的真实 Node 优先，仅在找不到 Node 时使用工具链。`PI_EXTENSION_NODE_TOOLCHAIN=off` SHALL 不注入。Pi MUST NOT 因为真实 Node 或工具链返回非零、参数不支持或脚本抛错而换另一种运行时重试。Pi MUST NOT 改写显式的绝对或相对可执行路径。非独立宿主不得把自己的普通可执行文件当作嵌入式 Bun。
+对于有内置 Bun 且可以归属到未排除来源的调用，Pi SHALL 把私有工具链目录放在该扩展回调的 `PATH` 以及其子进程 `PATH` 的最前，使裸 `node`（Windows 包括 `node.exe`）解析到该目录。`extensionNodeToolchain` 为 `system` 或 `PI_EXTENSION_NODE_TOOLCHAIN=system` 时，Pi SHALL 改为把该目录追加到末尾，使已有的真实 Node 优先，仅在找不到 Node 时使用工具链。`PI_EXTENSION_NODE_TOOLCHAIN=off` SHALL 不注入。除 `auto` 对窗口内、stderr 命中 Bun 不兼容签名且标准输入可重放的失败（由 `extension-node-toolchain` 规定）外，Pi MUST NOT 因为真实 Node 或工具链返回非零、参数不支持或脚本抛错而换另一种运行时重试。Pi MUST NOT 改写显式的绝对或相对可执行路径。非独立宿主不得把自己的普通可执行文件当作嵌入式 Bun。
 
 #### Scenario: 真实 Node 已存在
 
@@ -12,7 +12,7 @@
 #### Scenario: 默认时工具链优先于真实 Node
 
 - **WHEN** 扩展运行 `node script.js`，子进程 PATH 中已有可执行的 Node，且未选择 `system` 或 `off`
-- **THEN** 实际运行的是工具链里的 `node`，而不是 PATH 里更靠后的真实 Node。
+- **THEN** 首先运行的是工具链里的 `node`，而不是 PATH 里更靠后的真实 Node。若该次运行不是 `auto` 定义的快速签名失败，调用方得到的就是这一次的结果。
 
 #### Scenario: 显式选择系统 Node
 
