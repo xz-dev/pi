@@ -329,7 +329,8 @@ ${shimIdentity(directory)} ${shimPrefix()} ${runtime} ${bunArgs} "$@"
 
 function makeWindowsPackageCmd(command: string, spec: string, packageBin = false): string {
 	const launch = packageBin ? `x --bun -p ${spec} ${command}` : `x --bun ${spec}`;
-	return `@echo off\r\nfor %%I in ("%~dp0.") do set "PI_EXTENSION_NODE_TOOLCHAIN_SHIM_DIR=%%~fI"\r\nif "%PI_EXTENSION_NODE_TOOLCHAIN_EFFECTIVE%"=="auto" (\r\n  "%~dp0node.exe" "%~dp0auto-supervisor.mjs" ${command} %*\r\n) else (\r\n  "%~dp0node.exe" ${launch} %*\r\n)\r\n`;
+	// An unset mode means auto, as in the POSIX shims. setlocal keeps these variables out of a calling batch file.
+	return `@echo off\r\nsetlocal\r\nfor %%I in ("%~dp0.") do set "PI_EXTENSION_NODE_TOOLCHAIN_SHIM_DIR=%%~fI"\r\nset "PI_NODE_TOOLCHAIN_DISPATCH=%PI_EXTENSION_NODE_TOOLCHAIN_EFFECTIVE%"\r\nif not defined PI_NODE_TOOLCHAIN_DISPATCH set "PI_NODE_TOOLCHAIN_DISPATCH=auto"\r\nif "%PI_NODE_TOOLCHAIN_DISPATCH%"=="auto" (\r\n  "%~dp0node.exe" "%~dp0auto-supervisor.mjs" ${command} %*\r\n) else (\r\n  "%~dp0node.exe" ${launch} %*\r\n)\r\n`;
 }
 
 function quotePosixShell(value: string): string {
