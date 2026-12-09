@@ -37,7 +37,6 @@ import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copi
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
 import { replayBackgroundResponses } from "./openai-responses-background.ts";
 import { convertResponsesMessages, prepareResponsesPrompt, processResponsesStream } from "./openai-responses-shared.ts";
-import { sendsTemperature } from "./openai-temperature.ts";
 import {
 	type CheckpointCooldownProbe,
 	clearCheckpointCooldownIfOwned,
@@ -151,7 +150,6 @@ function getCompat(model: Model<"openai-responses">): Required<OpenAIResponsesCo
 		supportsExplicitPromptCacheMode: model.compat?.supportsExplicitPromptCacheMode ?? false,
 		supportsMaxOutputTokens: model.compat?.supportsMaxOutputTokens ?? true,
 		supportsMidConvoEffort: model.compat?.supportsMidConvoEffort ?? false,
-		supportsTemperature: model.compat?.supportsTemperature ?? true,
 		supportsResponseCheckpoints:
 			model.compat?.supportsResponseCheckpoints ?? isOfficialResponsesCheckpointService(model),
 	};
@@ -1169,13 +1167,7 @@ function buildParams(
 		if (model.provider === "xai") params.include = ["reasoning.encrypted_content"];
 	}
 
-	// After reasoning: the effort decides whether GPT-5.1+ and GPT-6 accept temperature.
-	// A configuration_update item, when sent, sets the effort of this reply.
-	if (
-		options?.temperature !== undefined &&
-		!omitUnsupportedFields &&
-		sendsTemperature(compat.supportsTemperature, configurationUpdateEffort ?? params.reasoning?.effort ?? undefined)
-	) {
+	if (options?.temperature !== undefined && !omitUnsupportedFields) {
 		params.temperature = options.temperature;
 	}
 
