@@ -35,7 +35,6 @@ import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copi
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
 import { replayBackgroundResponses } from "./openai-responses-background.ts";
 import { convertResponsesMessages, prepareResponsesPrompt, processResponsesStream } from "./openai-responses-shared.ts";
-import { sendsTemperature } from "./openai-temperature.ts";
 import {
 	type CheckpointCooldownProbe,
 	clearCheckpointCooldownIfOwned,
@@ -63,6 +62,7 @@ import {
 	resolveCheckpointCooldown,
 	responsesCheckpointScopeHash,
 } from "./openai-responses-websocket.ts";
+import { sendsTemperature } from "./openai-temperature.ts";
 import { buildBaseOptions, resolveSamplingParams } from "./simple-options.ts";
 
 const OPENAI_TOOL_CALL_PROVIDERS = new Set(["openai", "openai-codex", "opencode"]);
