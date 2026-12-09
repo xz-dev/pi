@@ -88,5 +88,5 @@ Extension child processes that use the shim report `process.execPath` as the Pi 
 ## Limits
 
 - Modules already loaded by the host before attribution exists, and subprocesses that cannot be attributed to any extension, keep the original behavior and original errors.
-- The Windows fallback requires a packaged native launcher (`node.exe` shim). Builds without that launcher fail closed: no fallback, original errors.
+- The Windows fallback requires a packaged native launcher (`node.exe` shim). Builds without that launcher fail closed: no fallback, original errors. `npm`, `npx`, and `corepack` are `.cmd` shims that cmd.exe runs; the launcher passes its standard handles to the runtime explicitly, so their output and exit codes reach the extension that spawned them.
 - PowerShell interleaving on Windows and the built-in shell isolation there follow the same rules as on POSIX: built-in shells never receive the fallback environment.
