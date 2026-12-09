@@ -151,6 +151,7 @@ import { flushStdout } from "../../utils/flush-stdout.ts";
 import { parseGitUrl } from "../../utils/git.ts";
 import { ensurePngTranscoder } from "../../utils/image-convert.ts";
 import { getCwdRelativePath, pathsEqual, resolvePath, shortenHomePath } from "../../utils/paths.ts";
+import { prepareProcessShutdown, processMayResumeInput } from "../../utils/procward.ts";
 import { killTrackedDetachedChildren } from "../../utils/shell.ts";
 import { markStartupBenchmarkStage } from "../../utils/startup-benchmark.ts";
 import { loadAllHighlightLanguages } from "../../utils/syntax-highlight.ts";
@@ -5118,6 +5119,7 @@ export class InteractiveMode {
 	private terminalLost = false;
 
 	private async shutdown(options?: { fromSignal?: boolean }): Promise<void> {
+		prepareProcessShutdown();
 		if (this.isShuttingDown) return;
 		this.isShuttingDown = true;
 		// Keep signal handlers registered until terminal cleanup has completed.
@@ -5278,6 +5280,7 @@ export class InteractiveMode {
 
 		for (const signal of signals) {
 			const handler = () => {
+				prepareProcessShutdown();
 				// SIGHUP no longer hard-exits: graceful shutdown emits session_shutdown
 				// first, then attempts terminal restore. A genuinely dead terminal
 				// surfaces as EIO, which the stream error handler turns into a bounded
@@ -5334,11 +5337,16 @@ export class InteractiveMode {
 
 		// Set up handler to restore TUI when resumed
 		process.once("SIGCONT", () => {
-			clearInterval(suspendKeepAlive);
-			process.removeListener("SIGINT", ignoreSigint);
-			this.ui.start();
-			this.programResume?.reportAgain();
-			this.ui.requestRender(true);
+			// Let pending TERM callbacks run, then check for a native cleanup wake before opening input.
+			setImmediate(async () => {
+				const canResume = await processMayResumeInput();
+				clearInterval(suspendKeepAlive);
+				process.removeListener("SIGINT", ignoreSigint);
+				if (!canResume || this.isShuttingDown || this.shutdownRequested) return;
+				this.ui.start();
+				this.programResume?.reportAgain();
+				this.ui.requestRender(true);
+			});
 		});
 
 		try {
