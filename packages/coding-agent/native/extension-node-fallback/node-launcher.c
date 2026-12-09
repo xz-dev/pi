@@ -120,6 +120,13 @@ static int is_node_version_request(const WCHAR *tail) {
 	return 0;
 }
 
+static int tail_starts_with_bun_x(const WCHAR *tail) {
+	const WCHAR *cursor = tail;
+	while (*cursor == L' ' || *cursor == L'\t') cursor++;
+	if (cursor[0] != L'x') return 0;
+	return cursor[1] == L'\0' || cursor[1] == L' ' || cursor[1] == L'\t';
+}
+
 static int env_is_auto(void) {
 	WCHAR value[16];
 	DWORD count = GetEnvironmentVariableW(L"PI_EXTENSION_NODE_TOOLCHAIN_EFFECTIVE", value, 16);
@@ -135,6 +142,9 @@ static WCHAR *make_child_command_line(const WCHAR *target, const WCHAR *preload,
 	if (!command_line) return NULL;
 	if (wrap_auto) {
 		swprintf(command_line, length, L"\"%ls\" --preload \"%ls\" \"%ls\" node%ls", target, preload, supervisor, effective_tail);
+	} else if (tail_starts_with_bun_x(effective_tail)) {
+		/* --preload makes Bun 1.4.5 treat the next token as a script, so x must be the first argument. */
+		swprintf(command_line, length, L"\"%ls\"%ls", target, effective_tail);
 	} else {
 		swprintf(command_line, length, L"\"%ls\" --preload \"%ls\"%ls", target, preload, effective_tail);
 	}
