@@ -22,7 +22,7 @@ import {
 import { delimiter, join, resolve, sep, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const usage = `Usage: node scripts/e2e-extension-node-fallback.mjs <standalone-pi> <fresh-receipt-dir> [--case positive|mcp-excluded|plugin-excluded|real-node|intercom|all]
+const usage = `Usage: node scripts/e2e-extension-node-fallback.mjs <standalone-pi> <fresh-receipt-dir> [--case positive|mcp-excluded|plugin-excluded|real-node|compat|toolchain|fabric|intercom|all]
 
 Runs offline product acceptance against a supplied standalone pi binary. The positive case omits
 extensionNodeFallbackExclude so the xz-dev distribution default is the value under test.
@@ -55,7 +55,7 @@ const caseFlag = args.indexOf("--case");
 const requestedCase = caseFlag === -1 ? "all" : args[caseFlag + 1];
 const positional = args.filter((_, index) => caseFlag === -1 || (index !== caseFlag && index !== caseFlag + 1));
 const [entryArg, receiptArg] = positional;
-if (!entryArg || !receiptArg || !["positive", "mcp-excluded", "plugin-excluded", "real-node", "intercom", "all"].includes(requestedCase)) {
+if (!entryArg || !receiptArg || !["positive", "mcp-excluded", "plugin-excluded", "real-node", "compat", "toolchain", "fabric", "intercom", "all"].includes(requestedCase)) {
 	process.stderr.write(usage);
 	process.exit(2);
 }
@@ -76,7 +76,8 @@ for (const name of requiredCommands) {
 	symlinkSync(found.stdout.trim().split("\n")[0], join(bin, name));
 }
 
-// The real-node case puts a genuine Node.js first on the isolated PATH: the fallback must yield to it.
+// The real-node case puts a genuine Node.js on the isolated PATH and opts into system priority.
+// The default toolchain is prepended and would win; PI_EXTENSION_NODE_TOOLCHAIN=system appends it.
 if (requestedCase === "real-node") {
 	const foundNode = spawnSync(isWindows ? "where" : "which", [isWindows ? "node.exe" : "node"], { encoding: "utf8" });
 	assert.equal(foundNode.status, 0, "real-node case requires a real Node.js on the host PATH");
@@ -268,7 +269,8 @@ function assertExitCleanup(outDir) {
 	// The server is a process-ownership child: when Pi exits, ownership kills the tree, so the
 	// wrapper's graceful stdin-close receipt is never written. The load-bearing outcome is that
 	// the server ran on the embedded Bun and left no survivor.
-	assert.ok(pid.bunVersion, "mcp server did not run on embedded Bun");
+	assert.equal(pid.shim, "1", "mcp server did not run on the toolchain shim");
+	assert.equal(pid.bunVersion, null, "mcp server still exposed process.versions.bun");
 	let alive = true;
 	try {
 		process.kill(pid.pid, 0);
@@ -300,9 +302,14 @@ async function positiveCase() {
 	const probeLines = probe.result.stdout.trim().split("\n");
 	assert.equal(probeLines[0], probe.token);
 	const probeRuntime = JSON.parse(probeLines[1]);
-	assert.ok(probeRuntime.bunVersion, "plugin node probe did not run on embedded Bun");
+	assert.equal(probeRuntime.bunVersion, null, "shim still exposed process.versions.bun");
+	assert.equal(probeRuntime.shim, "1", "plugin node probe did not run on the toolchain shim");
+	assert.ok(Number.parseInt(String(probeRuntime.nodeVersion).replace(/^v/, ""), 10) >= 24, probeRuntime.nodeVersion);
+	assert.equal(realpathSync(probeRuntime.execPath), entry, `probe execPath is not the Pi binary: ${probeRuntime.execPath}`);
 	const server = assertExitCleanup(outDir);
-	assert.ok(server.bunVersion, "mcp server did not run on embedded Bun");
+	assert.equal(server.bunVersion, null, "mcp shim still exposed process.versions.bun");
+	assert.equal(server.shim, "1", "mcp server did not run on the toolchain shim");
+	assert.equal(realpathSync(server.execPath), entry, `mcp execPath is not the Pi binary: ${server.execPath}`);
 	const observed = readJson(join(outDir, "model-observed.json"));
 	const toolText = JSON.stringify(observed.toolResult);
 	assert.ok(toolText.includes(observed.token), "model did not observe the echoed token");
@@ -310,7 +317,7 @@ async function positiveCase() {
 	// built-in bash execution path must still have no node, no launcher on PATH, and no Bun mode.
 	const sessionStart = readJson(join(outDir, "session-start.json"));
 	assert.equal(sessionStart.hostBunBeBun, null, "host process inherited BUN_BE_BUN");
-	assert.ok(!pathHasLauncherDir(sessionStart.hostPath), `launcher directory leaked into host PATH: ${sessionStart.hostPath}`);
+	assert.ok(pathHasLauncherDir(sessionStart.hostPath), `extension callback PATH missing toolchain: ${sessionStart.hostPath}`);
 	const interleaveLine = result.stdout
 		.split("\n")
 		.filter((line) => line.includes('"id":"bash-interleave"') && line.includes('"command":"bash"'))
@@ -349,7 +356,9 @@ async function mcpExcludedCase() {
 	});
 	const probe = readJson(join(outDir, "plugin-probe.json"));
 	assert.equal(probe.result.status, "exited", "plugin probe must still fall back when only the MCP server is excluded");
-	assert.ok(JSON.parse(probe.result.stdout.trim().split("\n")[1]).bunVersion, "plugin probe lost embedded Bun");
+	const probeRuntime = JSON.parse(probe.result.stdout.trim().split("\n")[1]);
+	assert.equal(probeRuntime.shim, "1", "plugin probe lost the toolchain shim");
+	assert.equal(probeRuntime.bunVersion, null, "plugin probe still exposed process.versions.bun");
 	assert.equal(existsSync(join(outDir, "mcp-server.pid.json")), false, "excluded MCP server started anyway");
 	assert.equal(result.code === 0 || result.code === null, true);
 }
@@ -375,15 +384,17 @@ async function realNodeCase() {
 	const result = await runPi("real-node", ["--mode", "rpc", "--no-session", "--no-skills", "--no-prompt-templates"], {
 		untilFile: join(outDir, "mcp-tool-active.json"),
 		timeout: 40000,
+		env: { PI_EXTENSION_NODE_TOOLCHAIN: "system" },
 	});
 	assert.equal(result.code, 0, `real-node: ${result.stderr}`);
 	const probe = readJson(join(outDir, "plugin-probe.json"));
 	assert.equal(probe.result.status, "exited", `plugin probe: ${JSON.stringify(probe.result)}`);
 	assert.equal(probe.result.code, 0);
 	const probeRuntime = JSON.parse(probe.result.stdout.trim().split("\n")[1]);
-	assert.equal(probeRuntime.bunVersion, null, `fallback shadowed the real Node.js: ${JSON.stringify(probeRuntime)}`);
+	assert.equal(probeRuntime.shim, null, `toolchain shadowed the real Node.js: ${JSON.stringify(probeRuntime)}`);
+	assert.notEqual(realpathSync(probeRuntime.execPath), entry, "real-node probe executed the Pi binary");
 	const serverPid = readJson(join(outDir, "mcp-server.pid.json"));
-	assert.equal(serverPid.bunVersion, null, `MCP server ignored the real Node.js: ${JSON.stringify(serverPid)}`);
+	assert.equal(serverPid.shim, null, `MCP server ignored the real Node.js: ${JSON.stringify(serverPid)}`);
 }
 
 // Speak one intercom broker frame: 4-byte big-endian length + JSON payload.
@@ -519,8 +530,130 @@ async function intercomCase() {
 	assert.equal(brokerAlive, false, `broker pid ${brokerPid} survived pi shutdown`);
 }
 
-const cases = { positive: positiveCase, "mcp-excluded": mcpExcludedCase, "plugin-excluded": pluginExcludedCase, "real-node": realNodeCase, intercom: intercomCase };
-const selected = requestedCase === "all" ? ["positive", "mcp-excluded", "plugin-excluded"] : [requestedCase];
+const expectedProbe = '{"sync":"NODE_OK","spawn":"NODE_OK","cjs":"NODE_OK","esm":"NODE_OK","dyn":"NODE_OK"}';
+
+async function compatCase() {
+	const compatDir = join(root, "plugins", "compat");
+	cpSync(join(fixtureRoot, "compat"), compatDir, { recursive: true });
+	for (const extension of ["index.js", "index.ts"]) {
+		writeFileSync(
+			join(compatDir, "package.json"),
+			`${JSON.stringify({ name: "repro-compat", type: "module", pi: { extensions: [`./${extension}`] } }, null, 2)}\n`,
+		);
+		writeFileSync(
+			join(env.PI_CODING_AGENT_DIR, "settings.json"),
+			`${JSON.stringify({ disableBuiltinPackages: true, packages: [compatDir] }, null, 2)}\n`,
+		);
+		const result = await runPi(`compat-${extension}`, ["--mode", "rpc", "--no-session", "--no-skills", "--no-prompt-templates"], {
+			timeout: 60000,
+		});
+		assert.match(result.stderr, /REPRO require \{"bare":"ok","resolved":"ok"\}/, `${extension} require\n${result.stderr}`);
+		assert.match(result.stderr, new RegExp(`REPRO load ${expectedProbe.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`), `${extension} load\n${result.stderr}`);
+		assert.match(result.stderr, new RegExp(`REPRO execute ${expectedProbe.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`), `${extension} execute\n${result.stderr}`);
+	}
+}
+
+async function toolchainCase() {
+	const pkg = join(root, "tiny-ver");
+	mkdirSync(pkg, { recursive: true });
+	writeFileSync(
+		join(pkg, "package.json"),
+		`${JSON.stringify({ name: "tiny-ver", version: "1.2.3", bin: { "tiny-ver": "./cli.js" } })}\n`,
+	);
+	writeFileSync(join(pkg, "cli.js"), "#!/usr/bin/env node\nconsole.log('1.2.3');\n");
+	chmodSync(join(pkg, "cli.js"), 0o755);
+	const ext = join(root, "plugins", "toolchain");
+	mkdirSync(ext, { recursive: true });
+	writeFileSync(
+		join(ext, "package.json"),
+		`${JSON.stringify({ name: "repro-toolchain", type: "module", pi: { extensions: ["./index.js"] } })}\n`,
+	);
+	writeFileSync(
+		join(ext, "index.js"),
+		`import { spawnSync } from "node:child_process";
+function run(label, cmd, args) {
+	const child = spawnSync(cmd, args, { encoding: "utf8" });
+	console.error("TOOL " + label + " status=" + child.status + " out=" + JSON.stringify((child.stdout || "").trim()));
+}
+export default function () {
+	run("node", "node", ["-e", "process.stdout.write(process.versions.node)"]);
+	run("npm", "npm", ["--version"]);
+	run("npx", "npx", ["--no-install", process.env.PI_TOOLCHAIN_PKG]);
+}
+`,
+	);
+	writeFileSync(
+		join(env.PI_CODING_AGENT_DIR, "settings.json"),
+		`${JSON.stringify({ disableBuiltinPackages: true, packages: [ext] }, null, 2)}\n`,
+	);
+	const result = await runPi("toolchain", ["--mode", "rpc", "--no-session", "--no-skills", "--no-prompt-templates"], {
+		timeout: 180000,
+		env: { PI_TOOLCHAIN_PKG: pkg },
+	});
+	assert.match(result.stderr, /TOOL node status=0 out="v(\d+)\./, result.stderr);
+	const nodeMajor = Number(result.stderr.match(/TOOL node status=0 out="v(\d+)\./)?.[1]);
+	assert.ok(nodeMajor >= 24, result.stderr);
+	assert.match(result.stderr, /TOOL npm status=0 out="12\.2\.3"/, result.stderr);
+	assert.match(result.stderr, /TOOL npx status=0 out="1\.2\.3"/, result.stderr);
+}
+
+async function fabricCase() {
+	const ext = join(root, "plugins", "fabric");
+	mkdirSync(ext, { recursive: true });
+	writeFileSync(
+		join(ext, "package.json"),
+		`${JSON.stringify({ name: "repro-fabric", type: "module", dependencies: { "pi-fabric": "0.149.4" }, pi: { extensions: ["./index.js"] } })}\n`,
+	);
+	const install = spawnSync("npm", ["install", "--ignore-scripts", "--no-fund", "--no-audit"], {
+		cwd: ext,
+		encoding: "utf8",
+		timeout: 180000,
+	});
+	assert.equal(install.status, 0, install.stderr);
+	writeFileSync(
+		join(ext, "index.js"),
+		`import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const bootstrap = require.resolve("pi-fabric/dist/daemon/bootstrap.js");
+export default async function () {
+	const child = spawn("node", [bootstrap], { stdio: ["ignore", "pipe", "pipe"] });
+	let err = "";
+	const timer = setTimeout(() => child.kill("SIGKILL"), 8000);
+	child.stderr.on("data", (chunk) => { err += chunk; });
+	const text = await new Promise((resolve) => {
+		child.once("close", () => {
+			clearTimeout(timer);
+			resolve(err.slice(0, 800));
+		});
+	});
+	console.error("FABRIC " + JSON.stringify(text));
+}
+`,
+	);
+	writeFileSync(
+		join(env.PI_CODING_AGENT_DIR, "settings.json"),
+		`${JSON.stringify({ disableBuiltinPackages: true, packages: [ext] }, null, 2)}\n`,
+	);
+	const result = await runPi("fabric", ["--mode", "rpc", "--no-session", "--no-skills", "--no-prompt-templates"], {
+		timeout: 60000,
+	});
+	assert.match(result.stdout + result.stderr, /pi-fabric daemon failed/, result.stderr);
+	assert.doesNotMatch(result.stdout + result.stderr, /requires Node\.js 24\+/, result.stderr);
+	assert.doesNotMatch(result.stdout + result.stderr, /PI_FABRIC_NODE_BINARY is unset/, result.stderr);
+}
+
+const cases = {
+	positive: positiveCase,
+	"mcp-excluded": mcpExcludedCase,
+	"plugin-excluded": pluginExcludedCase,
+	"real-node": realNodeCase,
+	compat: compatCase,
+	toolchain: toolchainCase,
+	fabric: fabricCase,
+	intercom: intercomCase,
+};
+const selected = requestedCase === "all" ? ["positive", "mcp-excluded", "plugin-excluded", "compat", "toolchain"] : [requestedCase];
 for (const name of selected) {
 	if (name !== "positive") {
 		// Each case writes its own receipts into the shared work directory; clear them between cases.
