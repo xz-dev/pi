@@ -5,8 +5,8 @@ import chalk from "chalk";
 import { APP_NAME, CONFIG_DIR_NAME } from "../config.ts";
 import { loadThemeFromPath, type Theme } from "../modes/interactive/theme/theme.ts";
 import type { ResourceDiagnostic } from "./diagnostics.ts";
-import { allowsExtensionNodeFallback } from "./extension-node-fallback-policy.ts";
 import { setExtensionNodeToolchainMode } from "./extension-node-fallback-env.ts";
+import { allowsExtensionNodeFallback } from "./extension-node-fallback-policy.ts";
 
 export type { ResourceCollision, ResourceDiagnostic } from "./diagnostics.ts";
 

@@ -186,28 +186,31 @@ describe("extensionNodeChildEnv", () => {
 		expect(existsSync(join(binDir, "extension-node-fallback"))).toBe(false);
 	});
 
-	it.skipIf(process.platform === "win32")("prefers the toolchain over a real node unless the process opts out", async () => {
-		const { extensionNodeChildEnv, setExtensionNodeToolchainMode } = await loadModule(true);
-		const realNodeDir = join(tempDir, "real-node");
-		mkdirSync(realNodeDir);
-		const realNode = join(realNodeDir, "node");
-		writeFileSync(realNode, "#!/bin/sh\nprintf 'real node\\n'\n");
-		chmodSync(realNode, 0o700);
+	it.skipIf(process.platform === "win32")(
+		"prefers the toolchain over a real node unless the process opts out",
+		async () => {
+			const { extensionNodeChildEnv, setExtensionNodeToolchainMode } = await loadModule(true);
+			const realNodeDir = join(tempDir, "real-node");
+			mkdirSync(realNodeDir);
+			const realNode = join(realNodeDir, "node");
+			writeFileSync(realNode, "#!/bin/sh\nprintf 'real node\\n'\n");
+			chmodSync(realNode, 0o700);
 
-		const forkEnv = extensionNodeChildEnv({ PATH: realNodeDir }, true);
-		const toolchain = firstPathComponent(forkEnv);
-		expect(toolchain).toContain(join(binDir, "extension-node-fallback"));
-		const which = spawnSync("/bin/sh", ["-c", "command -v node"], { env: forkEnv, encoding: "utf8" });
-		expect(which.stdout.trim()).toBe(join(toolchain, "node"));
+			const forkEnv = extensionNodeChildEnv({ PATH: realNodeDir }, true);
+			const toolchain = firstPathComponent(forkEnv);
+			expect(toolchain).toContain(join(binDir, "extension-node-fallback"));
+			const which = spawnSync("/bin/sh", ["-c", "command -v node"], { env: forkEnv, encoding: "utf8" });
+			expect(which.stdout.trim()).toBe(join(toolchain, "node"));
 
-		setExtensionNodeToolchainMode("system");
-		const systemEnv = extensionNodeChildEnv({ PATH: realNodeDir }, true);
-		const result = spawnSync("node", ["--version"], { env: systemEnv, encoding: "utf8" });
-		expect(result.error).toBeUndefined();
-		expect(result.status).toBe(0);
-		expect(result.stdout).toBe("real node\n");
-		setExtensionNodeToolchainMode("fork");
-	});
+			setExtensionNodeToolchainMode("system");
+			const systemEnv = extensionNodeChildEnv({ PATH: realNodeDir }, true);
+			const result = spawnSync("node", ["--version"], { env: systemEnv, encoding: "utf8" });
+			expect(result.error).toBeUndefined();
+			expect(result.status).toBe(0);
+			expect(result.stdout).toBe("real node\n");
+			setExtensionNodeToolchainMode("fork");
+		},
+	);
 
 	it.skipIf(process.platform === "win32")(
 		"uses the target executable even when its path needs shell quoting",

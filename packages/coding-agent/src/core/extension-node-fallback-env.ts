@@ -160,7 +160,11 @@ function prepareLauncherLocation(location: LauncherLocation): boolean {
 		} else {
 			const runtime = quotePosixShell(location.executablePath);
 			const preload = quotePosixShell(CLEAR_BUN_MODE_PRELOAD);
-			writeFileIfNeeded(join(location.directory, "node"), Buffer.from(makePosixNodeLauncher(runtime, preload)), 0o700);
+			writeFileIfNeeded(
+				join(location.directory, "node"),
+				Buffer.from(makePosixNodeLauncher(runtime, preload)),
+				0o700,
+			);
 			writeFileIfNeeded(
 				join(location.directory, "npm"),
 				Buffer.from(makePosixPackageLauncher(runtime, preload, `x --bun ${NPM_SPEC}`)),
