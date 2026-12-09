@@ -37,6 +37,12 @@ describe("SettingsManager extensionNodeFallbackExclude", () => {
 		);
 	});
 
+	it("defaults the toolchain to fork and accepts an explicit system preference", () => {
+		expect(SettingsManager.inMemory().getExtensionNodeToolchain()).toBe("fork");
+		expect(SettingsManager.inMemory({ extensionNodeToolchain: "system" }).getExtensionNodeToolchain()).toBe("system");
+		expect(SettingsManager.inMemory({ extensionNodeToolchain: "fork" }).getExtensionNodeToolchain()).toBe("fork");
+	});
+
 	it("preserves an explicit star opt-out", () => {
 		expect(
 			SettingsManager.inMemory({ extensionNodeFallbackExclude: ["*"] }).getExtensionNodeFallbackExclude(),

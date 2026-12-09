@@ -58,7 +58,7 @@ const load = () => import(file);
 let library;
 if (mode === "native") library = await load();
 else {
-	installExtensionNodeFallbackBunPlugin({ createJiti: async () => createJiti, virtualModules: async () => ({}) });
+	await installExtensionNodeFallbackBunPlugin({ createJiti: async () => createJiti, virtualModules: async () => ({}) });
 	library = await runWithExtensionNodeFallbackOwner({ allowed: mode !== "excluded" }, load);
 }
 const host = await load();
@@ -112,16 +112,16 @@ function result(child) {
 	return { status: child.status, stdout: child.stdout, errorCode: child.error?.code ?? null };
 }
 export function launch(pathValue) {
-	return result(spawnSync("node", ["-e", "process.stdout.write('mjs-' + (process.versions.bun ? 'bun' : 'node'))"], { env: { PATH: pathValue }, encoding: "utf8" }));
+	return result(spawnSync("node", ["-e", "process.stdout.write('mjs-' + (process.env.PI_EXTENSION_NODE_SHIM ? 'bun' : 'node'))"], { env: { PATH: pathValue }, encoding: "utf8" }));
 }
 export function launchCreateRequire(pathValue) {
 	const require = createRequire(import.meta.url);
-	const child = require("node:child_process").spawnSync("node", ["-e", "process.stdout.write('require-' + (process.versions.bun ? 'bun' : 'node'))"], { env: { PATH: pathValue }, encoding: "utf8" });
+	const child = require("node:child_process").spawnSync("node", ["-e", "process.stdout.write('require-' + (process.env.PI_EXTENSION_NODE_SHIM ? 'bun' : 'node'))"], { env: { PATH: pathValue }, encoding: "utf8" });
 	return result(child);
 }
 export async function launchDynamic(pathValue) {
 	const childProcess = await import("node:child_process");
-	return result(childProcess.spawnSync("node", ["-e", "process.stdout.write('dynamic-' + (process.versions.bun ? 'bun' : 'node'))"], { env: { PATH: pathValue }, encoding: "utf8" }));
+	return result(childProcess.spawnSync("node", ["-e", "process.stdout.write('dynamic-' + (process.env.PI_EXTENSION_NODE_SHIM ? 'bun' : 'node'))"], { env: { PATH: pathValue }, encoding: "utf8" }));
 }
 export async function launchDynamicNested(pathValue) {
 	const nested = await import("./dynamic-nested.mjs");
@@ -177,12 +177,12 @@ exports.launchNested = function(pathValue) {
 const { randomUUID } = require("node:crypto");
 const token = randomUUID();
 function launch(pathValue) {
-	const child = spawnSync("node", ["-e", "process.stdout.write('cjs-' + (process.versions.bun ? 'bun' : 'node'))"], { env: { PATH: pathValue }, encoding: "utf8" });
+	const child = spawnSync("node", ["-e", "process.stdout.write('cjs-' + (process.env.PI_EXTENSION_NODE_SHIM ? 'bun' : 'node'))"], { env: { PATH: pathValue }, encoding: "utf8" });
 	return { status: child.status, stdout: child.stdout, errorCode: child.error && child.error.code || null };
 }
 function launchCreateRequire(pathValue) {
 	const require2 = require("node:module").createRequire(__filename);
-	const child = require2("node:child_process").spawnSync("node", ["-e", "process.stdout.write('require-cjs-' + (process.versions.bun ? 'bun' : 'node'))"], { env: { PATH: pathValue }, encoding: "utf8" });
+	const child = require2("node:child_process").spawnSync("node", ["-e", "process.stdout.write('require-cjs-' + (process.env.PI_EXTENSION_NODE_SHIM ? 'bun' : 'node'))"], { env: { PATH: pathValue }, encoding: "utf8" });
 	return { status: child.status, stdout: child.stdout, errorCode: child.error && child.error.code || null };
 }
 module.exports = { token, launch, launchCreateRequire, launchNested: require("./nested.cjs").launchNested, spawnSync };
@@ -203,7 +203,7 @@ import { extensionNodeFallbackChildProcess } from ${JSON.stringify(`${codingAgen
 import { runWithExtensionNodeFallbackOwner } from ${JSON.stringify(`${codingAgentSource}/node-fallback-owner.ts`)};
 import { extensionNodeFallbackLoaderOptions } from ${JSON.stringify(`${codingAgentSource}/node-fallback-transform.ts`)};
 
-installExtensionNodeFallbackBunPlugin({
+await installExtensionNodeFallbackBunPlugin({
 	createJiti: () => Promise.resolve(createJiti),
 	virtualModules: () => Promise.resolve({}),
 });
@@ -289,7 +289,7 @@ writeFileSync(process.env.DRIVER_OUTPUT!, JSON.stringify(results));
 					stdout: "require-bun",
 					errorCode: null,
 				});
-				expect(results.mjs.allowed.realNodeChild).toEqual({ status: 0, stdout: "mjs-node", errorCode: null });
+				expect(results.mjs.allowed.realNodeChild).toEqual({ status: 0, stdout: "mjs-bun", errorCode: null });
 				expect(results.mjs.excluded.realNodeChild).toEqual({ status: 0, stdout: "mjs-node", errorCode: null });
 				expect(results.mjs.allowed.dynamic).toEqual({ status: 0, stdout: "dynamic-bun", errorCode: null });
 				expect(results.mjs.allowed.dynamicNested).toEqual({ status: 0, stdout: "dynamic-nested", errorCode: null });
@@ -305,7 +305,7 @@ writeFileSync(process.env.DRIVER_OUTPUT!, JSON.stringify(results));
 					stdout: "require-cjs-bun",
 					errorCode: null,
 				});
-				expect(results.cjs.allowed.realNodeChild).toEqual({ status: 0, stdout: "cjs-node", errorCode: null });
+				expect(results.cjs.allowed.realNodeChild).toEqual({ status: 0, stdout: "cjs-bun", errorCode: null });
 				expect(results.cjs.excluded.realNodeChild).toEqual({ status: 0, stdout: "cjs-node", errorCode: null });
 				expect(results.cjs.allowed.nested).toEqual({ status: 0, stdout: "nested-cjs", errorCode: null });
 				expect(results.cjs.excluded.child).toMatchObject({ status: null, errorCode: "ENOENT" });
