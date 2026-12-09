@@ -23,7 +23,7 @@ p2 的 chat `interrupt()` 使用同一顺序（运行中的 agent、正在执行
 
 ## Decisions
 
-1. **挂在主编辑器的 `onEscape` 空闲分支，而不是终端输入监听器。** 焦点在 overlay 或对话框时，TUI 不会把键交给编辑器，钩子自然不触发。自动补全打开时 `CustomEditor` 把键交给父编辑器关闭菜单，不调用 `onEscape`。bash 模式仍先清空并离开，然后返回，不通知。这样改绑的 `app.interrupt` 自动生效。
+1. **挂在主编辑器的 `onEscape` 空闲分支，而不是终端输入监听器。** 焦点在 overlay 或对话框时，TUI 不会把键交给编辑器，钩子自然不触发。自动补全打开时 `CustomEditor` 把键交给父编辑器关闭菜单，不调用 `onEscape`。bash 模式仍先清空并离开，然后返回，不通知。这样改绑的 `app.interrupt` 自动生效。`onEscape` 保持 `() => void`：`patch/cold-start-retry` 在这个函数开头插入 `cancelStartupRecovery()`，改签名会在 squash 时冲突。匹配到的字节由 `onBeforeInterrupt` 在调用处理函数之前记下，空闲分支再读它。自定义编辑器复制 `onEscape` 时也复制 `onBeforeInterrupt`。
 2. **每个监听器都运行。** 返回 `{ action: "handled" }` 与 `input` 事件的 `handled` 用同一个词，但这里不短路：watchdog 可以取消自己的决策，另一个扩展仍能看到同一次按键。任一监听器处理了，就不再更新双击计时，也不打开树或 fork。都不处理时，空编辑器上的双击 Escape 与现在相同。非空草稿保持不动，本来也不会被 Escape 清掉。
 3. **处理函数必须同步。** 键路径要在返回前决定要不要保留双击 Escape。抛错的监听器记一条错误并视为未处理，后面的监听器继续。
 4. **其它模式提供空方法。** `typeof ctx.ui.onIdleInterrupt === "function"` 在带这个补丁的 Pi 上为真，在原版 Pi 上为假。注册了也不会在 RPC、print、JSON 里触发。
