@@ -85,7 +85,11 @@ test("real CI packer requests canonical Cargo target and embeds process-owner pl
 	assert.equal(bun.helper, "DO NOT EXECUTE");
 	assert.equal(bun.license, "BSD sentinel");
 	assert.equal(bun.mode, 0o755);
-	assert.ok(bun.args.includes("./src/bun/cli-portable.ts"));
+	assert.ok(bun.args.includes("./pi-compile-entry.ts"));
+	assert.ok(bun.args.includes("./src/extensions/codemode/worker.ts"));
+	assert.equal(bun.args.includes("./src/bun/cli-portable.ts"), false);
+	assert.match(readFileSync(join(source, "build-binaries.sh"), "utf8"), /import "\.\/src\/bun\/cli-portable\.ts"/);
+	assert.equal(existsSync(join(f.root, "packages/coding-agent/pi-compile-entry.ts")), false);
 });
 
 test("real CI off packaging has no owner asset, Cargo, helper or staging invocation", { skip: process.platform === "win32" }, t => {
