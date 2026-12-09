@@ -526,10 +526,11 @@ export function resolveCodemodeWorkerSpecifier(
 	runtime: "bun-binary" | "bundled-node" | "unbundled",
 	moduleUrl: string,
 ): string | URL | undefined {
-	// Bun embeds explicit source entrypoints, but on Windows Bun 1.3 cannot map an absolute
-	// B:\~BUN URL back to one. A relative string with the original source extension works on
-	// every Bun platform.
-	if (runtime === "bun-binary") return "./src/extensions/codemode/worker.ts";
+	// Extra --compile entries are stored under their package-relative path. A cwd-relative
+	// string misses that graph entry and is then read from disk (Bun standalone workers:
+	// pass new URL(..., import.meta.url), not the file: href string). The release compile
+	// keeps its main entry outside src/ so this path is not stripped.
+	if (runtime === "bun-binary") return new URL("./src/extensions/codemode/worker.ts", moduleUrl);
 	if (runtime === "bundled-node") return new URL("./codemode-worker.js", moduleUrl);
 	return undefined;
 }
