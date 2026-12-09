@@ -316,7 +316,8 @@ function makePosixPackageLauncher(
 ): string {
 	return `#!/bin/sh
 ${autoDispatch(runtime, preload, command, directory)}# Real CLI on the bundled runtime. \`x --bun\` does not search for a separate Node.
-${shimPrefix()} ${runtime} --preload ${preload} ${bunArgs} "$@"
+# --preload must not precede x: Bun 1.4.5 then looks for a script named x.
+${shimPrefix()} ${runtime} ${bunArgs} "$@"
 `;
 }
 
