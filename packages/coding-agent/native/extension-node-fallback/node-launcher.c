@@ -234,6 +234,21 @@ int main(void) {
 		startup_info.hStdInput = parent_startup_info.hStdInput;
 		startup_info.hStdOutput = parent_startup_info.hStdOutput;
 		startup_info.hStdError = parent_startup_info.hStdError;
+	} else {
+		/*
+		 * cmd.exe (npm.cmd, npx.cmd, corepack.cmd) starts this helper without STARTF_USESTDHANDLES; the handles
+		 * arrive through implicit inheritance. CREATE_NO_WINDOW below gives the child its own hidden console, so
+		 * implicit inheritance would bind its output to that console and drop it. Pass the inherited handles on.
+		 */
+		const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+		const HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+		const HANDLE error = GetStdHandle(STD_ERROR_HANDLE);
+		if ((output && output != INVALID_HANDLE_VALUE) || (error && error != INVALID_HANDLE_VALUE)) {
+			startup_info.dwFlags |= STARTF_USESTDHANDLES;
+			startup_info.hStdInput = input == INVALID_HANDLE_VALUE ? NULL : input;
+			startup_info.hStdOutput = output == INVALID_HANDLE_VALUE ? NULL : output;
+			startup_info.hStdError = error == INVALID_HANDLE_VALUE ? NULL : error;
+		}
 	}
 	if (parent_startup_info.dwFlags & STARTF_USESHOWWINDOW) {
 		startup_info.dwFlags |= STARTF_USESHOWWINDOW;
