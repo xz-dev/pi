@@ -166,6 +166,7 @@ PATCH_ORDER=(
 	distribution-default-settings
 	stabilize-extension-message-clicks
 	tui-unconsumed-input
+	codemode-standalone-worker
 )
 
 # Dependent chains: the descendant patch must keep the predecessor patch tip

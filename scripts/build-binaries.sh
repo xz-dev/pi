@@ -63,6 +63,14 @@ fi
 
 mkdir -p "$OUTPUT_DIR"
 cd packages/coding-agent
+# Bun drops the longest directory shared by every --compile entry. An executable
+# entry under src/, beside the workers, stores the codemode worker as
+# extensions/codemode/worker.js, and the runtime URL ./src/extensions/codemode/worker.ts
+# misses it. This package-root entry keeps the src/ prefix. The file is build
+# scratch; the program is still src/bun/cli-portable.ts.
+compile_entry="pi-compile-entry.ts"
+rm -f "$compile_entry"
+trap 'rm -f "$compile_entry"' EXIT
 for target in "${PLATFORMS_REQUESTED[@]}"; do
 	bun_target=$(node ../../scripts/lib/bun-targets.mjs --get "$target" bunTarget)
 	executable=$(node ../../scripts/lib/bun-targets.mjs --get "$target" executable)
@@ -158,7 +166,8 @@ for target in "${PLATFORMS_REQUESTED[@]}"; do
 	# Do not load project .env files into the standalone process (upstream #10473). Enable
 	# package.json autoload so extension dependencies resolve through their package.json
 	# main/exports entries instead of only a root index.* (upstream #12012).
-	bun build --compile "${bun_build_flags[@]}" --define="PI_PROCWARD_INCLUDED=$PROCWARD_INCLUDED" --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json --target="$bun_target" "${asset_args[@]}" ./src/bun/cli-portable.ts ./src/utils/image-resize-worker.ts ./src/extensions/codemode/worker.ts --outfile "$target_dir/$executable"
+	printf '%s\n' 'import "./src/bun/cli-portable.ts";' > "$compile_entry"
+	bun build --compile "${bun_build_flags[@]}" --define="PI_PROCWARD_INCLUDED=$PROCWARD_INCLUDED" --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json --target="$bun_target" "${asset_args[@]}" "./$compile_entry" ./src/utils/image-resize-worker.ts ./src/extensions/codemode/worker.ts --outfile "$target_dir/$executable"
 	rm -rf "$build_dir"
 	# The release artifact is the raw executable, not a ZIP: publish
 	# `pi-<target>`/`pi-<target>.exe` directly.
