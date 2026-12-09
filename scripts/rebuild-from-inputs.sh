@@ -151,6 +151,7 @@ PATCH_ORDER=(
 	model-thinking-sort
 	zai-pricing-test-fixture
 	env-native-test-fixtures
+	env-connection-close-windows
 	chord-sync-test-timeout
 	preserve-tool-arguments-json
 	codemode-standalone-worker
