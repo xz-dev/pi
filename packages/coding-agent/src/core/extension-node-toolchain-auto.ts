@@ -725,6 +725,37 @@ function systemEnv() {
 	}
 	return env;
 }
+// Windows refuses to spawn a .cmd or .bat file directly (EINVAL), and a real npm, npx, or corepack is
+// npm.cmd there. Run it through cmd.exe with cross-spawn's quoting: argv quoting, then caret escapes.
+const CMD_META = new Set(["(", ")", "[", "]", "%", "!", "^", '"', "<", ">", "&", "|", ";", ",", " ", "*", "?"]);
+function caretEscape(text) {
+	let out = "";
+	for (const ch of text) out += CMD_META.has(ch) ? "^" + ch : ch;
+	return out;
+}
+function quoteWindowsArg(arg) {
+	const backslash = String.fromCharCode(92);
+	let out = '"';
+	let slashes = 0;
+	for (const ch of String(arg)) {
+		if (ch === backslash) {
+			slashes += 1;
+			continue;
+		}
+		if (ch === '"') out += backslash.repeat(slashes * 2 + 1) + ch;
+		else out += backslash.repeat(slashes) + ch;
+		slashes = 0;
+	}
+	return out + backslash.repeat(slashes * 2) + '"';
+}
+function spawnTool(cmd, args, options) {
+	if (process.platform === "win32" && /[.](cmd|bat)$/i.test(cmd)) {
+		const line = [caretEscape(cmd), ...args.map((arg) => caretEscape(quoteWindowsArg(arg)))].join(" ");
+		const shell = process.env.ComSpec || process.env.COMSPEC || "cmd.exe";
+		return spawn(shell, ["/d", "/s", "/c", '"' + line + '"'], { ...options, windowsVerbatimArguments: true });
+	}
+	return spawn(cmd, args, options);
+}
 function bundledRuntime() {
 	return process.env.PI_EXTENSION_NODE_BUNDLED_EXEC || process.execPath;
 }
@@ -825,7 +856,7 @@ function probeStdin() {
 	});
 }
 function spawnBundled(command, args, stdin) {
-	const child = spawn(bundledRuntime(), bundledArgs(command, args), {
+	const child = spawnTool(bundledRuntime(), bundledArgs(command, args), {
 		env: { ...process.env, BUN_BE_BUN: "1", PI_EXTENSION_NODE_SHIM: "1" },
 		stdio: ["pipe", "pipe", "pipe"],
 	});
@@ -862,7 +893,7 @@ function finishChild(child, stdin) {
 	});
 }
 function runDirect(launch, stdin) {
-	const child = spawn(launch.cmd, launch.args, {
+	const child = spawnTool(launch.cmd, launch.args, {
 		env: launch.env,
 		stdio: ["pipe", "inherit", "inherit"],
 	});
@@ -884,7 +915,7 @@ async function main() {
 	const bundledLaunch = { cmd: bundledRuntime(), args: bundledArgs(command, args), env: bundledEnv };
 	if (!systemNode || stdin.kind !== "replayable") {
 		const pipeStdin = stdin.data.length > 0 || stdin.kind === "live";
-		const child = spawn(bundledRuntime(), bundledArgs(command, args), {
+		const child = spawnTool(bundledRuntime(), bundledArgs(command, args), {
 			env: bundledEnv,
 			stdio: [pipeStdin ? "pipe" : "inherit", "inherit", "inherit"],
 		});
@@ -938,7 +969,7 @@ async function main() {
 			if (process.env.PI_EXTENSION_NODE_TOOLCHAIN_DEBUG === "1") process.stderr.write("pi: extension node toolchain fallback " + command + "\\n");
 			remember(cacheFile, key);
 			if (snapshot && snapshot.ok) fs.rmSync(snapshot.directory, { recursive: true, force: true });
-			const rerun = spawn(system.cmd, system.args, { env: system.env, stdio: ["pipe", "inherit", "inherit"] });
+			const rerun = spawnTool(system.cmd, system.args, { env: system.env, stdio: ["pipe", "inherit", "inherit"] });
 			if (stdin.data.length) rerun.stdin.end(stdin.data);
 			else rerun.stdin.end();
 			rerun.on("exit", (code) => process.exit(code ?? 1));
