@@ -982,14 +982,20 @@ Content`,
 			const available = await packageManager.checkForAvailableUpdates();
 			expect(available).toHaveLength(update && response !== undefined && response !== "malformed" ? 1 : 0);
 			await packageManager.update();
+			const specArg = spec.includes("@") ? spec : `${spec}@latest`;
+			const updateArgs = ["update", specArg, "--cwd", join(agentDir, "npm"), "--omit=peer"];
 			if (update) {
+				expect(run).toHaveBeenCalledWith(process.execPath, updateArgs, { env: { BUN_BE_BUN: "1" } });
+			} else if (installed === "2.0.0") {
+				// Newer than the registry: do not record `@latest`, which would downgrade.
+				expect(run).not.toHaveBeenCalled();
+			} else {
 				expect(run).toHaveBeenCalledWith(
 					process.execPath,
-					["update", spec.includes("@") ? spec : `${spec}@latest`, "--cwd", join(agentDir, "npm"), "--omit=peer"],
+					["install", specArg, "--cwd", realpathSync(join(agentDir, "npm")), "--omit=peer"],
 					{ env: { BUN_BE_BUN: "1" } },
 				);
-			} else {
-				expect(run).not.toHaveBeenCalled();
+				expect(run).toHaveBeenCalledWith(process.execPath, updateArgs, { env: { BUN_BE_BUN: "1" } });
 			}
 			if (spec === "fixture@1.0.0") expect(capture).not.toHaveBeenCalled();
 			else
@@ -999,6 +1005,98 @@ Content`,
 					expect.objectContaining({ env: { BUN_BE_BUN: "1" } }),
 				);
 			expect(settingsManager.getGlobalSettings().packages).toEqual([source]);
+		});
+
+		function writeTextBunLock(root: string, names: readonly string[]): void {
+			const dependencies: Record<string, string> = {};
+			const packages: Record<string, [string, string, Record<string, never>, string]> = {};
+			for (const name of names) {
+				dependencies[name] = "1.0.0";
+				packages[name] = [`${name}@1.0.0`, "", {}, "sha"];
+			}
+			writeFileSync(
+				join(root, "bun.lock"),
+				JSON.stringify({
+					lockfileVersion: 2,
+					configVersion: 1,
+					workspaces: { "": { name: "pi-extensions", dependencies } },
+					packages,
+				}),
+			);
+		}
+
+		it.each([
+			{ lock: "absent", declared: false, install: true },
+			{ lock: "present", declared: false, install: true },
+			{ lock: "present", declared: true, install: false },
+			{ lock: "records-fixture", declared: true, install: false },
+		] as const)(
+			"merges a current npm package into the Bun project (lock=$lock, declared=$declared)",
+			async ({ lock, declared, install }) => {
+				const root = join(agentDir, "npm");
+				const installedPath = join(root, "node_modules", "fixture");
+				mkdirSync(installedPath, { recursive: true });
+				writeFileSync(join(installedPath, "package.json"), JSON.stringify({ name: "fixture", version: "1.0.0" }));
+				const dependencies = declared
+					? { fixture: "latest", ...(lock === "present" ? { other: "1.0.0" } : {}) }
+					: { other: "1.0.0" };
+				writeFileSync(
+					join(root, "package.json"),
+					JSON.stringify({ name: "pi-extensions", private: true, dependencies }),
+				);
+				if (lock === "present") writeTextBunLock(root, ["other"]);
+				if (lock === "records-fixture") writeTextBunLock(root, ["fixture"]);
+				settingsManager.setPackages(["npm:fixture"]);
+				vi.spyOn(internals, "runCommandCapture").mockResolvedValue('"1.0.0"');
+				const run = vi.spyOn(internals, "runCommand").mockResolvedValue(undefined);
+				const events: ProgressEvent[] = [];
+				packageManager.setProgressCallback((event) => events.push(event));
+
+				await packageManager.update();
+
+				if (lock === "records-fixture") {
+					expect(run).not.toHaveBeenCalled();
+					expect(events.filter((event) => event.type === "result")).toEqual([]);
+					return;
+				}
+				const specArgs = ["fixture@latest", "--cwd", install ? realpathSync(root) : root, "--omit=peer"];
+				if (install) {
+					expect(run).toHaveBeenNthCalledWith(1, process.execPath, ["install", ...specArgs], {
+						env: { BUN_BE_BUN: "1" },
+					});
+				}
+				expect(run).toHaveBeenCalledWith(
+					process.execPath,
+					["update", "fixture@latest", "--cwd", root, "--omit=peer"],
+					{ env: { BUN_BE_BUN: "1" } },
+				);
+				expect(events).toContainEqual(
+					expect.objectContaining({
+						type: "result",
+						source: "npm:fixture",
+						message: "npm:fixture merged into the Bun-managed install",
+					}),
+				);
+			},
+		);
+
+		it("does not merge current packages for an explicit npm command", async () => {
+			settingsManager.setNpmCommand(["npm"]);
+			const root = join(agentDir, "npm");
+			mkdirSync(join(root, "node_modules", "fixture"), { recursive: true });
+			writeFileSync(
+				join(root, "node_modules", "fixture", "package.json"),
+				JSON.stringify({ name: "fixture", version: "1.0.0" }),
+			);
+			writeFileSync(join(root, "package.json"), JSON.stringify({ name: "pi-extensions", private: true }));
+			writeTextBunLock(root, ["other"]);
+			settingsManager.setPackages(["npm:fixture"]);
+			vi.spyOn(internals, "runCommandCapture").mockResolvedValue('"1.0.0"');
+			const run = vi.spyOn(internals, "runCommand").mockResolvedValue(undefined);
+
+			await packageManager.update();
+
+			expect(run).not.toHaveBeenCalled();
 		});
 
 		// Regression: xz-dev/pi#5. Metadata failures warn but do not block requested updates.
