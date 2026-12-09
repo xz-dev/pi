@@ -86,6 +86,17 @@ static void replace_file_name(WCHAR *path, const WCHAR *name) {
 	wcscpy(separator + 1, name);
 }
 
+static void set_shim_dir_env(void) {
+	WCHAR path[HELPER_PATH_CAPACITY];
+	const DWORD length = GetModuleFileNameW(NULL, path, HELPER_PATH_CAPACITY);
+	if (length == 0 || length >= HELPER_PATH_CAPACITY) return;
+	WCHAR *slash = wcsrchr(path, L'\\');
+	if (!slash) slash = wcsrchr(path, L'/');
+	if (!slash || slash == path) return;
+	*slash = L'\0';
+	SetEnvironmentVariableW(L"PI_EXTENSION_NODE_TOOLCHAIN_SHIM_DIR", path);
+}
+
 static WCHAR *sibling_config_path(const WCHAR *file_name) {
 	WCHAR *path = malloc(HELPER_PATH_CAPACITY * sizeof(WCHAR));
 	if (!path) return NULL;
@@ -187,6 +198,7 @@ int main(void) {
 	WCHAR *supervisor = sibling_config_path(L"auto-supervisor.mjs");
 	WCHAR *command_line = make_child_command_line(target, preload, supervisor, arguments_after_launcher());
 	SetEnvironmentVariableW(L"PI_EXTENSION_NODE_PRELOAD", preload);
+	set_shim_dir_env();
 	HANDLE job = create_supervision_job();
 	if (!command_line || !job) {
 		print_error("launcher initialization failed");
