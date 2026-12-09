@@ -136,6 +136,11 @@ try {
 			throw new Error(`extension-sdk smoke did not pass (${reason}): ${sdk.stdout}${sdk.stderr}`);
 		}
 	}
+	// The compiled worker must start with no source tree beside the executable.
+	// smoke-test-codemode-binary.mjs uses its own empty temp directory as cwd.
+	const codemodeCwd = join(work, "codemode-cwd");
+	mkdirSync(codemodeCwd, { recursive: true });
+	run("codemode", process.execPath, [join(import.meta.dirname, "smoke-test-codemode-binary.mjs"), executable], { env, cwd: codemodeCwd, timeout: 45_000 });
 	// The owner probe provisions a standard CI user when this host token is privileged.
 	if (PROCESS_OWNER_ENABLED) {
 		const ownerStarted = performance.now();
