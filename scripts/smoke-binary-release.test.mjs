@@ -253,6 +253,27 @@ test("external TUI evidence contributes the authoritative pseudoterminal command
 		const helperRelative = `${descriptor.nativeHelperDir}/${descriptor.nativeHelperFile}`;
 		const pi = join(stage, `pi-${target}`);
 		const driver = ownerDriver(root, true);
+		const codemodeStub = join(root, "codemode-stub.mjs");
+		writeFileSync(codemodeStub, `import { readFileSync } from "node:fs";
+import http from "node:http";
+const models = JSON.parse(readFileSync(process.env.PI_CODING_AGENT_DIR + "/models.json", "utf8"));
+const base = models.providers["codemode-smoke"].baseUrl;
+function post(body) {
+	return new Promise((resolve, reject) => {
+		const req = http.request(base + "/chat/completions", { method: "POST", headers: { "content-type": "application/json" } }, (res) => {
+			const chunks = [];
+			res.on("data", (chunk) => chunks.push(chunk));
+			res.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+		});
+		req.on("error", reject);
+		req.end(JSON.stringify(body));
+	});
+}
+const first = await post({ messages: [{ role: "user", content: "hi" }] });
+const second = await post({ messages: [{ role: "tool", content: "PI_CODEMODE_WORKER_OK" }] });
+if (!first || !second.includes("PI_CODEMODE_BINARY_SMOKE_OK")) process.exit(1);
+process.stdout.write("PI_CODEMODE_BINARY_SMOKE_OK\\n");
+`);
 		writeFileSync(pi, `#!/bin/sh
 uid=$(id -u)
 cache="$TMPDIR/pi-resources-$uid/${target}/1.2.3/${helperRelative}"
@@ -265,6 +286,7 @@ case "$1" in
   --version) echo 1.2.3;;
   --help) echo Usage: pi;;
   --list-models) echo model;;
+  --provider) exec "${process.execPath}" "${codemodeStub}";;
   --no-extensions)
     test -f ./extension.js || exit 1
     echo 'pi-smoke: dynamic SDK loaded (startup)'
