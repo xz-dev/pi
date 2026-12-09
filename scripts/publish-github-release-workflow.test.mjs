@@ -1027,6 +1027,15 @@ test("smoke harness consumes the raw executable and materializes its resource ca
   assert.doesNotMatch(smoke, /unzip|Expand-Archive|extracted|target\.wrapper|usage-claim|win32-filesystem-snapshot/);
 });
 
+test("publish smoke runs codemode against the compiled binary from an empty directory", () => {
+  const smoke = readFileSync(join(ROOT, "scripts", "smoke-binary-release.mjs"), "utf8");
+  assert.match(smoke, /smoke-test-codemode-binary\.mjs/);
+  assert.match(smoke, /codemode-cwd/);
+  assert.match(readFileSync(join(ROOT, "scripts", "lib", "bun-targets.mjs"), "utf8"), /"codemode"/);
+  assert.match(readFileSync(join(ROOT, "scripts", "rebuild-from-inputs.sh"), "utf8"), /\n\tcodemode-standalone-worker\n/);
+  assert.match(syncWorkflowText, /patch\/codemode-standalone-worker/);
+});
+
 test("FreeBSD guest verifies the exact checked-out commit with Git", () => {
   const job = workflow.jobs["build-freebsd"];
   const vmStep = job.steps.find((step) => step.name === "Build and accept FreeBSD");
