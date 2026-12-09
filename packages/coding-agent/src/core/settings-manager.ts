@@ -1882,4 +1882,9 @@ export class SettingsManager {
 	getExtensionNodeFallbackExclude(): string[] {
 		return [...(this.settings.extensionNodeFallbackExclude ?? SETTINGS_DEFAULTS.extensionNodeFallbackExclude)];
 	}
+
+	/** Whether the extension toolchain is prepended (`fork`) or appended after a real Node (`system`). */
+	getExtensionNodeToolchain(): "fork" | "system" {
+		return this.settings.extensionNodeToolchain === "system" ? "system" : "fork";
+	}
 }
