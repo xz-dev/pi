@@ -6,5 +6,6 @@ console.log(
 		execPath: process.execPath,
 		nodeVersion: process.version,
 		bunVersion: process.versions.bun ?? null,
+		shim: process.env.PI_EXTENSION_NODE_SHIM ?? null,
 	}),
 );
