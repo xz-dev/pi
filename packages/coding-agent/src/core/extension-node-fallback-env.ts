@@ -285,10 +285,16 @@ function shimPrefix(): string {
 	return `${SHIM_ENV}=1 BUN_BE_BUN=1 exec`;
 }
 
+function shimIdentity(directory: string): string {
+	// The supervisor skips this directory when it looks for a real node. The extension process
+	// itself only has the directory on PATH, so the shim has to name itself.
+	return `PI_EXTENSION_NODE_TOOLCHAIN_SHIM_DIR=${quotePosixShell(directory)}`;
+}
+
 function autoDispatch(runtime: string, preload: string, command: string, directory: string): string {
 	const supervisor = quotePosixShell(join(directory, "auto-supervisor.mjs"));
 	return `if [ "\${PI_EXTENSION_NODE_TOOLCHAIN_EFFECTIVE:-auto}" = auto ]; then
-	PI_EXTENSION_NODE_PRELOAD=${preload} ${shimPrefix()} ${runtime} --preload ${preload} ${supervisor} ${command} "$@"
+	${shimIdentity(directory)} PI_EXTENSION_NODE_PRELOAD=${preload} ${shimPrefix()} ${runtime} --preload ${preload} ${supervisor} ${command} "$@"
 fi
 `;
 }
@@ -298,12 +304,12 @@ function makePosixNodeLauncher(runtime: string, preload: string, directory: stri
 # Bun's own --version flag prints the Bun version. Node 24+ checks parse \`node --version\`,
 # so those flags print Bun's Node-compatible process.version instead.
 if [ "$1" = "--version" ] || [ "$1" = "-v" ]; then
-	${shimPrefix()} ${runtime} --preload ${preload} -p process.version
+	${shimIdentity(directory)} ${shimPrefix()} ${runtime} --preload ${preload} -p process.version
 fi
 # auto may rerun a fast Bun incompatibility on a real Node. bundled execs Bun directly.
 # The supervisor path is absolute so a child whose PATH has no dirname still finds it.
 ${autoDispatch(runtime, preload, "node", directory)}# The preload removes Bun mode and process.versions.bun before extension code runs.
-${shimPrefix()} ${runtime} --preload ${preload} "$@"
+${shimIdentity(directory)} ${shimPrefix()} ${runtime} --preload ${preload} "$@"
 `;
 }
 
@@ -317,13 +323,13 @@ function makePosixPackageLauncher(
 	return `#!/bin/sh
 ${autoDispatch(runtime, preload, command, directory)}# Real CLI on the bundled runtime. \`x --bun\` does not search for a separate Node.
 # --preload must not precede x: Bun 1.4.5 then looks for a script named x.
-${shimPrefix()} ${runtime} ${bunArgs} "$@"
+${shimIdentity(directory)} ${shimPrefix()} ${runtime} ${bunArgs} "$@"
 `;
 }
 
 function makeWindowsPackageCmd(command: string, spec: string, packageBin = false): string {
 	const launch = packageBin ? `x --bun -p ${spec} ${command}` : `x --bun ${spec}`;
-	return `@echo off\r\nif "%PI_EXTENSION_NODE_TOOLCHAIN_EFFECTIVE%"=="auto" (\r\n  "%~dp0node.exe" "%~dp0auto-supervisor.mjs" ${command} %*\r\n) else (\r\n  "%~dp0node.exe" ${launch} %*\r\n)\r\n`;
+	return `@echo off\r\nfor %%I in ("%~dp0.") do set "PI_EXTENSION_NODE_TOOLCHAIN_SHIM_DIR=%%~fI"\r\nif "%PI_EXTENSION_NODE_TOOLCHAIN_EFFECTIVE%"=="auto" (\r\n  "%~dp0node.exe" "%~dp0auto-supervisor.mjs" ${command} %*\r\n) else (\r\n  "%~dp0node.exe" ${launch} %*\r\n)\r\n`;
 }
 
 function quotePosixShell(value: string): string {
