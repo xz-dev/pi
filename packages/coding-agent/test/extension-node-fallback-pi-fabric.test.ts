@@ -16,7 +16,12 @@ afterEach(() => {
 
 const nodeProbe = `process.stdout.write(process.env.PI_EXTENSION_NODE_SHIM === "1" ? "NODE_OK" : "NODE_NO")`;
 
-function writePackage(root: string, name: string, files: Record<string, string>, manifest: Record<string, unknown>): void {
+function writePackage(
+	root: string,
+	name: string,
+	files: Record<string, string>,
+	manifest: Record<string, unknown>,
+): void {
 	const directory = join(root, "node_modules", name);
 	mkdirSync(directory, { recursive: true });
 	writeFileSync(join(directory, "package.json"), JSON.stringify({ name, ...manifest }));
@@ -33,9 +38,14 @@ describe("pi-fabric extension runtime compatibility", () => {
 			const fixtureDir = join(tempDir, "fixture");
 			mkdirSync(fixtureDir);
 			writeFileSync(join(fixtureDir, "package.json"), JSON.stringify({ name: "repro", type: "module" }));
-			writePackage(fixtureDir, "cjsdep", {
-				"index.js": "module.exports = { hello() { return 'ok'; } };\n",
-			}, { main: "index.js" });
+			writePackage(
+				fixtureDir,
+				"cjsdep",
+				{
+					"index.js": "module.exports = { hello() { return 'ok'; } };\n",
+				},
+				{ main: "index.js" },
+			);
 			const depBody = `const { spawnSync } = require("node:child_process");
 exports.run = function () {
 	const child = spawnSync("node", ["-e", ${JSON.stringify(nodeProbe)}], { encoding: "utf8" });
