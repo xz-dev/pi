@@ -418,6 +418,17 @@ export const SettingsSchema = Type.Object(
 				description: "npm or git package sources, as strings or objects with resource filtering.",
 			}),
 		),
+		enableBuiltinPackages: Type.Optional(
+			Type.Boolean({
+				default: SETTINGS_DEFAULTS.enableBuiltinPackages,
+				description: "Enable all distribution packages without affecting explicit packages. Global only.",
+			}),
+		),
+		disabledPackages: Type.Optional(
+			Type.Array(Type.String(), {
+				description: "Distribution package sources to ignore. Global only; does not disable explicit packages.",
+			}),
+		),
 		extensions: Type.Optional(
 			Type.Array(Type.String(), { description: "Local extension file paths or directories." }),
 		),
