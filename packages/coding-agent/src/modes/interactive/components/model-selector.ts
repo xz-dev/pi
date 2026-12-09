@@ -320,19 +320,22 @@ export class ModelSelectorComponent extends SelectorPanel implements Focusable {
 		this.updateList();
 	}
 
+	// Compact rows repeat the full-height list's fields, including the model label.
+	// The full-height loop stays upstream's own construction.
 	private createModelRow(item: ModelItem, index: number): Text {
 		const isSelected = index === this.selectedIndex;
-		const defaultBadge = this.isDefaultModel(item.model) ? theme.fg("muted", " · default") : "";
+		const isCurrent = modelsAreEqual(this.currentModel, item.model);
+		const isDefault = this.isDefaultModel(item.model);
+		const defaultBadge = isDefault ? theme.fg("muted", " · default") : "";
 		const cursor = isSelected ? theme.fg("accent", "→ ") : "  ";
-		const currentMarker = modelsAreEqual(this.currentModel, item.model) ? theme.fg("accent", "✓ ") : "  ";
+		const currentMarker = isCurrent ? theme.fg("accent", "✓ ") : "  ";
 		const modelText = isSelected ? theme.fg("accent", item.id) : item.id;
 		const name = getDistinctModelName({ id: item.id, name: item.model.name });
 		const nameText = name ? theme.fg("muted", ` (${name})`) : "";
-		return new Text(
-			`${cursor}${currentMarker}${modelText}${nameText} ${theme.fg("muted", `[${item.provider}]`)}${defaultBadge}`,
-			0,
-			0,
-		);
+		const labelText = item.model.label ? theme.fg("muted", ` · ${item.model.label}`) : "";
+		const providerBadge = theme.fg("muted", `[${item.provider}]`);
+		const line = `${cursor}${currentMarker}${modelText}${nameText}${labelText} ${providerBadge}${defaultBadge}`;
+		return new Text(line, 0, 0);
 	}
 
 	override render(width: number): readonly string[] {
@@ -382,7 +385,21 @@ export class ModelSelectorComponent extends SelectorPanel implements Focusable {
 			const item = this.filteredModels[i];
 			if (!item) continue;
 
-			this.listContainer.addChild(this.createModelRow(item, i));
+			const isSelected = i === this.selectedIndex;
+			const isCurrent = modelsAreEqual(this.currentModel, item.model);
+			const isDefault = this.isDefaultModel(item.model);
+			const defaultBadge = isDefault ? theme.fg("muted", " · default") : "";
+
+			const cursor = isSelected ? theme.fg("accent", "→ ") : "  ";
+			const currentMarker = isCurrent ? theme.fg("accent", "✓ ") : "  ";
+			const modelText = isSelected ? theme.fg("accent", item.id) : item.id;
+			const name = getDistinctModelName({ id: item.id, name: item.model.name });
+			const nameText = name ? theme.fg("muted", ` (${name})`) : "";
+			const labelText = item.model.label ? theme.fg("muted", ` · ${item.model.label}`) : "";
+			const providerBadge = theme.fg("muted", `[${item.provider}]`);
+			const line = `${cursor}${currentMarker}${modelText}${nameText}${labelText} ${providerBadge}${defaultBadge}`;
+
+			this.listContainer.addChild(new Text(line, 0, 0));
 		}
 
 		// Add scroll indicator if needed
