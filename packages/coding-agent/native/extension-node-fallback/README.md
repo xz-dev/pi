@@ -38,7 +38,7 @@ Do not name the packaged asset `node.exe` and do not put its directory on PATH. 
 - `npm.cmd`, `npx.cmd`, and `corepack.cmd`: shims that run the pinned real CLIs through `node.exe` (`bun x --bun`)
 - `auto-supervisor.mjs`: when `PI_EXTENSION_NODE_TOOLCHAIN_EFFECTIVE` is `auto`, `node.exe` runs this supervisor before the bundled command so a fast Bun incompatibility can be rerun on a real Node
 
-`node.exe --version` and `node.exe -v` print Bun's Node-compatible `process.version` (Node 24+), not Bun's own version. The helper forwards every other command-line tail, inherited standard handles, startup show-window state, and exit code. It avoids creating a new console when the helper itself has none, and supervises the embedded-Bun child in a kill-on-close job so cancelling the visible launcher process does not leave the runtime process behind. Cross-compilation only checks structure; release acceptance still needs a real Windows run.
+`node.exe --version` and `node.exe -v` print Bun's Node-compatible `process.version` (Node 24+), not Bun's own version. The helper forwards every other command-line tail, inherited standard handles, startup show-window state, and exit code. It passes its standard handles to the child explicitly even when its parent did not (cmd.exe starts it that way from `npm.cmd`, `npx.cmd`, and `corepack.cmd`), so output still reaches the caller when the child runs without a console window. It avoids creating a new console when the helper itself has none, and supervises the embedded-Bun child in a kill-on-close job so cancelling the visible launcher process does not leave the runtime process behind. Cross-compilation only checks structure; release acceptance still needs a real Windows run.
 
 Structural validation used for the source:
 
