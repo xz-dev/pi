@@ -6,6 +6,7 @@ import { APP_NAME, CONFIG_DIR_NAME } from "../config.ts";
 import { loadThemeFromPath, type Theme } from "../modes/interactive/theme/theme.ts";
 import type { ResourceDiagnostic } from "./diagnostics.ts";
 import { allowsExtensionNodeFallback } from "./extension-node-fallback-policy.ts";
+import { setExtensionNodeToolchainMode } from "./extension-node-fallback-env.ts";
 
 export type { ResourceCollision, ResourceDiagnostic } from "./diagnostics.ts";
 
@@ -788,6 +789,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 	 * identity; loose files use the actual file path rather than an inferred installer.
 	 */
 	private createExtensionNodeFallbackPolicy(metadataByPath: Map<string, PathMetadata>): ExtensionNodeFallbackPolicy {
+		setExtensionNodeToolchainMode(this.settingsManager.getExtensionNodeToolchain());
 		const exclusions = [...this.settingsManager.getExtensionNodeFallbackExclude()];
 		const metadataByKey = new Map(
 			[...metadataByPath.entries()].map(

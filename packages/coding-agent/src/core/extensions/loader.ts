@@ -48,7 +48,10 @@ import type {
 	ToolNamespace,
 	ToolRendererResolver,
 } from "./types.ts";
-import { installExtensionNodeFallbackBunPlugin } from "./node-fallback-bun-plugin.ts";
+import {
+	attributeExtensionNodeFallbackEntry,
+	installExtensionNodeFallbackBunPlugin,
+} from "./node-fallback-bun-plugin.ts";
 import type { ToolRenderers } from "./types.ts";
 import {
 	bindExtensionNodeFallbackCallback,
@@ -702,8 +705,9 @@ async function loadExtensionModule(
 	}
 
 	if (isBunBinary) {
-		installExtensionNodeFallbackBunPlugin({ createJiti: getCreateJiti, virtualModules: getVirtualModules });
+		await installExtensionNodeFallbackBunPlugin({ createJiti: getCreateJiti, virtualModules: getVirtualModules });
 	}
+	if (owner) attributeExtensionNodeFallbackEntry(canonicalizePath(extensionPath));
 	const createJitiImpl = await getCreateJiti();
 	// Plain Bun already loads modules natively; the fallback exists only in the compiled Bun binary.
 	// Node runtimes use jiti's transform path either way, so tests exercise the same rewrite there.
