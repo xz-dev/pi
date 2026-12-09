@@ -8,7 +8,7 @@ The Node fallback closes this gap: when an extension or a local MCP server that 
 
 - It applies only to **bare `node` lookups** inside extension-owned child processes. A real Node.js installation always wins: Pi's launcher directory is appended last on the child's `PATH`, never before the system paths.
 - It applies only to code attributed to an extension package or an extension-registered local MCP server. Pi's built-in Bash and PowerShell tools, the interactive `!` / `!!` shell, and everything the agent itself runs keep the original environment — they still fail to find `node` when there is no real Node, exactly as before.
-- It is a runtime compatibility mechanism. Pi never reinstalls extensions, never rewrites their `package.json`, lockfiles, or `node_modules` trees, and never migrates them between package managers.
+- It is a runtime compatibility mechanism. Pi never reinstalls extensions, never rewrites their `package.json`, lockfiles, or `node_modules` trees, and never migrates them between package managers. A local plugin whose dependencies were prepared outside Pi loads through its normal local entry without `pi install`, and that tree stays as it was.
 - It is not a full Node.js. Bun implements a large compatible subset, but native Node addons (`.node` binaries) and Node-specific behavior outside that subset still fail. Bun-specific incompatibilities are not masked or retried.
 - Explicit executable paths are never redirected. Only the bare command name `node` resolved through `PATH` is affected; a failing explicit path or a crashing real Node is never retried under Bun.
 
