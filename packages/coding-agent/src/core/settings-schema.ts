@@ -493,6 +493,13 @@ export const SettingsSchema = Type.Object(
 				default: SETTINGS_DEFAULTS.extensionNodeFallbackExclude,
 			}),
 		),
+		extensionNodeToolchain: Type.Optional(
+			Type.Union([Type.Literal("fork"), Type.Literal("system")], {
+				description:
+					'Where the standalone binary places its node/npm/npx/corepack toolchain on extension PATH. "fork" prepends it so it wins over a system Node. "system" appends it so a real Node wins and the toolchain is only a fallback. PI_EXTENSION_NODE_TOOLCHAIN=fork|system|off overrides this for one process.',
+				default: SETTINGS_DEFAULTS.extensionNodeToolchain,
+			}),
+		),
 		queueMode: Type.Optional(
 			Type.Union([Type.Literal("all"), Type.Literal("one-at-a-time")], {
 				description: "Legacy setting migrated to steeringMode.",

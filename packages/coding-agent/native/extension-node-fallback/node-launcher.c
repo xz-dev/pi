@@ -111,11 +111,21 @@ static WCHAR *arguments_after_launcher(void) {
 	return cursor;
 }
 
+static int is_node_version_request(const WCHAR *tail) {
+	const WCHAR *cursor = tail;
+	while (*cursor == L' ' || *cursor == L'\t') cursor++;
+	if (wcsncmp(cursor, L"--version", 9) == 0 && (cursor[9] == L'\0' || cursor[9] == L' ' || cursor[9] == L'\t'))
+		return 1;
+	if (wcsncmp(cursor, L"-v", 2) == 0 && (cursor[2] == L'\0' || cursor[2] == L' ' || cursor[2] == L'\t')) return 1;
+	return 0;
+}
+
 static WCHAR *make_child_command_line(const WCHAR *target, const WCHAR *preload, const WCHAR *tail) {
-	const size_t length = wcslen(target) + wcslen(preload) + wcslen(tail) + 32;
+	const WCHAR *effective_tail = is_node_version_request(tail) ? L" -p process.version" : tail;
+	const size_t length = wcslen(target) + wcslen(preload) + wcslen(effective_tail) + 32;
 	WCHAR *command_line = malloc(length * sizeof(WCHAR));
 	if (!command_line) return NULL;
-	swprintf(command_line, length, L"\"%ls\" --preload \"%ls\"%ls", target, preload, tail);
+	swprintf(command_line, length, L"\"%ls\" --preload \"%ls\"%ls", target, preload, effective_tail);
 	return command_line;
 }
 
@@ -165,7 +175,7 @@ int main(void) {
 		return 1;
 	}
 
-	if (!SetEnvironmentVariableW(L"BUN_BE_BUN", L"1")) {
+	if (!SetEnvironmentVariableW(L"BUN_BE_BUN", L"1") || !SetEnvironmentVariableW(L"PI_EXTENSION_NODE_SHIM", L"1")) {
 		print_error("could not prepare the embedded Bun child environment");
 		free(target_path);
 		free(preload_path);

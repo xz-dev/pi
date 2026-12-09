@@ -53,9 +53,9 @@ describe("extensionNodeChildEnv", () => {
 		return env.PATH;
 	}
 
-	function lastPathComponent(env: NodeJS.ProcessEnv): string {
-		const component = pathValue(env)?.split(delimiter).at(-1);
-		if (!component) throw new Error("PATH has no launcher component");
+	function firstPathComponent(env: NodeJS.ProcessEnv): string {
+		const component = pathValue(env)?.split(delimiter)[0];
+		if (!component) throw new Error("PATH has no toolchain component");
 		return component;
 	}
 
@@ -68,7 +68,7 @@ describe("extensionNodeChildEnv", () => {
 		expect(existsSync(join(binDir, "extension-node-fallback"))).toBe(false);
 	});
 
-	it("appends one private launcher last without mutating the input environment", async () => {
+	it("prepends one private toolchain without mutating the input environment", async () => {
 		const { extensionNodeChildEnv } = await loadModule(true);
 		const originalPath = `/real-node${delimiter}/missing`;
 		const env = { PATH: originalPath, OTHER: "kept" };
@@ -80,8 +80,8 @@ describe("extensionNodeChildEnv", () => {
 		expect(childEnv.OTHER).toBe("kept");
 		expect(childEnv.BUN_BE_BUN).toBeUndefined();
 		const components = pathValue(childEnv)?.split(delimiter) ?? [];
-		expect(components.slice(0, 2)).toEqual(["/real-node", "/missing"]);
-		const launcherDir = components.at(-1);
+		expect(components.slice(1, 3)).toEqual(["/real-node", "/missing"]);
+		const launcherDir = components[0];
 		expect(launcherDir).toBeDefined();
 		expect(launcherDir).not.toBe(binDir);
 		expect(launcherDir).toContain(join(binDir, "extension-node-fallback"));
@@ -91,8 +91,20 @@ describe("extensionNodeChildEnv", () => {
 		expect(statSync(launcherPath).mode & 0o777).toBe(0o700);
 		const launcher = readFileSync(launcherPath, "utf8");
 		expect(launcher).toContain("BUN_BE_BUN=1 exec");
+		expect(launcher).toContain("PI_EXTENSION_NODE_SHIM=1");
 		expect(launcher).toContain("--preload");
+		expect(launcher).toContain("process.version");
+		const preload = launcher.match(/base64,([A-Za-z0-9+/=]+)/)?.[1];
+		expect(Buffer.from(preload ?? "", "base64").toString("utf8")).toContain("delete process.versions.bun");
 		expect(launcher).toContain('"$@"');
+		for (const name of ["npm", "npx", "corepack"]) {
+			const tool = readFileSync(join(launcherDir!, name), "utf8");
+			expect(tool).toContain("x --bun");
+			expect(statSync(join(launcherDir!, name)).mode & 0o777).toBe(0o700);
+		}
+		expect(readFileSync(join(launcherDir!, "npm"), "utf8")).toContain("npm@12.2.3");
+		expect(readFileSync(join(launcherDir!, "npx"), "utf8")).toContain("-p npm@12.2.3 npx");
+		expect(readFileSync(join(launcherDir!, "corepack"), "utf8")).toContain("corepack@0.37.0");
 
 		const secondEnv = extensionNodeChildEnv(childEnv, true);
 		expect(
@@ -100,18 +112,42 @@ describe("extensionNodeChildEnv", () => {
 				?.split(delimiter)
 				.filter((component) => component === launcherDir),
 		).toHaveLength(1);
-		expect(pathValue(secondEnv)?.split(delimiter).at(-1)).toBe(launcherDir);
+		expect(pathValue(secondEnv)?.split(delimiter)[0]).toBe(launcherDir);
 	});
 
-	it("moves an inherited launcher component back to the end instead of overriding real paths", async () => {
+	it("moves an inherited toolchain directory back to the front", async () => {
 		const { extensionNodeChildEnv } = await loadModule(true);
 		const first = extensionNodeChildEnv({ PATH: "user-bin" }, true);
-		const launcherDir = lastPathComponent(first);
+		const launcherDir = pathValue(first)?.split(delimiter)[0];
+		if (!launcherDir) throw new Error("PATH has no toolchain component");
 		const inherited = { PATH: [`late`, launcherDir, `early`].join(delimiter) };
 
 		const childEnv = extensionNodeChildEnv(inherited, true);
 
-		expect(pathValue(childEnv)).toBe(["late", "early", launcherDir].join(delimiter));
+		expect(pathValue(childEnv)).toBe([launcherDir, "late", "early"].join(delimiter));
+	});
+
+	it("appends the toolchain when the process opts into a system Node", async () => {
+		const { extensionNodeChildEnv, setExtensionNodeToolchainMode } = await loadModule(true);
+		setExtensionNodeToolchainMode("system");
+		const childEnv = extensionNodeChildEnv({ PATH: "/real-node" }, true);
+		const components = pathValue(childEnv)?.split(delimiter) ?? [];
+		expect(components[0]).toBe("/real-node");
+		expect(components.at(-1)).toContain(join(binDir, "extension-node-fallback"));
+		setExtensionNodeToolchainMode("fork");
+	});
+
+	it("omits the toolchain when PI_EXTENSION_NODE_TOOLCHAIN=off", async () => {
+		const { extensionNodeChildEnv } = await loadModule(true);
+		const previous = process.env.PI_EXTENSION_NODE_TOOLCHAIN;
+		process.env.PI_EXTENSION_NODE_TOOLCHAIN = "off";
+		try {
+			const childEnv = extensionNodeChildEnv({ PATH: "/real-node" }, true);
+			expect(pathValue(childEnv)).toBe("/real-node");
+		} finally {
+			if (previous === undefined) delete process.env.PI_EXTENSION_NODE_TOOLCHAIN;
+			else process.env.PI_EXTENSION_NODE_TOOLCHAIN = previous;
+		}
 	});
 
 	it("uses an empty PATH as the base but leaves a missing PATH on the operating system default", async () => {
@@ -127,7 +163,7 @@ describe("extensionNodeChildEnv", () => {
 	it("removes only Pi's own launcher component for excluded nested children", async () => {
 		const { extensionNodeChildEnv } = await loadModule(true);
 		const allowedEnv = extensionNodeChildEnv({ PATH: "user-bin" }, true);
-		const launcherDir = lastPathComponent(allowedEnv);
+		const launcherDir = firstPathComponent(allowedEnv);
 		const lookalike = `${launcherDir}-user-copy`;
 		const inherited = {
 			PATH: ["before", launcherDir, lookalike, launcherDir, "after"].join(delimiter),
@@ -150,20 +186,27 @@ describe("extensionNodeChildEnv", () => {
 		expect(existsSync(join(binDir, "extension-node-fallback"))).toBe(false);
 	});
 
-	it.skipIf(process.platform === "win32")("keeps a real node first on PATH ahead of the fallback", async () => {
-		const { extensionNodeChildEnv } = await loadModule(true);
+	it.skipIf(process.platform === "win32")("prefers the toolchain over a real node unless the process opts out", async () => {
+		const { extensionNodeChildEnv, setExtensionNodeToolchainMode } = await loadModule(true);
 		const realNodeDir = join(tempDir, "real-node");
 		mkdirSync(realNodeDir);
 		const realNode = join(realNodeDir, "node");
 		writeFileSync(realNode, "#!/bin/sh\nprintf 'real node\\n'\n");
 		chmodSync(realNode, 0o700);
 
-		const childEnv = extensionNodeChildEnv({ PATH: realNodeDir }, true);
-		const result = spawnSync("node", ["--version"], { env: childEnv, encoding: "utf8" });
+		const forkEnv = extensionNodeChildEnv({ PATH: realNodeDir }, true);
+		const toolchain = firstPathComponent(forkEnv);
+		expect(toolchain).toContain(join(binDir, "extension-node-fallback"));
+		const which = spawnSync("/bin/sh", ["-c", "command -v node"], { env: forkEnv, encoding: "utf8" });
+		expect(which.stdout.trim()).toBe(join(toolchain, "node"));
 
+		setExtensionNodeToolchainMode("system");
+		const systemEnv = extensionNodeChildEnv({ PATH: realNodeDir }, true);
+		const result = spawnSync("node", ["--version"], { env: systemEnv, encoding: "utf8" });
 		expect(result.error).toBeUndefined();
 		expect(result.status).toBe(0);
 		expect(result.stdout).toBe("real node\n");
+		setExtensionNodeToolchainMode("fork");
 	});
 
 	it.skipIf(process.platform === "win32")(
@@ -283,20 +326,27 @@ process.stdout.write(JSON.stringify({
 			expect(payload.piStderr).toBe("");
 		});
 
-		it("removes Bun mode for eval calls and still reports Bun for node --version", async () => {
+		it("removes Bun identity and reports a Node 24+ version", async () => {
 			const childEnv = await compiledChildEnv(cleanHomeEnv());
 
-			const evalResult = spawnSync("node", ["-e", "console.log(process.env.BUN_BE_BUN ?? 'missing')"], {
-				env: childEnv,
-				encoding: "utf8",
-				timeout: 10_000,
-			});
+			const evalResult = spawnSync(
+				"node",
+				[
+					"-e",
+					"console.log([process.env.BUN_BE_BUN ?? 'missing', process.env.PI_EXTENSION_NODE_SHIM ?? 'missing', process.versions.bun ?? 'missing', process.versions.node].join(' '))",
+				],
+				{ env: childEnv, encoding: "utf8", timeout: 10_000 },
+			);
 			const versionResult = spawnSync("node", ["--version"], { env: childEnv, encoding: "utf8", timeout: 10_000 });
 
 			expect(evalResult.status).toBe(0);
-			expect(evalResult.stdout.trim()).toBe("missing");
+			const [bunMode, shim, bunVersion, nodeVersion] = evalResult.stdout.trim().split(" ");
+			expect(bunMode).toBe("missing");
+			expect(shim).toBe("1");
+			expect(bunVersion).toBe("missing");
+			expect(Number.parseInt(nodeVersion ?? "0", 10)).toBeGreaterThanOrEqual(24);
 			expect(versionResult.status).toBe(0);
-			expect(versionResult.stdout.trim()).toMatch(/^\d+\.\d+\.\d+$/);
+			expect(versionResult.stdout.trim()).toBe(`v${nodeVersion}`);
 		});
 
 		it("execs into the runtime process and delivers signals to it", async () => {

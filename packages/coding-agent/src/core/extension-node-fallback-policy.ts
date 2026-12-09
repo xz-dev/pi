@@ -6,6 +6,7 @@ import { mcpNamespace } from "@earendil-works/pi-mcp";
  */
 export const BASE_EXTENSION_DEFAULTS = {
 	extensionNodeFallbackExclude: ["*"],
+	extensionNodeToolchain: "fork",
 } as const;
 
 /** Whether a local MCP server may use embedded-Bun fallback for bare `node` subprocesses. */

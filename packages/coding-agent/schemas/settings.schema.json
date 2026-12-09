@@ -809,6 +809,20 @@
         "*"
       ]
     },
+    "extensionNodeToolchain": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "fork"
+        },
+        {
+          "type": "string",
+          "const": "system"
+        }
+      ],
+      "description": "Where the standalone binary places its node/npm/npx/corepack toolchain on extension PATH. \"fork\" prepends it so it wins over a system Node. \"system\" appends it so a real Node wins and the toolchain is only a fallback. PI_EXTENSION_NODE_TOOLCHAIN=fork|system|off overrides this for one process.",
+      "default": "fork"
+    },
     "queueMode": {
       "anyOf": [
         {
