@@ -1365,7 +1365,34 @@ export class DefaultPackageManager implements PackageManager {
 			const sourceUpdates = scope === "user" ? userNpmUpdates : projectNpmUpdates;
 			tasks.push(
 				(async () => {
-					await this.updateNpmBatch(sourceUpdates, scope);
+					const updating = new Set(sourceUpdates.map((entry) => entry.parsed.name));
+					// A current version still has to be recorded. `bun update <name>` exits
+					// when that name is missing from an existing bun.lock, and a package that
+					// is only present as files is invisible to the next Bun install.
+					const mergeOnly = this.npmSourcesAbsentFromEmbeddedProject(
+						candidates,
+						this.getNpmInstallRoot(scope, false),
+					).filter((entry) => {
+						if (updating.has(entry.parsed.name)) return false;
+						const checked = npmCheckResults.find(
+							(result) => result.entry.source === entry.source && result.entry.scope === entry.scope,
+						);
+						const installed = checked?.entry.installedVersion;
+						const target = checked?.entry.targetVersion;
+						// Recording `name@latest` would replace a newer installed copy.
+						return !(installed && target && gt(installed, target));
+					});
+					await this.updateNpmBatch([...sourceUpdates, ...mergeOnly], scope);
+					const scopeLabel = scope === "project" ? " (project)" : "";
+					for (const entry of mergeOnly) {
+						this.emitProgress({
+							type: "result",
+							action: "update",
+							subject: "package",
+							source: entry.source,
+							message: `${entry.source}${scopeLabel} merged into the Bun-managed install`,
+						});
+					}
 					dependencyOutcomes.push(...(await this.updateNpmDependencies(candidates, scope)));
 				})(),
 			);
@@ -1483,6 +1510,53 @@ export class DefaultPackageManager implements PackageManager {
 		}
 	}
 
+	private declaredNpmDependencyNames(installRoot: string): Set<string> {
+		const names = new Set<string>();
+		const manifestPath = join(installRoot, "package.json");
+		if (!existsSync(manifestPath)) return names;
+		try {
+			const manifest = JSON.parse(stripBom(readFileSync(manifestPath, "utf8"))) as {
+				dependencies?: Record<string, unknown>;
+				devDependencies?: Record<string, unknown>;
+				optionalDependencies?: Record<string, unknown>;
+			};
+			for (const dependencies of [manifest.dependencies, manifest.devDependencies, manifest.optionalDependencies]) {
+				if (!dependencies || typeof dependencies !== "object" || Array.isArray(dependencies)) continue;
+				for (const [name, value] of Object.entries(dependencies)) {
+					if (typeof value === "string") names.add(name);
+				}
+			}
+		} catch {
+			// An unreadable manifest declares nothing, so the install path rewrites it.
+		}
+		return names;
+	}
+
+	/** Names in a readable text bun.lock. Undefined when there is no text lock or it cannot be parsed. */
+	private lockedBunPackageNames(installRoot: string): Set<string> | undefined {
+		const lockPath = join(installRoot, "bun.lock");
+		if (!existsSync(lockPath)) return undefined;
+		try {
+			return new Set(parseBunLockfilePackages(readFileSync(lockPath, "utf8")).map((entry) => entry.name));
+		} catch {
+			// An unsupported lock is not evidence that a registered package is absent.
+			return undefined;
+		}
+	}
+
+	/**
+	 * Registered packages embedded Bun will not update until they are in package.json
+	 * and, when a text lock already exists, in that lock.
+	 */
+	private npmSourcesAbsentFromEmbeddedProject(sources: NpmUpdateTarget[], installRoot: string): NpmUpdateTarget[] {
+		if (!this.getNpmCommand().embeddedBun) return [];
+		const declared = this.declaredNpmDependencyNames(installRoot);
+		const locked = this.lockedBunPackageNames(installRoot);
+		return sources.filter(
+			({ parsed }) => !declared.has(parsed.name) || (locked !== undefined && !locked.has(parsed.name)),
+		);
+	}
+
 	private async updateNpmBatch(sources: NpmUpdateTarget[], scope: InstalledSourceScope): Promise<void> {
 		if (sources.length === 0) {
 			return;
@@ -1497,17 +1571,8 @@ export class DefaultPackageManager implements PackageManager {
 				const installRoot = this.getNpmInstallRoot(scope, false);
 				this.ensureNpmProject(installRoot);
 				// Bun update requires manifest declarations, not just Pi settings or installed files (#6).
-				const manifest = JSON.parse(stripBom(readFileSync(join(installRoot, "package.json"), "utf-8"))) as {
-					dependencies?: Record<string, unknown>;
-					devDependencies?: Record<string, unknown>;
-					optionalDependencies?: Record<string, unknown>;
-				};
-				const missing = sources.filter(
-					({ parsed }) =>
-						![manifest.dependencies, manifest.devDependencies, manifest.optionalDependencies].some(
-							(dependencies) => typeof dependencies?.[parsed.name] === "string",
-						),
-				);
+				const declared = this.declaredNpmDependencyNames(installRoot);
+				const missing = sources.filter(({ parsed }) => !declared.has(parsed.name));
 				if (missing.length > 0) {
 					await this.withUpdateRetry(sourceLabel, () =>
 						this.runNpmCommand(
