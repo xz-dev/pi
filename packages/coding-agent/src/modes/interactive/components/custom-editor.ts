@@ -16,8 +16,11 @@ export class CustomEditor extends Editor {
 	public readonly embedWorkingStatus: boolean;
 	public actionHandlers: Map<AppKeybinding, () => void> = new Map();
 
-	// Special handlers that can be dynamically replaced
-	public onEscape?: () => void;
+	/**
+	 * Interrupt action (`app.interrupt`) when autocomplete is not open.
+	 * `data` is the terminal input that matched the binding.
+	 */
+	public onEscape?: (data?: string) => void;
 	public onCtrlD?: () => void;
 	public onPasteImage?: () => void;
 	/** Handler for extension-registered shortcuts. Returns true if handled. */
@@ -115,7 +118,7 @@ export class CustomEditor extends Editor {
 				// Use dynamic onEscape if set, otherwise registered handler
 				const handler = this.onEscape ?? this.actionHandlers.get("app.interrupt");
 				if (handler) {
-					handler();
+					handler(data);
 					return;
 				}
 			}
