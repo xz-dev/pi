@@ -922,6 +922,16 @@
       "description": "Lines scrolled per wheel event in fullscreen mode; numeric values are clamped from 1 to 100.",
       "default": "auto"
     },
+    "extensionNodeFallbackExclude": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Sources excluded from embedded-Bun fallback for bare node subprocesses. \"*\" disables all fallback; package identities use npm:<name>, git:<host>/<path>, or local:<path>; \"mcp:<server>\" and \"mcp:*\" exclude MCP servers.",
+      "default": [
+        "*"
+      ]
+    },
     "queueMode": {
       "anyOf": [
         {
