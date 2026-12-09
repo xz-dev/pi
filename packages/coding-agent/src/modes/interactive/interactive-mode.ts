@@ -706,8 +706,8 @@ export class InteractiveMode {
 		handler: (data: string) => { consume?: boolean; data?: string } | undefined;
 		unsubscribe: () => void;
 	}>();
-	/** Idle `app.interrupt` listeners. Not a raw terminal listener: focus routing runs first. */
-	private readonly idleInterruptHandlers = new Set<IdleInterruptHandler>();
+	/** Idle `app.interrupt` listeners. Absent until the first subscription. Not a raw terminal listener. */
+	private idleInterruptHandlers?: Set<IdleInterruptHandler>;
 	/** Bytes of the `app.interrupt` key currently being handled. */
 	private pendingInterruptData = "";
 
@@ -2710,7 +2710,7 @@ export class InteractiveMode {
 		// newest first, the same way done() does, but leave the promises pending as for inline dialogs.
 		for (const removeOverlay of [...this.extensionOverlays.values()].reverse()) removeOverlay();
 		this.clearExtensionTerminalInputListeners();
-		this.idleInterruptHandlers.clear();
+		this.idleInterruptHandlers?.clear();
 		this.setExtensionFooter(undefined);
 		this.setExtensionHeader(undefined);
 		this.clearExtensionWidgets();
@@ -3306,9 +3306,14 @@ export class InteractiveMode {
 
 	/** Register an idle-interrupt listener. The returned function removes it. */
 	private addIdleInterruptHandler(handler: IdleInterruptHandler): () => void {
-		this.idleInterruptHandlers.add(handler);
+		let handlers = this.idleInterruptHandlers;
+		if (!handlers) {
+			handlers = new Set();
+			this.idleInterruptHandlers = handlers;
+		}
+		handlers.add(handler);
 		return () => {
-			this.idleInterruptHandlers.delete(handler);
+			handlers.delete(handler);
 		};
 	}
 
@@ -3318,8 +3323,10 @@ export class InteractiveMode {
 	 * runs; one handler does not hide the key from the others.
 	 */
 	private dispatchIdleInterrupt(data: string): boolean {
+		const handlers = this.idleInterruptHandlers;
+		if (!handlers) return false;
 		let handled = false;
-		for (const handler of [...this.idleInterruptHandlers]) {
+		for (const handler of [...handlers]) {
 			try {
 				const result = handler({ keybinding: "app.interrupt", data });
 				if (result?.action === "handled") handled = true;
@@ -7480,7 +7487,7 @@ export class InteractiveMode {
 		this.clearStatusIndicator();
 		this.themeController.disableAutoSync();
 		this.clearExtensionTerminalInputListeners();
-		this.idleInterruptHandlers.clear();
+		this.idleInterruptHandlers?.clear();
 		this.footer.dispose();
 		this.footerDataProvider.dispose();
 		if (this.unsubscribe) {

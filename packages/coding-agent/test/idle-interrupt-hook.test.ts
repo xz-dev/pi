@@ -25,6 +25,7 @@ type IdleContext = {
 	lastEscapeTime: number;
 	showTreeSelector: ReturnType<typeof vi.fn>;
 	showUserMessageSelector: ReturnType<typeof vi.fn>;
+	cancelStartupRecovery: ReturnType<typeof vi.fn>;
 	ui: { onDebug?: () => void };
 	idleInterruptHandlers: Set<IdleInterruptHandler>;
 	showError: ReturnType<typeof vi.fn>;
@@ -96,6 +97,7 @@ function setup(interrupt?: KeyId): {
 		lastEscapeTime: 0,
 		showTreeSelector: vi.fn(),
 		showUserMessageSelector: vi.fn(),
+		cancelStartupRecovery: vi.fn(),
 		ui: {},
 		idleInterruptHandlers: new Set<IdleInterruptHandler>(),
 		showError: vi.fn(),
