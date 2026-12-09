@@ -619,9 +619,9 @@ async function fabricCase() {
 	writeFileSync(
 		join(ext, "index.js"),
 		`import { spawn } from "node:child_process";
-import { createRequire } from "node:module";
-const require = createRequire(import.meta.url);
-const bootstrap = require.resolve("pi-fabric/dist/daemon/bootstrap.js");
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+const bootstrap = join(dirname(fileURLToPath(import.meta.resolve("pi-fabric"))), "daemon", "bootstrap.js");
 export default async function () {
 	const child = spawn("node", [bootstrap], { stdio: ["ignore", "pipe", "pipe"] });
 	let err = "";
