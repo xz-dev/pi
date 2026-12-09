@@ -11,11 +11,13 @@ import type { Provider } from "@earendil-works/pi-ai";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
 import type { KeyId } from "@earendil-works/pi-tui";
 import type { createJiti } from "jiti";
-import { CONFIG_DIR_NAME, getAgentDir, isBunBinary, isBundledNode } from "../../config.ts";
+import { CONFIG_DIR_NAME, getAgentDir, isBunBinary, isBundledNode, isBunRuntime } from "../../config.ts";
 import { canonicalizePath, pathsEqual, resolvePath } from "../../utils/paths.ts";
 import { createEventBus, type EventBus } from "../event-bus.ts";
 import type { ExecOptions } from "../exec.ts";
 import { execCommand } from "../exec.ts";
+import { allowsMcpNodeFallback } from "../extension-node-fallback-policy.ts";
+import { setMcpNodeFallbackPolicy } from "../mcp-node-fallback.ts";
 import { type McpServerConfig, McpServerRegistry, validateMcpServerConfig } from "../mcp-servers.ts";
 import { readPiManifest } from "../pi-manifest.ts";
 import { sessionProcessRegistries } from "../process-ownership.ts";
@@ -41,6 +43,20 @@ import type {
 	ToolRendererResolver,
 	UsageRecord,
 } from "./types.ts";
+import { installExtensionNodeFallbackBunPlugin } from "./node-fallback-bun-plugin.ts";
+import type { ToolRenderers } from "./types.ts";
+import {
+	bindExtensionNodeFallbackCallback,
+	type ExtensionNodeFallbackOwner,
+	type ExtensionNodeFallbackPolicy,
+	extensionNodeFallbackExclusions,
+	normalizeExtensionNodeFallbackPolicy,
+	registerExtensionNodeFallbackOwner,
+	registeredExtensionNodeFallbackAllowed,
+	runWithExtensionNodeFallbackOwner,
+	setExtensionNodeFallbackExclusions,
+} from "./node-fallback-owner.ts";
+import { extensionNodeFallbackLoaderOptions } from "./node-fallback-transform.ts";
 
 const require = createRequire(import.meta.url);
 
@@ -261,6 +277,7 @@ function createExtensionAPI(
 	runtime: ExtensionRuntime,
 	cwd: string,
 	eventBus: EventBus,
+	owner: ExtensionNodeFallbackOwner,
 ): { api: ExtensionAPI; commit: () => void; discard: () => void } {
 	const pendingFlagValues = new Map<string, boolean | string>();
 	const pendingRuntimeChanges: Array<() => void> = [];
@@ -282,11 +299,15 @@ function createExtensionAPI(
 		loadingUnsubscribers.length = 0;
 	};
 
+	const ownedCallback = <Args extends unknown[], Result>(
+		callback: (...args: Args) => Result,
+	): ((...args: Args) => Result) => bindExtensionNodeFallbackCallback(owner, callback);
+
 	const api = {
 		// Registration methods - write to extension
 		on(event: string, handler: HandlerFn, options?: { uninterruptible?: boolean }): () => void {
 			assertActive();
-			const registeredHandler: HandlerFn = (...args) => handler(...args);
+			const registeredHandler: HandlerFn = ownedCallback(handler);
 			const list = extension.handlers.get(event) ?? [];
 			list.push(registeredHandler);
 			if (event === "message_end" && options?.uninterruptible === true) {
@@ -311,8 +332,17 @@ function createExtensionAPI(
 					`Tool "${tool.name}" registered by extension "${extension.path}" must define an object parameter schema.`,
 				);
 			}
+			const ownedTool: ToolDefinition = {
+				...tool,
+				execute: ownedCallback(tool.execute),
+				...(tool.prepareArguments ? { prepareArguments: ownedCallback(tool.prepareArguments) } : {}),
+				...(tool.reachesTools ? { reachesTools: ownedCallback(tool.reachesTools) } : {}),
+				...(tool.prepareLoadout ? { prepareLoadout: ownedCallback(tool.prepareLoadout) } : {}),
+				...(tool.renderCall ? { renderCall: ownedCallback(tool.renderCall) } : {}),
+				...(tool.renderResult ? { renderResult: ownedCallback(tool.renderResult) } : {}),
+			};
 			extension.tools.set(tool.name, {
-				definition: tool,
+				definition: ownedTool,
 				sourceInfo: extension.sourceInfo,
 			});
 			runtime.refreshTools();
@@ -332,6 +362,10 @@ function createExtensionAPI(
 				name,
 				sourceInfo: extension.sourceInfo,
 				...options,
+				handler: ownedCallback(options.handler),
+				...(options.getArgumentCompletions
+					? { getArgumentCompletions: ownedCallback(options.getArgumentCompletions) }
+					: {}),
 			});
 		},
 
@@ -343,7 +377,12 @@ function createExtensionAPI(
 			},
 		): void {
 			assertActive();
-			extension.shortcuts.set(shortcut, { shortcut, extensionPath: extension.path, ...options });
+			extension.shortcuts.set(shortcut, {
+				shortcut,
+				extensionPath: extension.path,
+				...options,
+				handler: ownedCallback(options.handler),
+			});
 		},
 
 		registerFlag(
@@ -368,13 +407,13 @@ function createExtensionAPI(
 
 		registerMessageRenderer<T>(customType: string, renderer: MessageRenderer<T>): void {
 			assertActive();
-			extension.messageRenderers.set(customType, renderer as MessageRenderer);
+			extension.messageRenderers.set(customType, ownedCallback(renderer) as MessageRenderer);
 		},
 
 		registerMarkdownTransformer(transformer: MarkdownTransformer, options?: MarkdownTransformerOptions): void {
 			assertActive();
 			extension.markdownTransformer = {
-				transformer,
+				transformer: ownedCallback(transformer),
 				messageTypes: new Set(options?.messageTypes ?? DEFAULT_MARKDOWN_MESSAGE_TYPES),
 			};
 		},
@@ -382,13 +421,30 @@ function createExtensionAPI(
 		registerEntryRenderer<T>(customType: string, renderer: EntryRenderer<T>): void {
 			assertActive();
 			extension.entryRenderers ??= new Map();
-			extension.entryRenderers.set(customType, renderer as EntryRenderer);
+			extension.entryRenderers.set(customType, ownedCallback(renderer) as EntryRenderer);
 		},
 
 		registerToolRenderer(resolver: ToolRendererResolver): void {
 			assertActive();
 			extension.toolRenderers ??= [];
-			extension.toolRenderers.push(resolver);
+			extension.toolRenderers.push(
+				ownedCallback((toolName, next) => {
+					let passed: ToolRenderers | undefined;
+					const renderers = resolver(toolName, () => {
+						passed = next();
+						return passed;
+					});
+					if (!renderers) return renderers;
+					// A passthrough of the next resolver's functions must stay identical.
+					const keep = <Fn extends (...args: never[]) => unknown>(fn: Fn | undefined, base: Fn | undefined) =>
+						fn && fn !== base ? ownedCallback(fn) : fn;
+					return {
+						...(renderers.renderShell ? { renderShell: renderers.renderShell } : {}),
+						...(renderers.renderCall ? { renderCall: keep(renderers.renderCall, passed?.renderCall) } : {}),
+						...(renderers.renderResult ? { renderResult: keep(renderers.renderResult, passed?.renderResult) } : {}),
+					};
+				}) as ToolRendererResolver,
+			);
 		},
 
 		// Flag access - checks extension registered it, reads from runtime
@@ -436,11 +492,13 @@ function createExtensionAPI(
 
 		exec(command: string, args: string[], options?: ExecOptions) {
 			assertActive();
-			return execCommand(command, args, options?.cwd ?? cwd, options, {
-				registry: sessionProcessRegistries.get(runtime),
-				purpose: `extension ${extension.path} pi.exec`,
-				provenance: { toolName: "pi.exec", toolCallId: crypto.randomUUID(), extensionPath: extension.path },
-			});
+			return runWithExtensionNodeFallbackOwner(owner, () =>
+				execCommand(command, args, options?.cwd ?? cwd, options, {
+					registry: sessionProcessRegistries.get(runtime),
+					purpose: `extension ${extension.path} pi.exec`,
+					provenance: { toolName: "pi.exec", toolCallId: crypto.randomUUID(), extensionPath: extension.path },
+				}),
+			);
 		},
 
 		getActiveTools(): string[] {
@@ -554,7 +612,7 @@ function createExtensionAPI(
 				// console.error, which draws over the interactive TUI (#11264).
 				const reportingHandler = async (data: unknown) => {
 					try {
-						await handler(data);
+						await runWithExtensionNodeFallbackOwner(owner, () => handler(data));
 					} catch (error) {
 						runtime.reportError({
 							extensionPath: extension.path,
@@ -570,6 +628,17 @@ function createExtensionAPI(
 			},
 		},
 	} as ExtensionAPI;
+
+	// MCP servers can reconnect after the registering callback returned. Read the exclusion list and the
+	// registrar registry at query time so pre-trust corrections apply without rebuilding this closure.
+	setMcpNodeFallbackPolicy(api, (serverName, registeringExtensionPath) => {
+		if (!allowsMcpNodeFallback(extensionNodeFallbackExclusions(runtime), serverName)) return false;
+		if (registeringExtensionPath === undefined) return true;
+		if (registeringExtensionPath === extension.path || registeringExtensionPath === extension.resolvedPath) {
+			return owner.allowed;
+		}
+		return registeredExtensionNodeFallbackAllowed(runtime, registeringExtensionPath) ?? false;
+	});
 
 	return {
 		api,
@@ -600,7 +669,11 @@ function isCurrentCacheToken(cacheToken: ExtensionCacheToken | undefined): cache
 	);
 }
 
-async function loadExtensionModule(extensionPath: string, cacheToken?: ExtensionCacheToken) {
+async function loadExtensionModule(
+	extensionPath: string,
+	cacheToken?: ExtensionCacheToken,
+	owner?: ExtensionNodeFallbackOwner,
+) {
 	if (isCurrentCacheToken(cacheToken)) {
 		const cachedFactory = extensionCache.get(extensionPath);
 		if (cachedFactory) {
@@ -608,21 +681,35 @@ async function loadExtensionModule(extensionPath: string, cacheToken?: Extension
 		}
 	}
 
+	if (isBunBinary) {
+		installExtensionNodeFallbackBunPlugin({ createJiti: getCreateJiti, virtualModules: getVirtualModules });
+	}
 	const createJitiImpl = await getCreateJiti();
+	// Plain Bun already loads modules natively; the fallback exists only in the compiled Bun binary.
+	// Node runtimes use jiti's transform path either way, so tests exercise the same rewrite there.
+	const fallbackLoader = !isBunRuntime || isBunBinary ? extensionNodeFallbackLoaderOptions() : undefined;
+	const mergeVirtualModules = (base: Record<string, unknown> | undefined) => {
+		const merged = fallbackLoader ? { ...base, ...fallbackLoader.virtualModule } : base;
+		return merged ? { virtualModules: merged } : {};
+	};
+	// jiti's filesystem cache key does not include Babel plugins. Never share entries between
+	// the child_process rewrite and an untransformed load of the same extension file.
+	const transformOptions = fallbackLoader ? { transformOptions: fallbackLoader.transformOptions, fsCache: false } : {};
 	// Compiled binaries and the bundled Node distribution use embedded modules.
 	// Source TypeScript reuses host modules and root tsconfig paths. Unbundled
 	// Node builds use dist aliases and do not need the bundled virtual modules.
 	const resolutionOptions = usesEmbeddedModules
-		? { virtualModules: await getVirtualModules(), tryNative: false }
+		? { ...mergeVirtualModules(await getVirtualModules()), tryNative: false, ...transformOptions }
 		: isTypeScriptSourceRuntime
-			? { virtualModules: await getVirtualModules(), tsconfigPaths: true }
-			: { alias: getAliases() };
+			? { ...mergeVirtualModules(await getVirtualModules()), tsconfigPaths: true, ...transformOptions }
+			: { alias: getAliases(), ...mergeVirtualModules(undefined), ...transformOptions };
 	const jiti = createJitiImpl(import.meta.url, {
 		moduleCache: false,
 		...resolutionOptions,
 	});
 
-	const module = await jiti.import(canonicalizePath(extensionPath), { default: true });
+	const loadModule = () => jiti.import(canonicalizePath(extensionPath), { default: true });
+	const module = owner ? await runWithExtensionNodeFallbackOwner(owner, loadModule) : await loadModule();
 	const factory = module as ExtensionFactory;
 	if (typeof factory !== "function") {
 		return undefined;
@@ -662,11 +749,12 @@ async function initializeExtension(
 	cwd: string,
 	eventBus: EventBus,
 	runtime: ExtensionRuntime,
+	owner: ExtensionNodeFallbackOwner,
 ): Promise<Extension> {
 	const extension = createExtension(extensionPath, resolvedPath);
-	const load = createExtensionAPI(extension, runtime, cwd, eventBus);
+	const load = createExtensionAPI(extension, runtime, cwd, eventBus, owner);
 	try {
-		await factory(load.api);
+		await runWithExtensionNodeFallbackOwner(owner, () => factory(load.api));
 		load.commit();
 	} catch (error) {
 		load.discard();
@@ -682,17 +770,25 @@ async function loadExtension(
 	eventBus: EventBus,
 	runtime: ExtensionRuntime,
 	cacheToken?: ExtensionCacheToken,
+	policy?: ExtensionNodeFallbackPolicy,
 ): Promise<{ extension: Extension | null; error: string | null }> {
 	const resolvedPath = resolvePath(extensionPath, cwd, { normalizeUnicodeSpaces: true });
 
 	try {
-		const factory = await loadExtensionModule(resolvedPath, cacheToken);
+		const resolvedPolicy = normalizeExtensionNodeFallbackPolicy(policy);
+		const owner = registerExtensionNodeFallbackOwner(
+			runtime,
+			extensionPath,
+			resolvedPath,
+			resolvedPolicy.isExtensionAllowed(resolvedPath),
+		);
+		const factory = await loadExtensionModule(resolvedPath, cacheToken, owner);
 		time(`${extensionPath} module import`, "extensions");
 		if (!factory) {
 			return { extension: null, error: `Extension does not export a valid factory function: ${extensionPath}` };
 		}
 
-		const extension = await initializeExtension(factory, extensionPath, resolvedPath, cwd, eventBus, runtime);
+		const extension = await initializeExtension(factory, extensionPath, resolvedPath, cwd, eventBus, runtime, owner);
 
 		return { extension, error: null };
 	} catch (err) {
@@ -710,9 +806,18 @@ export async function loadExtensionFromFactory(
 	eventBus: EventBus,
 	runtime: ExtensionRuntime,
 	extensionPath = "<inline>",
+	policy?: ExtensionNodeFallbackPolicy,
 ): Promise<Extension> {
 	const resolvedCwd = resolvePath(cwd);
-	return initializeExtension(factory, extensionPath, extensionPath, resolvedCwd, eventBus, runtime);
+	const resolvedPolicy = normalizeExtensionNodeFallbackPolicy(policy);
+	setExtensionNodeFallbackExclusions(runtime, resolvedPolicy.exclusions);
+	const owner = registerExtensionNodeFallbackOwner(
+		runtime,
+		extensionPath,
+		extensionPath,
+		resolvedPolicy.isExtensionAllowed(extensionPath),
+	);
+	return initializeExtension(factory, extensionPath, extensionPath, resolvedCwd, eventBus, runtime, owner);
 }
 
 /**
@@ -724,6 +829,7 @@ async function loadExtensionsInternal(
 	eventBus?: EventBus,
 	runtime?: ExtensionRuntime,
 	useCache = false,
+	policy?: ExtensionNodeFallbackPolicy,
 ): Promise<LoadExtensionsResult> {
 	const extensions: Extension[] = [];
 	const errors: Array<{ path: string; error: string }> = [];
@@ -732,6 +838,8 @@ async function loadExtensionsInternal(
 	const resolvedCwd = cacheToken?.cwd ?? resolvePath(cwd);
 	const resolvedEventBus = eventBus ?? createEventBus();
 	const resolvedRuntime = runtime ?? createExtensionRuntime();
+	const resolvedPolicy = normalizeExtensionNodeFallbackPolicy(policy);
+	setExtensionNodeFallbackExclusions(resolvedRuntime, resolvedPolicy.exclusions);
 
 	for (const extPath of paths) {
 		const { extension, error } = await loadExtension(
@@ -740,6 +848,7 @@ async function loadExtensionsInternal(
 			resolvedEventBus,
 			resolvedRuntime,
 			cacheToken,
+			resolvedPolicy,
 		);
 
 		if (error) {
@@ -765,8 +874,9 @@ export async function loadExtensions(
 	cwd: string,
 	eventBus?: EventBus,
 	runtime?: ExtensionRuntime,
+	policy?: ExtensionNodeFallbackPolicy,
 ): Promise<LoadExtensionsResult> {
-	return loadExtensionsInternal(paths, cwd, eventBus, runtime);
+	return loadExtensionsInternal(paths, cwd, eventBus, runtime, false, policy);
 }
 
 export async function loadExtensionsCached(
@@ -774,8 +884,9 @@ export async function loadExtensionsCached(
 	cwd: string,
 	eventBus?: EventBus,
 	runtime?: ExtensionRuntime,
+	policy?: ExtensionNodeFallbackPolicy,
 ): Promise<LoadExtensionsResult> {
-	return loadExtensionsInternal(paths, cwd, eventBus, runtime, true);
+	return loadExtensionsInternal(paths, cwd, eventBus, runtime, true, policy);
 }
 
 function isExtensionFile(name: string): boolean {
