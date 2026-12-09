@@ -141,6 +141,8 @@ static int tail_starts_with_bun_x(const WCHAR *tail) {
 static int env_is_auto(void) {
 	WCHAR value[16];
 	DWORD count = GetEnvironmentVariableW(L"PI_EXTENSION_NODE_TOOLCHAIN_EFFECTIVE", value, 16);
+	/* An unset or empty mode means auto, as in the POSIX shims (${PI_EXTENSION_NODE_TOOLCHAIN_EFFECTIVE:-auto}). */
+	if (count == 0) return 1;
 	return count == 4 && wcscmp(value, L"auto") == 0;
 }
 
