@@ -103,6 +103,7 @@ jobs:
             +refs/heads/patch/env-native-test-fixtures:refs/remotes/origin/patch/env-native-test-fixtures \
             +refs/heads/patch/chord-sync-test-timeout:refs/remotes/origin/patch/chord-sync-test-timeout \
             +refs/heads/patch/preserve-tool-arguments-json:refs/remotes/origin/patch/preserve-tool-arguments-json \
+            +refs/heads/patch/codemode-standalone-worker:refs/remotes/origin/patch/codemode-standalone-worker \
             +refs/heads/patch/responses-background-replay:refs/remotes/origin/patch/responses-background-replay \
             +refs/heads/patch/ws-retry-jitter:refs/remotes/origin/patch/ws-retry-jitter \
             +refs/heads/patch/collapse-expanded-input:refs/remotes/origin/patch/collapse-expanded-input \
@@ -116,7 +117,6 @@ jobs:
             +refs/heads/patch/distribution-default-settings:refs/remotes/origin/patch/distribution-default-settings \
             +refs/heads/patch/stabilize-extension-message-clicks:refs/remotes/origin/patch/stabilize-extension-message-clicks \
             +refs/heads/patch/tui-unconsumed-input:refs/remotes/origin/patch/tui-unconsumed-input \
-            +refs/heads/patch/codemode-standalone-worker:refs/remotes/origin/patch/codemode-standalone-worker \
 
           # Driver source: the replay script comes
           # from the reviewed ci snapshot, never from a stale generated-main
@@ -173,6 +173,7 @@ jobs:
             env-native-test-fixtures \
             chord-sync-test-timeout \
             preserve-tool-arguments-json \
+            codemode-standalone-worker \
             responses-background-replay \
             ws-retry-jitter \
             collapse-expanded-input \
@@ -186,7 +187,6 @@ jobs:
             distribution-default-settings \
             stabilize-extension-message-clicks \
             tui-unconsumed-input \
-            codemode-standalone-worker \
           ; do
             rebuild_args+=(--patch "$ref=$(git rev-parse "origin/patch/$ref")")
           done
