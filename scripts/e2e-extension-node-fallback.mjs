@@ -662,7 +662,7 @@ async function autoCase() {
 		);
 		writeFileSync(
 			fakeBun,
-			"@echo off\r\nif \"%PI_FAKE_BUN%\"==\"signature\" (\r\n  if not exist node_modules mkdir node_modules\r\n  if exist node_modules\\pkg\\manual.txt del /q node_modules\\pkg\\manual.txt\r\n  echo bun> node_modules\\from-bun.txt\r\n  echo require() async module \"x\" is unsupported 1>&2\r\n  exit /b 1\r\n)\r\necho plain failure 1>&2\r\nif not exist node_modules mkdir node_modules\r\nif exist node_modules\\pkg\\manual.txt del /q node_modules\\pkg\\manual.txt\r\necho bun-kept> node_modules\\from-bun.txt\r\nexit /b 1\r\n",
+			"@echo off\r\nif \"%PI_FAKE_BUN%\"==\"signature\" (\r\n  if not exist node_modules mkdir node_modules\r\n  if exist node_modules\\pkg\\manual.txt del /q node_modules\\pkg\\manual.txt\r\n  echo bun> node_modules\\from-bun.txt\r\n  echo require^(^) async module \"x\" is unsupported 1>&2\r\n  exit /b 1\r\n)\r\necho plain failure 1>&2\r\nif not exist node_modules mkdir node_modules\r\nif exist node_modules\\pkg\\manual.txt del /q node_modules\\pkg\\manual.txt\r\necho bun-kept> node_modules\\from-bun.txt\r\nexit /b 1\r\n",
 		);
 	} else {
 		writeFileSync(
@@ -820,7 +820,8 @@ console.error("AUTO_JSON " + JSON.stringify({ signature, plain, noNode, npmFallb
 	mkdirSync(join(clean, "node_modules", "pkg"), { recursive: true });
 	writeFileSync(join(clean, "package.json"), "{\"name\":\"app\"}\n");
 	writeFileSync(join(clean, "node_modules", "pkg", "manual.txt"), "edited by hand\n");
-	const cleanRun = spawnSync(fakeNpm, ["install"], { cwd: clean, encoding: "utf8" });
+	// Node refuses to spawn a .cmd file without a shell on Windows (EINVAL).
+	const cleanRun = spawnSync(fakeNpm, ["install"], { cwd: clean, encoding: "utf8", shell: isWindows });
 	assert.equal(cleanRun.status, 0, cleanRun.stderr);
 	assert.equal(cleanRun.stdout.trim(), report.npmFallback.stdout.trim());
 	const cleanManual = readFileSync(join(clean, "node_modules", "pkg", "manual.txt"), "utf8");
