@@ -53,7 +53,28 @@ export const BUN_INCOMPATIBILITY_SIGNATURES = [
 	"Cannot find native binding",
 	"Module did not self-register",
 	".node: cannot open shared object",
+	"registerHooks is not a function",
 ] as const;
+
+/** Exact Node release the auto toolchain provisions when no real Node is installed. Needs `module.registerHooks`. */
+export const MANAGED_NODE_VERSION = "24.23.0";
+
+/**
+ * npm package that carries a Node binary for this platform (`node-<os>-<cpu>`), or undefined when none
+ * exists. glibc Linux, macOS, and Windows have one. musl Linux and FreeBSD do not, so they never download.
+ */
+export function managedNodePackage(platform: string, arch: string, musl: boolean): string | undefined {
+	if (arch !== "x64" && arch !== "arm64") return undefined;
+	if (platform === "linux") return musl ? undefined : `node-linux-${arch}`;
+	if (platform === "darwin") return `node-darwin-${arch}`;
+	if (platform === "win32") return `node-win-${arch}`;
+	return undefined;
+}
+
+/** Path of the Node binary inside a provisioned package, relative to the managed directory. */
+export function managedNodeBinary(packageName: string, platform: string): string {
+	return join("node_modules", packageName, "bin", platform === "win32" ? "node.exe" : "node");
+}
 
 /** npm subcommands that can change package.json, lockfiles, or node_modules. */
 export const NPM_MUTATING_COMMANDS = [
@@ -117,6 +138,8 @@ export type AutoFallbackAction = "bundled-direct" | "system-direct" | "wait" | "
 export interface AutoFallbackState {
 	mode: string;
 	hasSystemNode: boolean;
+	/** No real Node is installed, but auto may provision one (command is `node`, supported platform, not disabled). */
+	canProvisionNode?: boolean;
 	cacheHit: boolean;
 	stdin: AutoStdinKind;
 	snapshotSkipped: boolean;
@@ -164,7 +187,12 @@ export function isMutatingInvocation(command: string, argv: readonly string[]): 
  * Anything that is not a fast non-zero exit with a signature keeps Bun's result.
  */
 export function decideAutoFallback(state: AutoFallbackState): AutoFallbackAction {
-	if (state.mode !== "auto" || !state.hasSystemNode || state.stdin !== "replayable" || state.snapshotSkipped) {
+	if (
+		state.mode !== "auto" ||
+		!(state.hasSystemNode || state.canProvisionNode) ||
+		state.stdin !== "replayable" ||
+		state.snapshotSkipped
+	) {
 		return "bundled-direct";
 	}
 	if (state.cacheHit) return "system-direct";
@@ -524,6 +552,7 @@ const STDIN_MAX = ${STDIN_REPLAY_MAX_BYTES};
 const SNAPSHOT_MAX_BYTES = Number(process.env.PI_EXTENSION_NODE_TOOLCHAIN_SNAPSHOT_MAX_BYTES || ${SNAPSHOT_MAX_BYTES});
 const SNAPSHOT_MAX_MS = ${SNAPSHOT_MAX_MS};
 const SIGNATURES = ${JSON.stringify(BUN_INCOMPATIBILITY_SIGNATURES)};
+const MANAGED_NODE_VERSION = ${JSON.stringify(MANAGED_NODE_VERSION)};
 const NPM_MUTATING = new Set(${JSON.stringify(NPM_MUTATING_COMMANDS)});
 const COREPACK_MUTATING = new Set(${JSON.stringify(COREPACK_MUTATING_COMMANDS)});
 const SNAPSHOT_NAMES = ${JSON.stringify(PROJECT_SNAPSHOT_NAMES)};
@@ -555,7 +584,7 @@ function mutating(command, argv) {
 	return NPM_MUTATING.has(sub);
 }
 function decide(state) {
-	if (!state.hasSystemNode || state.stdin !== "replayable" || state.snapshotSkipped) return "bundled-direct";
+	if (!(state.hasSystemNode || state.canProvisionNode) || state.stdin !== "replayable" || state.snapshotSkipped) return "bundled-direct";
 	if (state.cacheHit) return "system-direct";
 	if (state.exitCode === null) return state.elapsedMs >= WINDOW_MS ? "stream" : "wait";
 	if (state.elapsedMs <= WINDOW_MS && state.exitCode !== 0 && state.signature) return "fallback";
@@ -589,6 +618,92 @@ function findNpmCli() {
 		if (fs.existsSync(cli)) return cli;
 	}
 	return undefined;
+}
+// A real Node is not installed: auto can provision one into the agent directory from the npm
+// registry (node-<os>-<cpu>, exact version, scripts off) and rerun a fast Bun incompatibility on it.
+function managedDir() {
+	const cache = process.env.PI_EXTENSION_NODE_TOOLCHAIN_CACHE;
+	return cache ? path.join(path.dirname(cache), "real-node") : "";
+}
+function isMusl() {
+	if (process.platform !== "linux") return false;
+	try { return fs.readdirSync("/lib").some((name) => name.startsWith("ld-musl-")); } catch { return false; }
+}
+function managedPackage() {
+	const arch = process.arch;
+	if (arch !== "x64" && arch !== "arm64") return undefined;
+	if (process.platform === "linux") return isMusl() ? undefined : "node-linux-" + arch;
+	if (process.platform === "darwin") return "node-darwin-" + arch;
+	if (process.platform === "win32") return "node-win-" + arch;
+	return undefined;
+}
+function managedVersion() {
+	return process.env.PI_EXTENSION_NODE_MANAGED_VERSION || MANAGED_NODE_VERSION;
+}
+function managedNodeBin() {
+	const dir = managedDir();
+	const pkg = managedPackage();
+	if (!dir || !pkg) return undefined;
+	const bin = path.join(dir, "node_modules", pkg, "bin", process.platform === "win32" ? "node.exe" : "node");
+	try {
+		if (fs.readFileSync(path.join(dir, "version"), "utf8").trim() !== managedVersion()) return undefined;
+		return fs.statSync(bin).isFile() ? bin : undefined;
+	} catch { return undefined; }
+}
+function provisionFailedRecently() {
+	try { return Date.now() - fs.statSync(path.join(managedDir(), "failed")).mtimeMs < 3600000; } catch { return false; }
+}
+function canProvisionNode() {
+	if (process.env.PI_EXTENSION_NODE_TOOLCHAIN_DOWNLOAD === "0") return false;
+	return Boolean(managedDir() && managedPackage()) && !provisionFailedRecently();
+}
+function provisionNode() {
+	const dir = managedDir();
+	const pkg = managedPackage();
+	const existing = managedNodeBin();
+	if (existing) return existing;
+	fs.mkdirSync(dir, { recursive: true });
+	const lock = dir + ".lock";
+	for (let attempt = 0; ; attempt++) {
+		try { fs.mkdirSync(lock); break; } catch {
+			const found = managedNodeBin();
+			if (found) return found;
+			let age = 0;
+			try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { /* released */ }
+			if (age > 600000) { try { fs.rmSync(lock, { recursive: true, force: true }); } catch { /* retry */ } continue; }
+			if (attempt > 240) return undefined;
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+		}
+	}
+	try {
+		const again = managedNodeBin();
+		if (again) return again;
+		logLine("provision node " + pkg + "@" + managedVersion());
+		fs.rmSync(path.join(dir, "failed"), { force: true });
+		fs.rmSync(path.join(dir, "version"), { force: true });
+		fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "pi-managed-node", private: true, dependencies: { [pkg]: managedVersion() } }) + "\\n");
+		const install = spawnSync(bundledRuntime(), ["install", "--ignore-scripts"], {
+			cwd: dir,
+			env: { ...process.env, BUN_BE_BUN: "1", PI_EXTENSION_NODE_SHIM: "1" },
+			encoding: "utf8",
+			timeout: 300000,
+			windowsHide: true,
+		});
+		const bin = path.join(dir, "node_modules", pkg, "bin", process.platform === "win32" ? "node.exe" : "node");
+		const probe = install.status === 0 && fs.existsSync(bin)
+			? spawnSync(bin, ["-p", "typeof require('module').registerHooks"], { encoding: "utf8", timeout: 30000, windowsHide: true })
+			: undefined;
+		if (!probe || probe.status !== 0 || String(probe.stdout).trim() !== "function") {
+			logLine("provision-failed node " + pkg + " " + String(install.stderr || (probe && probe.stderr) || install.error || "").trim().slice(0, 400));
+			fs.writeFileSync(path.join(dir, "failed"), String(Date.now()));
+			return undefined;
+		}
+		fs.writeFileSync(path.join(dir, "version"), managedVersion() + "\\n");
+		logLine("provisioned node " + pkg + "@" + managedVersion());
+		return managedNodeBin();
+	} finally {
+		try { fs.rmSync(lock, { recursive: true, force: true }); } catch { /* ignore */ }
+	}
 }
 function logLine(text) {
 	const file = process.env.PI_EXTENSION_NODE_TOOLCHAIN_LOG || (process.env.PI_CODING_AGENT_DIR ? path.join(process.env.PI_CODING_AGENT_DIR, "extension-node-toolchain", "auto.log") : "");
@@ -769,6 +884,11 @@ function bundledArgs(command, args) {
 }
 function systemLaunch(command, args, systemNode) {
 	const env = systemEnv();
+	const managed = managedDir();
+	if (systemNode && managed && path.resolve(systemNode).startsWith(path.resolve(managed) + path.sep)) {
+		const key = process.platform === "win32" ? (Object.keys(env).find((k) => k.toUpperCase() === "PATH") || "PATH") : "PATH";
+		env[key] = path.dirname(systemNode) + path.delimiter + (env[key] || "");
+	}
 	if (command === "node") return { cmd: systemNode, args, env };
 	const named = findExe(command);
 	if (named) return { cmd: named, args, env };
@@ -908,12 +1028,17 @@ async function main() {
 	const cacheFile = process.env.PI_EXTENSION_NODE_TOOLCHAIN_CACHE || "";
 	snapshotRecord = cacheFile ? path.join(path.dirname(cacheFile), "active-snapshots.json") : "";
 	if (snapshotRecord) cleanupStale(snapshotRecord);
-	const systemNode = findExe("node");
+	let systemNode = findExe("node");
+	let provisionable = false;
+	if (!systemNode && command === "node") {
+		systemNode = managedNodeBin();
+		provisionable = !systemNode && canProvisionNode();
+	}
 	const key = cacheKey(command, args);
 	const stdin = await probeStdin();
 	const bundledEnv = { ...process.env, BUN_BE_BUN: "1", PI_EXTENSION_NODE_SHIM: "1" };
 	const bundledLaunch = { cmd: bundledRuntime(), args: bundledArgs(command, args), env: bundledEnv };
-	if (!systemNode || stdin.kind !== "replayable") {
+	if (!(systemNode || provisionable) || stdin.kind !== "replayable") {
 		const pipeStdin = stdin.data.length > 0 || stdin.kind === "live";
 		const child = spawnTool(bundledRuntime(), bundledArgs(command, args), {
 			env: bundledEnv,
@@ -928,7 +1053,7 @@ async function main() {
 		child.on("error", () => process.exit(1));
 		return;
 	}
-	if (cacheHit(cacheFile, key)) {
+	if (systemNode && cacheHit(cacheFile, key)) {
 		const system = systemLaunch(command, args, systemNode);
 		if (system) {
 			runDirect(system, stdin.data);
@@ -951,7 +1076,8 @@ async function main() {
 	const child = spawnBundled(command, args, stdin.data);
 	const result = await finishChild(child, stdin.data);
 	const action = decide({
-		hasSystemNode: true,
+		hasSystemNode: Boolean(systemNode),
+		canProvisionNode: provisionable,
 		cacheHit: false,
 		stdin: "replayable",
 		snapshotSkipped: false,
@@ -960,7 +1086,8 @@ async function main() {
 		signature: signature(String(result.stderr)),
 	});
 	if (action === "fallback") {
-		const system = systemLaunch(command, args, systemNode);
+		if (!systemNode && provisionable) systemNode = provisionNode();
+		const system = systemNode ? systemLaunch(command, args, systemNode) : undefined;
 		if (!system) {
 			logLine("skip-fallback " + command + " no system " + command + " binary and no cached npm CLI");
 		} else {
