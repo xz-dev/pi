@@ -210,6 +210,10 @@ Twice daily, [Upstream Sync](https://github.com/xz-dev/pi/actions/workflows/upst
 
 Before a lease-protected update of `main`, the workflow installs dependencies, hydrates model data, builds, checks, runs focused integration regressions, validates the exact GitHub Release candidate, audits production and development dependencies, and verifies production dependency signatures. Conflicts, empty integrations, failed blocking gates, or a changed remote lease leave `main` unchanged. Dependency audits and production signature checks are currently advisory (`continue-on-error`); their failure alone does not block the rebuild. A successful push triggers the full [CI](https://github.com/xz-dev/pi/actions/workflows/ci.yml), [Esc Abort Integration](https://github.com/xz-dev/pi/actions/workflows/esc-abort-integration.yml), and [Publish GitHub Release](https://github.com/xz-dev/pi/actions/workflows/publish-github-release.yml) workflows for the rebuilt commit.
 
+### Infrastructure retries
+
+When a hosted runner is lost or never acquired, or a job dies on a network, download or toolchain-fetch error, [Publish Runner Retry](.github/workflows/publish-runner-retry.yml) and [CI Infra Retry](.github/workflows/ci-infra-retry.yml) rerun only the failed jobs, a bounded number of times. A failing test, assertion or compile error, a cancellation by a person or a newer push, and a run that is no longer the tip of `main` are never retried; flaky tests are fixed at the source. Policy, caps and the list of recognised failures: [docs/ci-infra-retry.md](docs/ci-infra-retry.md).
+
 ## Friends
 
 - [LINUX DO](https://linux.do/)
