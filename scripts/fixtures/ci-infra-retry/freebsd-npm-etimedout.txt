@@ -1,0 +1,61 @@
+2026-12-09T18:07:33.2054998Z ##[group]Run 'run' in VM
+2026-12-09T18:07:33.2055624Z Exec SSH: cd "$GITHUB_WORKSPACE"
+2026-12-09T18:07:33.2058113Z git config --global --add safe.directory "$PWD" && node -e 'const v=process.versions.node.split(".").map(Number); if (!((v[0]===22&&(v[1]>22||v[1]===22&&v[2]>=2))||(v[0]===24&&(v[1]>15||v[1]===15&&v[2]>=0))||v[0]>=26)) { console.error(`node ${process.version} outside engines ^22.22.2 || ^24.15.0 || >=26.0.0`); process.exit(1) }' && bash scripts/freebsd-release.sh
+2026-12-09T18:07:33.5857353Z Warning: Permanently added '[127.0.0.1]:10022' (ED25519) to the list of known hosts.
+2026-12-09T18:07:36.8987350Z   % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current
+2026-12-09T18:07:36.8988403Z                                  Dload  Upload  Total   Spent   Left   Speed
+2026-12-09T18:07:36.8990951Z 
+2026-12-09T18:07:37.0798986Z   0      0   0      0   0      0      0      0                              0
+2026-12-09T18:07:37.0822214Z   0      0   0      0   0      0      0      0                              0
+2026-12-09T18:07:37.0823138Z   0      0   0      0   0      0      0      0                              0
+2026-12-09T18:07:37.0848753Z 
+2026-12-09T18:07:37.3287733Z   0      0   0      0   0      0      0      0                              0
+2026-12-09T18:07:37.3320980Z   0      0   0      0   0      0      0      0                              0
+2026-12-09T18:07:37.3321837Z   0      0   0      0   0      0      0      0                              0
+2026-12-09T18:07:37.4070075Z 
+2026-12-09T18:07:38.4117758Z   0      0   0      0   0      0      0      0                              0
+2026-12-09T18:07:39.4124736Z  34 47.13M  34 16.42M   0      0  8.94M      0   00:05   00:01   00:04 16.34M
+2026-12-09T18:07:39.7706121Z  82 47.13M  82 38.95M   0      0 13.73M      0   00:03   00:02   00:01 19.42M
+2026-12-09T18:07:39.7712276Z 100 47.13M 100 47.13M   0      0 14.75M      0   00:03   00:03         19.42M
+2026-12-09T18:07:39.7713492Z 100 47.13M 100 47.13M   0      0 14.75M      0   00:03   00:03         19.42M
+2026-12-09T18:07:39.7716729Z 100 47.13M 100 47.13M   0      0 14.75M      0   00:03   00:03         19.42M
+2026-12-09T18:07:43.2570273Z Updating FreeBSD repository catalogue...
+2026-12-09T18:07:44.0648049Z FreeBSD repository is up to date.
+2026-12-09T18:07:44.0648995Z Updating FreeBSD-kmods repository catalogue...
+2026-12-09T18:07:44.3318863Z FreeBSD-kmods repository is up to date.
+2026-12-09T18:07:44.3336683Z All repositories are up to date.
+2026-12-09T18:07:45.4793258Z The following 1 package(s) will be affected (of 0 checked):
+2026-12-09T18:07:45.4793943Z 
+2026-12-09T18:07:45.4794870Z New packages to be INSTALLED:
+2026-12-09T18:07:45.4799459Z 	rust: 1.99.1_2 [FreeBSD]
+2026-12-09T18:07:45.4819950Z 
+2026-12-09T18:07:45.4820386Z Number of packages to be installed: 1
+2026-12-09T18:07:45.4833260Z 
+2026-12-09T18:07:45.4843175Z The process will require 2 GiB more space.
+2026-12-09T18:07:45.4843816Z 329 MiB to be downloaded.
+2026-12-09T18:08:05.1107731Z [1/1] Fetching rust-1.99.1_2: .......... done
+2026-12-09T18:08:31.8624918Z Checking integrity... done (0 conflicting)
+2026-12-09T18:08:36.8597022Z [1/1] Installing rust-1.99.1_2...
+2026-12-09T18:13:25.8362108Z [1/1] Extracting rust-1.99.1_2: .......... done
+2026-12-09T18:13:27.2382837Z Unpinned system Rust for freebsd-arm64: rustc 1.99.1 (58cf8f9c3 2026-10-13) (built from a source tarball)
+2026-12-09T18:13:42.2732081Z npm warn EBADENGINE Unsupported engine {
+2026-12-09T18:13:42.2733051Z npm warn EBADENGINE   package: '@earendil-works/p4@0.0.1',
+2026-12-09T18:13:42.2733789Z npm warn EBADENGINE   required: { node: '>=26.3.1' },
+2026-12-09T18:13:42.2734609Z npm warn EBADENGINE   current: { node: 'v22.23.5', npm: '12.2.2' }
+2026-12-09T18:13:42.2735328Z npm warn EBADENGINE }
+2026-12-09T18:13:42.4673257Z npm warn EBADENGINE Unsupported engine {
+2026-12-09T18:13:42.4674091Z npm warn EBADENGINE   package: '@earendil-works/p4@0.0.1',
+2026-12-09T18:13:42.4674932Z npm warn EBADENGINE   required: { node: '>=26.3.1' },
+2026-12-09T18:13:42.4675802Z npm warn EBADENGINE   current: { node: 'v22.23.5', npm: '12.2.2' }
+2026-12-09T18:13:42.4676530Z npm warn EBADENGINE }
+2026-12-09T18:14:28.9993208Z npm warn deprecated prebuild-install@7.1.3: No longer maintained. Please contact the author of the relevant native addon; alternatives are available.
+2026-12-09T18:14:55.6943392Z npm warn deprecated node-domexception@1.0.0: Use your platform's native DOMException instead
+2026-12-09T18:20:08.9130731Z npm error code ETIMEDOUT
+2026-12-09T18:20:08.9151865Z npm error network
+2026-12-09T18:20:08.9343107Z npm error network This is a problem related to network connectivity.
+2026-12-09T18:20:08.9344093Z npm error network In most cases you are behind a proxy or have bad network settings.
+2026-12-09T18:20:08.9344925Z npm error network
+2026-12-09T18:20:08.9345930Z npm error network If you are behind a proxy, please make sure that the 'proxy' config is set properly.  See: 'npm help config'
+2026-12-09T18:20:08.9760477Z npm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-09T18_13_29_407Z-debug-0.log
+2026-12-09T18:20:09.5734910Z ##[endgroup]
+2026-12-09T18:20:09.5776372Z ##[error]ssh exited with code 1
