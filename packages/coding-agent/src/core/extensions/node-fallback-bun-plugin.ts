@@ -72,10 +72,9 @@ function markedModulePath(path: string): string {
  * trying the next candidate or letting Bun `dlopen` the real `.node` file.
  */
 export function isNativeAddonProbe(specifier: string): boolean {
-	const path = unmarkedModulePath(specifier.split("?")[0] ?? specifier);
-	if (/\.node$/i.test(path)) return true;
-	const withoutScript = path.replace(/\.[cm]?js$/i, "");
-	return withoutScript !== path && /\.node$/i.test(withoutScript);
+	const path = unmarkedModulePath((specifier.split("?")[0] ?? specifier).replaceAll("\\", "/"));
+	// `addon.node`, jiti's `addon.node.cjs`, and jiti's `addon.node/index.cjs`.
+	return /(?:^|\/)[^/]+\.node(?:\/|\.|$)/i.test(path);
 }
 
 function unmarkedModulePath(path: string): string {

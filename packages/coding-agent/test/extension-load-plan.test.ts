@@ -36,6 +36,7 @@ describe("native addon probes", () => {
 		expect(isNativeAddonProbe("/pkg/build/better_sqlite3.node")).toBe(true);
 		expect(isNativeAddonProbe("/pkg/build/better_sqlite3.node.cjs")).toBe(true);
 		expect(isNativeAddonProbe("/pkg/build/better_sqlite3.node.js")).toBe(true);
+		expect(isNativeAddonProbe("/pkg/build/better_sqlite3.node/index.cjs")).toBe(true);
 		expect(isNativeAddonProbe("/pkg/lib/database.js")).toBe(false);
 		expect(isNativeAddonProbe("/pkg/lib/database.pi-node-fallback.cjs")).toBe(false);
 	});
@@ -49,12 +50,16 @@ describe("native addon probes", () => {
 			`import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 export default function load() {
-	try {
-		require("./missing.node");
-		return "loaded";
-	} catch (error) {
-		return error instanceof Error ? error.message : String(error);
+	const messages = [];
+	for (const name of ["./missing.node", "./missing.node/index.cjs"]) {
+		try {
+			require(name);
+			messages.push("loaded");
+		} catch (error) {
+			messages.push(error instanceof Error ? error.message : String(error));
+		}
 	}
+	return messages.join("\\n");
 }
 `,
 		);
