@@ -22,7 +22,7 @@ import {
 import { delimiter, join, resolve, sep, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const usage = `Usage: node scripts/e2e-extension-node-fallback.mjs <standalone-pi> <fresh-receipt-dir> [--case positive|mcp-excluded|plugin-excluded|real-node|compat|toolchain|auto|fabric|intercom|all]
+const usage = `Usage: node scripts/e2e-extension-node-fallback.mjs <standalone-pi> <fresh-receipt-dir> [--case positive|mcp-excluded|plugin-excluded|real-node|compat|cjs-cycle|toolchain|auto|fabric|git-extension|intercom|all]
 
 Runs offline product acceptance against a supplied standalone pi binary. The positive case omits
 extensionNodeFallbackExclude so the xz-dev distribution default is the value under test.
@@ -55,7 +55,7 @@ const caseFlag = args.indexOf("--case");
 const requestedCase = caseFlag === -1 ? "all" : args[caseFlag + 1];
 const positional = args.filter((_, index) => caseFlag === -1 || (index !== caseFlag && index !== caseFlag + 1));
 const [entryArg, receiptArg] = positional;
-if (!entryArg || !receiptArg || !["positive", "mcp-excluded", "plugin-excluded", "real-node", "compat", "toolchain", "auto", "fabric", "intercom", "all"].includes(requestedCase)) {
+if (!entryArg || !receiptArg || !["positive", "mcp-excluded", "plugin-excluded", "real-node", "compat", "cjs-cycle", "toolchain", "auto", "fabric", "git-extension", "intercom", "all"].includes(requestedCase)) {
 	process.stderr.write(usage);
 	process.exit(2);
 }
@@ -851,6 +851,91 @@ console.error("AUTO_JSON " + JSON.stringify({ signature, plain, noNode, npmFallb
 	assert.equal(existsSync(join(clean, "node_modules", "from-bun.txt")), false);
 }
 
+// semver's layout: classes/comparator.js and classes/range.js require each other, and a module
+// constructs a class at load time on its first require of comparator.js. Builds up to
+// xz-v1.9.0-xz.488.1.g90835aa9 returned a non-constructible wrapper from that first require()
+// ("ProxyObject is not a constructor (evaluating 'new Comparator(...)')").
+async function cjsCycleCase() {
+	const ext = join(root, "plugins", "cjs-cycle");
+	const pkg = join(ext, "node_modules", "cycle-semver");
+	mkdirSync(join(pkg, "classes"), { recursive: true });
+	mkdirSync(join(pkg, "ranges"), { recursive: true });
+	const files = {
+		"package.json": `${JSON.stringify({ name: "cycle-semver", version: "1.0.0", main: "index.js" })}\n`,
+		"classes/comparator.js": "class Comparator {\n\tconstructor(value) { this.value = value; }\n\ttest(version) { return new Range(this.value).has(version); }\n}\nmodule.exports = Comparator;\nconst Range = require('./range');\n",
+		"classes/range.js": "class Range {\n\tconstructor(value) { this.value = value; this.set = [new Comparator(value)]; }\n\thas(version) { return version === this.value; }\n}\nmodule.exports = Range;\nconst Comparator = require('./comparator');\n",
+		"ranges/subset.js": "const Range = require('../classes/range.js');\nconst Comparator = require('../classes/comparator.js');\nconst minimum = [new Comparator('>=0.0.0-0')];\nmodule.exports = (a, b) => minimum.length === 1 && new Range(a).has(b);\n",
+		"index.js": "const Comparator = require('./classes/comparator');\nconst Range = require('./classes/range');\nmodule.exports = { Comparator, Range, subset: require('./ranges/subset') };\n",
+	};
+	for (const [name, source] of Object.entries(files)) writeFileSync(join(pkg, name), source);
+	writeFileSync(
+		join(ext, "package.json"),
+		`${JSON.stringify({ name: "repro-cjs-cycle", type: "module", pi: { extensions: ["./index.ts"] } })}\n`,
+	);
+	writeFileSync(
+		join(ext, "index.ts"),
+		`import cycle from "cycle-semver";
+import { Comparator, subset } from "cycle-semver";
+const value: string = new Comparator("1.2.3").value;
+const result = { value, test: new cycle.Comparator("1.2.3").test("1.2.3"), subset: subset("1.2.3", "1.2.3") };
+export default function () {
+	console.error("CJSCYCLE " + JSON.stringify(result));
+}
+`,
+	);
+	writeFileSync(
+		join(env.PI_CODING_AGENT_DIR, "settings.json"),
+		`${JSON.stringify({ disableBuiltinPackages: true, packages: [ext] }, null, 2)}\n`,
+	);
+	const result = await runPi("cjs-cycle", ["--mode", "rpc", "--no-session", "--no-skills", "--no-prompt-templates"], {
+		timeout: 60000,
+	});
+	assert.doesNotMatch(result.stderr, /Failed to load extension/, result.stderr);
+	assert.match(result.stderr, /CJSCYCLE \{"value":"1\.2\.3","test":true,"subset":true\}/, result.stderr);
+}
+
+// Network case, run explicitly: a real git-installed extension that imports semver. Pinned so a
+// later upstream change cannot alter the result; requires github.com and the npm registry.
+const gitExtension = { source: "git:github.com/xz-dev/pi-hermes-skill-memory@ade1e635df8395c288b86df132689422023b0682", tools: ["hermes_skill_search", "hermes_skill_view"] };
+
+async function gitExtensionCase() {
+	writeFileSync(join(env.PI_CODING_AGENT_DIR, "settings.json"), `${JSON.stringify({ disableBuiltinPackages: true }, null, 2)}\n`);
+	const install = spawnSync(join(bin, isWindows ? "pi.exe" : "pi"), ["install", gitExtension.source], {
+		cwd: join(root, "work"),
+		env,
+		encoding: "utf8",
+		timeout: 300000,
+	});
+	writeFileSync(join(root, "git-extension-install.log"), `${install.stdout}\n${install.stderr}`);
+	assert.equal(install.status, 0, `${install.stdout}\n${install.stderr}`);
+	const probe = join(root, "plugins", "git-extension-probe");
+	mkdirSync(probe, { recursive: true });
+	writeFileSync(join(probe, "package.json"), `${JSON.stringify({ name: "git-extension-probe", type: "module", pi: { extensions: ["./index.js"] } })}\n`);
+	writeFileSync(
+		join(probe, "index.js"),
+		`import { writeFileSync } from "node:fs";
+export default function (pi) {
+	pi.on("session_start", () => {
+		writeFileSync(process.env.PI_GIT_EXTENSION_TOOLS, JSON.stringify(pi.getAllTools().map((tool) => tool.name).sort()));
+	});
+}
+`,
+	);
+	const configured = readJson(join(env.PI_CODING_AGENT_DIR, "settings.json"));
+	configured.packages = [...(configured.packages ?? []), probe];
+	writeFileSync(join(env.PI_CODING_AGENT_DIR, "settings.json"), `${JSON.stringify(configured, null, 2)}\n`);
+	const toolsReceipt = join(root, "git-extension-tools.json");
+	const result = await runPi("git-extension", ["--mode", "rpc", "--no-session", "--no-skills", "--no-prompt-templates"], {
+		timeout: 60000,
+		env: { PI_GIT_EXTENSION_TOOLS: toolsReceipt },
+		untilFiles: [toolsReceipt],
+	});
+	assert.doesNotMatch(result.stderr, /Failed to load extension/, result.stderr);
+	assert.ok(existsSync(toolsReceipt), `no session_start receipt: ${result.stderr}`);
+	const tools = readJson(toolsReceipt);
+	for (const tool of gitExtension.tools) assert.ok(tools.includes(tool), `${tool} missing: ${result.stderr}`);
+}
+
 const cases = {
 	positive: positiveCase,
 	"mcp-excluded": mcpExcludedCase,
@@ -861,8 +946,10 @@ const cases = {
 	auto: autoCase,
 	fabric: fabricCase,
 	intercom: intercomCase,
+	"cjs-cycle": cjsCycleCase,
+	"git-extension": gitExtensionCase,
 };
-const selected = requestedCase === "all" ? ["positive", "mcp-excluded", "plugin-excluded", "compat", "toolchain", "auto"] : [requestedCase];
+const selected = requestedCase === "all" ? ["positive", "mcp-excluded", "plugin-excluded", "compat", "cjs-cycle", "toolchain", "auto"] : [requestedCase];
 for (const name of selected) {
 	if (name !== "positive") {
 		// Each case writes its own receipts into the shared work directory; clear them between cases.
