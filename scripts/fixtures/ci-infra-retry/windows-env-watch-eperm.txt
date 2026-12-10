@@ -1,0 +1,62 @@
+2026-12-10T02:59:37.3281983Z ##[group]Run daemon="$RUNNER_TEMP/daemon/pi-env"
+2026-12-10T02:59:52.5047050Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mdirectory reader refuses missing paths and files[32m 2[2mms[22m[39m
+2026-12-10T02:59:52.5048180Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mdirectory reader skips entries removed during enumeration[32m 5[2mms[22m[39m
+2026-12-10T02:59:52.5476304Z {"test":"daemon-listing-cancel","phase":"suite-fixture-cleanup-return","elapsedMs":9646.598}
+2026-12-10T02:59:52.5479415Z  [32m✓[39m test/remote.test.ts[2m > [22mRemoteExecutionEnv[2m > [22mwrites and reads files larger than one transfer chunk in order[32m 117[2mms[22m[39m
+2026-12-10T02:59:53.0153003Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mwatch reports a missing file's creation, changes, replacement and removal[33m 533[2mms[22m[39m
+2026-12-10T02:59:53.2515225Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mwatch reports a missing target whose ancestors are created[32m 131[2mms[22m[39m
+2026-12-10T02:59:53.4900029Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mwatch follows directories created together with their contents[33m 344[2mms[22m[39m
+2026-12-10T02:59:53.8091255Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mwatch keeps watching a path whose parent is renamed and recreated[33m 319[2mms[22m[39m
+2026-12-10T02:59:54.0326715Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mwatch skips excluded entries and reports a rename out of them[32m 122[2mms[22m[39m
+2026-12-10T02:59:54.1533883Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mwatch keeps recursive coverage where a non-recursive target overlaps[32m 121[2mms[22m[39m
+2026-12-10T02:59:54.3901920Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mwatch follows a directory replaced at the same path[33m 338[2mms[22m[39m
+2026-12-10T02:59:54.6945939Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mwatch stops reporting once stopped[33m 304[2mms[22m[39m
+2026-12-10T02:59:54.8110581Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22margv exec passes arguments to the program without shell parsing[32m 41[2mms[22m[39m
+2026-12-10T02:59:54.8112150Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mexec reports the stream of every chunk in both forms[32m 76[2mms[22m[39m
+2026-12-10T02:59:54.9224988Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22margv exec honors cwd and exit codes[32m 41[2mms[22m[39m
+2026-12-10T02:59:54.9226695Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22margv exec reports missing programs and empty argv as spawn errors[32m 4[2mms[22m[39m
+2026-12-10T02:59:54.9228288Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mwindowed exec keeps the exact tail and counts what it skips[32m 66[2mms[22m[39m
+2026-12-10T02:59:55.2306634Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22margv exec distinguishes timeout from abort[33m 308[2mms[22m[39m
+2026-12-10T02:59:55.2685023Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mlistFiles lists files and directories depth first in name order[32m 12[2mms[22m[39m
+2026-12-10T02:59:55.2686161Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mlistFiles skips what git ignores in work trees, .git, and excluded names[32m 13[2mms[22m[39m
+2026-12-10T02:59:55.2687239Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mlistFiles stops at its bounds and reports truncated[32m 6[2mms[22m[39m
+2026-12-10T02:59:55.2688666Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mlistFiles fails on missing directories, files, and aborts[32m 2[2mms[22m[39m
+2026-12-10T02:59:55.2724689Z 
+2026-12-10T02:59:55.2725318Z [31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 1 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+2026-12-10T02:59:55.2725649Z 
+2026-12-10T02:59:55.2729008Z [41m[1m FAIL [22m[49m test/conformance.test.ts[2m > [22mRemoteExecutionEnv over a pipe[2m > [22mwatch reports a missing file's creation, changes, replacement and removal
+2026-12-10T02:59:55.2736322Z [31m[1mFileError[22m: EPERM: operation not permitted, rename 'C:\Users\RUNNER~1\AppData\Local\Temp\pi-env-conformance-1ozqDT\AGENTS.md.tmp' -> 'C:\Users\RUNNER~1\AppData\Local\Temp\pi-env-conformance-1ozqDT\AGENTS.md'[39m
+2026-12-10T02:59:55.2737696Z [36m [2m❯[22m toFileError src/errors.ts:[2m23:11[22m[39m
+2026-12-10T02:59:55.2764386Z     [90m 21|[39m   [35mcase[39m [32m"EACCES"[39m[33m:[39m
+2026-12-10T02:59:55.2764943Z     [90m 22|[39m   [35mcase[39m [32m"EPERM"[39m[33m:[39m
+2026-12-10T02:59:55.2765642Z     [90m 23|[39m    return new FileError("permission_denied", error.message, path, erro…
+2026-12-10T02:59:55.2766532Z     [90m   |[39m           [31m^[39m
+2026-12-10T02:59:55.2766985Z     [90m 24|[39m   [35mcase[39m [32m"ENOTDIR"[39m[33m:[39m
+2026-12-10T02:59:55.2767870Z     [90m 25|[39m    [35mreturn[39m [35mnew[39m [33mFileError[39m([32m"not_directory"[39m[33m,[39m error[33m.[39mmessage[33m,[39m path[33m,[39m error)[33m;[39m
+2026-12-10T02:59:55.2768934Z [90m [2m❯[22m RemoteExecutionEnv.renameFile src/remote-env.ts:[2m700:15[22m[39m
+2026-12-10T02:59:55.2770367Z [90m [2m❯[22m ../durable/src/testing/env-conformance.ts:[2m286:17[22m[39m
+2026-12-10T02:59:55.2770921Z [90m [2m❯[22m expectChange ../durable/src/testing/env-conformance.ts:[2m95:5[22m[39m
+2026-12-10T02:59:55.2771423Z [90m [2m❯[22m ../durable/src/testing/env-conformance.ts:[2m284:5[22m[39m
+2026-12-10T02:59:55.2771906Z [90m [2m❯[22m watching ../durable/src/testing/env-conformance.ts:[2m89:3[22m[39m
+2026-12-10T02:59:55.2772385Z [90m [2m❯[22m ../durable/src/testing/env-conformance.ts:[2m276:4[22m[39m
+2026-12-10T02:59:55.2772910Z [90m [2m❯[22m Object.windows.shell [as withEnv] test/conformance.test.ts:[2m23:4[22m[39m
+2026-12-10T02:59:55.2773187Z 
+2026-12-10T02:59:55.2773385Z [31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[22m[39m
+2026-12-10T02:59:55.2776054Z [31m[1mSerialized Error:[22m[39m [90m{ code: 'permission_denied', path: 'C:\Users\RUNNER~1\AppData\Local\Temp\pi-env-conformance-1ozqDT\AGENTS.md.tmp' }[39m
+2026-12-10T02:59:55.2779387Z [31m[1mCaused by: RemoteError[22m: EPERM: operation not permitted, rename 'C:\Users\RUNNER~1\AppData\Local\Temp\pi-env-conformance-1ozqDT\AGENTS.md.tmp' -> 'C:\Users\RUNNER~1\AppData\Local\Temp\pi-env-conformance-1ozqDT\AGENTS.md'[39m
+2026-12-10T02:59:55.2780540Z [36m [2m❯[22m Connection.#dispatch src/connection.ts:[2m537:23[22m[39m
+2026-12-10T02:59:55.2781166Z [90m [2m❯[22m Connection.#onData src/connection.ts:[2m523:9[22m[39m
+2026-12-10T02:59:55.2781792Z [90m [2m❯[22m Object.data src/connection.ts:[2m390:26[22m[39m
+2026-12-10T02:59:55.2782216Z [90m [2m❯[22m Socket.<anonymous> src/connection.ts:[2m562:52[22m[39m
+2026-12-10T02:59:55.2782425Z 
+2026-12-10T02:59:55.2782619Z [31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[22m[39m
+2026-12-10T02:59:55.2785913Z [31m[1mSerialized Error:[22m[39m [90m{ code: 'EPERM', path: 'C:\Users\RUNNER~1\AppData\Local\Temp\pi-env-conformance-1ozqDT\AGENTS.md.tmp', fields: { code: 'EPERM', message: 'EPERM: operation not permitted, rename \'C:\Users\RUNNER~1\AppData\Local\Temp\pi-env-conformance-1ozqDT\AGENTS.md.tmp\' -> \'C:\Users\RUNNER~1\AppData\Local\Temp\pi-env-conformance-1ozqDT\AGENTS.md\'', path: 'C:\Users\RUNNER~1\AppData\Local\Temp\pi-env-conformance-1ozqDT\AGENTS.md.tmp', syscall: 'rename' } }[39m
+2026-12-10T02:59:55.2787553Z [31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯[22m[39m
+2026-12-10T02:59:55.2787717Z 
+2026-12-10T02:59:55.2789796Z 
+2026-12-10T02:59:55.2794036Z [2m Test Files [22m [1m[31m1 failed[39m[22m[2m | [22m[1m[32m6 passed[39m[22m[2m | [22m[33m4 skipped[39m[90m (11)[39m
+2026-12-10T02:59:55.2795548Z [2m      Tests [22m [1m[31m1 failed[39m[22m[2m | [22m[1m[32m110 passed[39m[22m[2m | [22m[33m59 skipped[39m[90m (170)[39m
+2026-12-10T02:59:55.2797008Z [2m   Start at [22m 02:59:38
+2026-12-10T02:59:55.2798137Z [2m   Duration [22m 16.31s[2m (transform 1.69s, setup 0ms, import 2.38s, tests 37.43s, environment 1ms)[22m
+2026-12-10T02:59:55.2800249Z 
+2026-12-10T02:59:55.3527105Z ##[error]Process completed with exit code 1.
