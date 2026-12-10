@@ -1,0 +1,49 @@
+name: CI Infra Retry
+
+# The same bounded, infrastructure-only retry as Publish Runner Retry, for the
+# workflows that gate main: rerun only the failed jobs when every failed job
+# was lost to the platform (no runner acquired, runner shut down or lost) or
+# died on a network / download / toolchain-fetch error. A failing test or
+# assertion, a compile error, a cancellation by a person or a newer push, and a
+# run that is no longer the tip of main are never retried; flaky tests are
+# fixed at the source instead (docs/ci-infra-retry.md).
+#
+# Scripts and caps: scripts/ci-infra-retry.mjs, profile "ci" (capacity: 6
+# attempts, 5 min apart; runner lost and network: 3 attempts, 30 s apart).
+# Upstream Sync is deliberately absent: it rebuilds main, and a human decides
+# whether to start it again.
+on:
+  workflow_run:
+    workflows: [CI, Environments, Esc Abort Integration, Slow Hook Integration, Nix, Scoop Bucket]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ci-infra-retry-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: >-
+      github.repository == 'xz-dev/pi' &&
+      github.event.workflow_run.head_repository.full_name == 'xz-dev/pi' &&
+      github.event.workflow_run.event != 'pull_request' &&
+      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled') &&
+      github.event.workflow_run.run_attempt < 6
+    runs-on: ubuntu-24.04
+    permissions: { actions: write, checks: read, contents: read }
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/ci-infra-retry.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Classify the failed jobs and rerun them when they were infrastructure failures
+        run: node scripts/ci-infra-retry.mjs ci "$RUN_ID" "$RUN_ATTEMPT" main
