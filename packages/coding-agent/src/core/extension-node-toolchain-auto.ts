@@ -825,9 +825,19 @@ function discardActiveSnapshots() {
 		try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* already removed */ }
 	}
 }
+// A caller that stops the supervisor must also stop the Bun or real Node it started. Otherwise the
+// orphan keeps the caller's stdout/stderr open, so the caller never sees "close" (a pi-fabric daemon
+// rerun on managed Node outlived its SIGTERM). SIGKILL cannot be forwarded.
+const liveChildren = new Set();
+function stopChildren(signal) {
+	for (const child of liveChildren) {
+		try { child.kill(signal); } catch { /* already gone */ }
+	}
+}
 process.on("exit", discardActiveSnapshots);
-process.on("SIGINT", () => { discardActiveSnapshots(); process.exit(130); });
-process.on("SIGTERM", () => { discardActiveSnapshots(); process.exit(143); });
+process.on("SIGINT", () => { stopChildren("SIGINT"); discardActiveSnapshots(); process.exit(130); });
+process.on("SIGTERM", () => { stopChildren("SIGTERM"); discardActiveSnapshots(); process.exit(143); });
+if (process.platform !== "win32") process.on("SIGHUP", () => { stopChildren("SIGHUP"); discardActiveSnapshots(); process.exit(129); });
 function systemEnv() {
 	const env = { ...process.env };
 	delete env.PI_EXTENSION_NODE_SHIM;
@@ -864,12 +874,16 @@ function quoteWindowsArg(arg) {
 	return out + backslash.repeat(slashes * 2) + '"';
 }
 function spawnTool(cmd, args, options) {
+	let child;
 	if (process.platform === "win32" && /[.](cmd|bat)$/i.test(cmd)) {
 		const line = [caretEscape(cmd), ...args.map((arg) => caretEscape(quoteWindowsArg(arg)))].join(" ");
 		const shell = process.env.ComSpec || process.env.COMSPEC || "cmd.exe";
-		return spawn(shell, ["/d", "/s", "/c", '"' + line + '"'], { ...options, windowsVerbatimArguments: true });
-	}
-	return spawn(cmd, args, options);
+		child = spawn(shell, ["/d", "/s", "/c", '"' + line + '"'], { ...options, windowsVerbatimArguments: true });
+	} else child = spawn(cmd, args, options);
+	liveChildren.add(child);
+	child.once("exit", () => liveChildren.delete(child));
+	child.once("error", () => liveChildren.delete(child));
+	return child;
 }
 function bundledRuntime() {
 	return process.env.PI_EXTENSION_NODE_BUNDLED_EXEC || process.execPath;
