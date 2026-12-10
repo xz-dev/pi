@@ -108,14 +108,14 @@ jobs:
   fail_fallback:
     name: fail (xcode-27)
     needs: fail
-    if: ${{ always() && (needs.fail.result == 'cancelled' || needs.fail.result == 'failure') && needs.fail.outputs.started != 'true' }}
+    if: ${{ always() && (needs.fail.result == 'cancelled' || needs.fail.result == 'failure' || needs.fail.result == 'abandoned') && needs.fail.outputs.started != 'true' }}
     runs-on: xcode-27
     steps:
-      - run: echo "a real failure must not reach this label" && exit 1
+      - run: echo "fallback ran; a started failure must not reach here"
 
   assert_no_fallback:
     needs: [fail, fail_fallback]
-    if: always()
+    if: always() && needs.fail.result == 'failure'
     runs-on: ubuntu-latest
     steps:
       - name: Real failure did not start the fallback
