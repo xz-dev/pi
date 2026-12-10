@@ -1,14 +1,14 @@
-// Install-time extension bundle. esbuild resolves TypeScript, conditional exports, and
-// circular CommonJS while node_modules is visible. Pi then loads one ESM file.
-// Host SDK packages stay external so the process keeps a single copy. Node builtins
-// stay external so child_process is the real one. import.meta.url is rewritten to the
-// source file so an extension can still read files next to its own source.
+// Install-time esbuild bundle. The coding-agent package loads this file when it is
+// present (a source checkout). A published package and a compiled binary do not ship it,
+// and install then records jiti.
 
-import { build } from "esbuild";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, extname, join, resolve } from "node:path";
+import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
+import { build } from "esbuild";
 
 const SOURCE_LOADER = {
 	".ts": "ts",
@@ -19,6 +19,8 @@ const SOURCE_LOADER = {
 	".jsx": "jsx",
 	".json": "json",
 };
+
+const BUNDLE_DIR = ".pi-bundles";
 
 function isHostSpecifier(specifier) {
 	return (
@@ -43,7 +45,7 @@ function rewriteImportMeta(source, filename) {
 
 function packageRoot(resolvedFile) {
 	let dir = dirname(resolvedFile);
-	while (true) {
+	for (;;) {
 		const manifestPath = join(dir, "package.json");
 		if (existsSync(manifestPath)) {
 			try {
@@ -84,7 +86,6 @@ function prebundlePlugin() {
 					return null;
 				}
 				const root = packageRoot(resolved);
-				// Leave the installed package in place. Bundling its JS moves __dirname and the addon cannot be found.
 				if (root && isNativePackage(root)) return { path: resolved, external: true };
 				return null;
 			});
@@ -103,58 +104,41 @@ function prebundlePlugin() {
 	};
 }
 
-/** Bundle one extension entry. Returns the output path, byte size, and esbuild time. */
-export async function prebundleExtension(entry, outfile) {
-	mkdirSync(dirname(outfile), { recursive: true });
+/** Bundle one entry to a content-addressed file under `root/.pi-bundles`. */
+export async function prebundleExtensionEntry(entry, root) {
+	const bundleDir = join(root, BUNDLE_DIR);
+	mkdirSync(bundleDir, { recursive: true });
+	const pending = join(bundleDir, `.pending-${randomBytes(8).toString("hex")}.mjs`);
 	const started = performance.now();
-	const result = await build({
-		absWorkingDir: dirname(entry),
-		entryPoints: [entry],
-		outfile,
-		bundle: true,
-		format: "esm",
-		platform: "node",
-		target: "node22",
-		conditions: ["bun", "node", "import", "default"],
-		packages: "bundle",
-		legalComments: "none",
-		logLevel: "silent",
-		plugins: [prebundlePlugin()],
-	});
-	const bytes = statSync(outfile).size;
-	return {
-		ok: true,
-		outfile,
-		bytes,
-		ms: Math.round(performance.now() - started),
-		warnings: result.warnings.map((warning) => warning.text),
-	};
-}
-
-/** Bundle every entry. One failure fails the set. */
-export async function prebundleEntries(entries, directory) {
-	rmSync(directory, { recursive: true, force: true });
-	mkdirSync(directory, { recursive: true });
-	const outputs = [];
-	let ms = 0;
-	let bytes = 0;
 	try {
-		for (let index = 0; index < entries.length; index++) {
-			const outfile = join(directory, `bundle-${index}.mjs`);
-			const bundled = await prebundleExtension(entries[index], outfile);
-			outputs.push(bundled.outfile);
-			ms += bundled.ms;
-			bytes += bundled.bytes;
-		}
-		return { ok: true, outputs, ms, bytes };
-	} catch (error) {
+		const result = await build({
+			absWorkingDir: dirname(entry),
+			entryPoints: [entry],
+			outfile: pending,
+			bundle: true,
+			format: "esm",
+			platform: "node",
+			target: "node22",
+			conditions: ["bun", "node", "import", "default"],
+			packages: "bundle",
+			legalComments: "none",
+			logLevel: "silent",
+			plugins: [prebundlePlugin()],
+		});
+		const bytes = readFileSync(pending);
+		const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 20);
+		const relativePath = `${BUNDLE_DIR}/${hash}.mjs`;
+		renameSync(pending, join(root, relativePath));
 		return {
-			ok: false,
-			outputs,
-			ms,
-			bytes,
-			error: error instanceof Error ? error.message : String(error),
+			ok: true,
+			relativePath,
+			bytes: bytes.length,
+			ms: Math.round(performance.now() - started),
+			warnings: result.warnings.map((warning) => warning.text),
 		};
+	} catch (error) {
+		rmSync(pending, { force: true });
+		return { ok: false, error: error instanceof Error ? error.message : String(error) };
 	}
 }
 
@@ -171,16 +155,17 @@ export async function measureReload(directory) {
 	mkdirSync(sourceDir, { recursive: true });
 	const entry = join(sourceDir, "index.js");
 	writeFileSync(entry, "export const value = 1;\nexport default function () {}\n");
-	const first = await prebundleExtension(entry, join(outDir, "a.mjs"));
-	const firstHref = pathToFileURL(first.outfile).href;
+	const first = await prebundleExtensionEntry(entry, outDir);
+	if (!first.ok) throw new Error(first.error);
+	const firstHref = pathToFileURL(join(outDir, first.relativePath)).href;
 	const loaded = await importValue(firstHref);
 	writeFileSync(entry, "export const value = 2;\nexport default function () {}\n");
 	const sameProcessStale = await importValue(firstHref);
-	await prebundleExtension(entry, first.outfile);
+	const rebuilt = await prebundleExtensionEntry(entry, outDir);
+	if (!rebuilt.ok) throw new Error(rebuilt.error);
 	const samePathAfterRebuild = await importValue(firstHref);
 	const queryAfterRebuild = await importValue(`${firstHref}?rev=2`);
-	const second = await prebundleExtension(entry, join(outDir, "b.mjs"));
-	const newPath = await importValue(pathToFileURL(second.outfile).href);
+	const newPath = await importValue(pathToFileURL(join(outDir, rebuilt.relativePath)).href);
 	return {
 		first: loaded,
 		sameProcessStale,
@@ -191,7 +176,8 @@ export async function measureReload(directory) {
 	};
 }
 
-if (process.argv[1]?.includes("extension-prebundle.mjs") && process.argv[2] === "--reload") {
+const isDirect = process.argv[1]?.includes("extension-prebundle.mjs");
+if (isDirect && process.argv[2] === "--reload") {
 	const result = await measureReload(process.argv[3]);
 	process.stdout.write(`${JSON.stringify(result)}\n`);
 }

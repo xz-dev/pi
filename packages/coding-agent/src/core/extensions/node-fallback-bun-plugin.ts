@@ -66,6 +66,18 @@ function markedModulePath(path: string): string {
 	return path.replace(/\.([cm]?js)$/i, `${FALLBACK_MODULE_MARK}$1`);
 }
 
+/**
+ * A native addon is not JavaScript. jiti probes `addon.node.cjs` when `tryNative` is off.
+ * Marking that probe makes `bindings` throw ENOENT on a path that was never written, instead of
+ * trying the next candidate or letting Bun `dlopen` the real `.node` file.
+ */
+export function isNativeAddonProbe(specifier: string): boolean {
+	const path = unmarkedModulePath(specifier.split("?")[0] ?? specifier);
+	if (/\.node$/i.test(path)) return true;
+	const withoutScript = path.replace(/\.[cm]?js$/i, "");
+	return withoutScript !== path && /\.node$/i.test(withoutScript);
+}
+
 function unmarkedModulePath(path: string): string {
 	return path.replace(/\.pi-node-fallback\.([cm]?js)$/i, ".$1");
 }
@@ -213,6 +225,7 @@ async function installPreparedPlugin(dependencies: ExtensionNodeFallbackBunPlugi
 			}));
 			builder.onResolve({ filter: /.*/ }, (args) => {
 				if (resolving || NATIVE_MODULE_MARK_PATTERN.test(args.path)) return undefined;
+				if (isNativeAddonProbe(args.path)) return undefined;
 				// Bun links static imports after the JS callback returns. The importing module still identifies this dependency.
 				if (!currentExtensionNodeFallbackOwner() && !importerIsAttributed(args.importer, hooked)) return undefined;
 				// resolveSync re-enters onResolve; let Bun resolve our own lookup normally.
@@ -223,7 +236,12 @@ async function installPreparedPlugin(dependencies: ExtensionNodeFallbackBunPlugi
 				} finally {
 					resolving = false;
 				}
-				if (!resolvedPath || !NATIVE_MODULE_EXTENSION_PATTERN.test(resolvedPath)) return undefined;
+				if (
+					!resolvedPath ||
+					isNativeAddonProbe(resolvedPath) ||
+					!NATIVE_MODULE_EXTENSION_PATTERN.test(resolvedPath)
+				)
+					return undefined;
 				const extension = extname(resolvedPath).toLowerCase();
 				if (extension === ".mjs" || (extension === ".js" && nearestPackageIsModule(resolvedPath))) {
 					// Use the original filename: redirecting to a new one would split the module cache and change import.meta.url.

@@ -1302,6 +1302,7 @@ export class DefaultPackageManager implements PackageManager {
 				if (!existsSync(resolved)) {
 					throw new Error(`Path does not exist: ${resolved}`);
 				}
+				await this.prepareInstalledPackage(resolved);
 				return;
 			}
 			throw new Error(`Unsupported install source: ${source}`);
@@ -1648,6 +1649,9 @@ export class DefaultPackageManager implements PackageManager {
 			}
 		});
 
+		for (const entry of sources) {
+			await this.prepareInstalledPackage(this.getNpmInstallPath(entry.parsed, scope));
+		}
 		this.reportUnchangedNpmUpdates(sources, scope);
 	}
 
@@ -1671,6 +1675,40 @@ export class DefaultPackageManager implements PackageManager {
 				source: entry.source,
 				message: `${entry.source} is still ${versionAfter} (registry reports ${entry.targetVersion}); npm registry metadata may be stale, try again in a few minutes`,
 			});
+		}
+	}
+
+	/** Bundle installed extensions and record the load plan. A failure here does not fail install. */
+	private async prepareInstalledPackage(dir: string): Promise<void> {
+		try {
+			const { prepareInstalledExtension } = await import("./extensions/extension-load-plan.ts");
+			await prepareInstalledExtension(dir, { revision: this.installedPackageRevision(dir) });
+		} catch (error) {
+			if (process.env.PI_EXTENSION_LOAD_DEBUG === "1") {
+				const message = error instanceof Error ? error.message : String(error);
+				process.stderr.write(`pi: extension-load prepare failed ${dir} ${message}\n`);
+			}
+		}
+	}
+
+	private installedPackageRevision(dir: string): string | undefined {
+		const headPath = join(dir, ".git", "HEAD");
+		if (existsSync(headPath)) {
+			try {
+				const head = readFileSync(headPath, "utf8").trim();
+				if (!head.startsWith("ref: ")) return head;
+				return readFileSync(join(dir, ".git", head.slice("ref: ".length)), "utf8").trim();
+			} catch {
+				return undefined;
+			}
+		}
+		try {
+			// package.json is a file we did not type.
+			const manifest: unknown = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+			if (typeof manifest !== "object" || manifest === null || !("version" in manifest)) return undefined;
+			return typeof manifest.version === "string" ? manifest.version : undefined;
+		} catch {
+			return undefined;
 		}
 	}
 
@@ -2906,6 +2944,7 @@ export class DefaultPackageManager implements PackageManager {
 		const installRoot = this.getNpmInstallRoot(scope, temporary);
 		this.ensureNpmProject(installRoot);
 		await this.runNpmCommand(this.getNpmInstallArgs([source.spec], installRoot));
+		await this.prepareInstalledPackage(this.getNpmInstallPath(source, scope));
 	}
 
 	private async uninstallNpm(source: NpmSource, scope: SourceScope): Promise<void> {
@@ -2937,10 +2976,12 @@ export class DefaultPackageManager implements PackageManager {
 					"FETCH_HEAD",
 					update,
 				);
+				await this.prepareInstalledPackage(targetDir);
 				return;
 			}
 			const target = await this.getLocalGitUpdateTarget(targetDir);
 			await this.ensureGitRef(targetDir, target.fetchArgs, target.ref, update);
+			await this.prepareInstalledPackage(targetDir);
 			return;
 		}
 		const gitRoot = this.getGitInstallRoot(scope);
@@ -2984,6 +3025,7 @@ export class DefaultPackageManager implements PackageManager {
 			if (existsSync(packageJsonPath)) {
 				await this.runNpmCommand(this.getGitDependencyInstallArgs(), { cwd: targetDir, update });
 			}
+			await this.prepareInstalledPackage(targetDir);
 		} catch (error) {
 			rmSync(targetDir, { recursive: true, force: true });
 			this.pruneEmptyGitParents(targetDir, gitRoot);
@@ -3012,10 +3054,14 @@ export class DefaultPackageManager implements PackageManager {
 		}
 
 		// Temporary startup refresh keeps its existing dependency policy.
-		if (scope === "temporary") return [];
+		if (scope === "temporary") {
+			await this.prepareInstalledPackage(targetDir);
+			return [];
+		}
 		const names = await this.getGitDependencyUpdates(source.repo, targetDir);
 		const before = new Map(names.map((name) => [name, readTopLevelDependencyVersion(targetDir, name)]));
 		await this.refreshRuntimeDependencies(names, targetDir, true);
+		await this.prepareInstalledPackage(targetDir);
 		const changes: GitDependencyChange[] = [];
 		for (const [name, from] of before) {
 			// Only direct node_modules entries have one unambiguous version to report.

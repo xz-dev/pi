@@ -89,6 +89,7 @@ try {
 		binary: import.meta.url.includes("$bunfs") || import.meta.url.includes("~BUN"),
 		errors: result.errors,
 		extensions,
+		load: globalThis.__piExtensionLoad ?? null,
 		probe: await sealProbe(globalThis.__piLoaderProbe ?? null),
 	});
 	process.exit(failed ? 1 : 0);
@@ -104,6 +105,7 @@ try {
 		binary: import.meta.url.includes("$bunfs") || import.meta.url.includes("~BUN"),
 		error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
 		stack: error instanceof Error ? error.stack : undefined,
+		load: globalThis.__piExtensionLoad ?? null,
 		probe: await sealProbe(globalThis.__piLoaderProbe ?? null),
 	});
 	process.exit(1);

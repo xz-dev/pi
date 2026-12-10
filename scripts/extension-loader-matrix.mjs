@@ -4,7 +4,7 @@
 // Compares three loaders:
 // - jiti: the compiled-binary path (jiti plus the rewrite plugin)
 // - bun-native: Option A, Bun imports the original extension
-// - prebundle: esbuild at install time, then bun-native loads the single file
+// - prebundle: install plan (bundle or jiti) recorded by prepare, then the production loader
 // Node spawning stays at the process boundary (PATH while an extension callback runs).
 //
 // Usage:
@@ -32,7 +32,6 @@ import {
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { prebundleEntries } from "./extension-prebundle.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, "..");
@@ -75,13 +74,20 @@ const REAL_CASES = [
 ];
 
 function parseArgs(argv) {
-	const options = { out: "", only: null, work: join("/tmp", "pi-extension-loader-matrix"), compile: false };
+	const options = {
+		out: "",
+		only: null,
+		work: join("/tmp", "pi-extension-loader-matrix"),
+		compile: false,
+		user: false,
+	};
 	for (let i = 0; i < argv.length; i++) {
 		const arg = argv[i];
 		if (arg === "--out") options.out = argv[++i] ?? "";
 		else if (arg === "--only") options.only = new Set((argv[++i] ?? "").split(",").filter(Boolean));
 		else if (arg === "--work") options.work = argv[++i] ?? options.work;
 		else if (arg === "--compile") options.compile = true;
+		else if (arg === "--user") options.user = true;
 		else if (arg === "--help") options.help = true;
 		else throw new Error(`unknown argument: ${arg}`);
 	}
@@ -376,7 +382,7 @@ export default function () {
 	const exportsDir = join(root, "fixture-exports-minimatch");
 	writePackage(
 		exportsDir,
-		{ name: "fixture-exports-minimatch", private: true, type: "module" },
+		{ name: "fixture-exports-minimatch", private: true, type: "module", pi: { extensions: ["./src/index.ts"] } },
 		{
 			"src/index.ts": `import { minimatch } from "minimatch";
 export default function () {
@@ -625,11 +631,135 @@ function selected(spec, only) {
 	return !only || only.has(spec.id);
 }
 
+function npmPackageName(spec) {
+	if (spec.startsWith("@")) {
+		const slash = spec.indexOf("/");
+		const rest = spec.slice(slash + 1);
+		const at = rest.indexOf("@");
+		return `${spec.slice(0, slash)}/${at === -1 ? rest : rest.slice(0, at)}`;
+	}
+	const at = spec.indexOf("@");
+	return at === -1 ? spec : spec.slice(0, at);
+}
+
+function userPackageId(source) {
+	return source.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 80);
+}
+
+function userPackagePlans(work) {
+	const fixture = JSON.parse(readFileSync(join(scriptDir, "fixtures", "user-extension-matrix.json"), "utf8"));
+	const plans = [];
+	for (const skipped of fixture.skipped ?? []) {
+		plans.push({
+			id: userPackageId(skipped.source),
+			group: "user-skipped",
+			kind: "fixture",
+			dir: work,
+			note: skipped.reason,
+			source: skipped.source,
+			skipped: true,
+		});
+	}
+	for (const entry of fixture.packages ?? []) {
+		const source = entry.source;
+		const id = userPackageId(source);
+		const note = entry.note ?? "";
+		if (source.startsWith("npm:")) {
+			const spec = source.slice("npm:".length);
+			const dest = join(work, "user-npm", id);
+			const installed = installUserNpm(spec, dest);
+			plans.push({
+				id,
+				group: "user",
+				kind: "fixture",
+				dir: installed.dir,
+				note,
+				source,
+				skipped: false,
+				installError: installed.ok ? "" : installed.error,
+				disabledSuffixes: fixture.disabledExtensions ?? [],
+				prepare: () => ({ ok: true }),
+			});
+			continue;
+		}
+		if (source.startsWith("git:")) {
+			const url = `https://${source.slice("git:".length)}.git`;
+			plans.push({
+				id,
+				group: "user",
+				kind: "git",
+				git: url,
+				dir: join(work, "user-git", id),
+				note,
+				source,
+				disabledSuffixes: fixture.disabledExtensions ?? [],
+			});
+		}
+	}
+	return plans;
+}
+
+function installUserNpm(spec, dest) {
+	if (existsSync(join(dest, "node_modules", npmPackageName(spec), "package.json"))) {
+		return { ok: true, dir: join(dest, "node_modules", npmPackageName(spec)) };
+	}
+	mkdirSync(dest, { recursive: true });
+	if (!existsSync(join(dest, "package.json"))) {
+		writeFileSync(join(dest, "package.json"), `${JSON.stringify({ private: true })}\n`);
+	}
+	const installed = run(
+		"npm",
+		["install", spec, "--omit=dev", "--no-audit", "--no-fund", "--legacy-peer-deps", "--ignore-scripts"],
+		{ cwd: dest, timeout: 180_000 },
+	);
+	const dir = join(dest, "node_modules", npmPackageName(spec));
+	if (installed.status !== 0 || !existsSync(dir)) {
+		return {
+			ok: false,
+			dir,
+			error: clip(`${installed.stderr}\n${installed.stdout}\n${installed.error}`),
+		};
+	}
+	return { ok: true, dir };
+}
+
+function runPrepare(bun, directory, home, prewarm) {
+	mkdirSync(join(home, "agent"), { recursive: true });
+	mkdirSync(join(home, "tmp"), { recursive: true });
+	const args = [join(scriptDir, "extension-load-prepare.mjs"), directory];
+	if (!prewarm) args.push("--no-prewarm");
+	const started = performance.now();
+	const result = run(bun, args, {
+		cwd: repoRoot,
+		env: {
+			...process.env,
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: join(home, "agent"),
+			TMPDIR: join(home, "tmp"),
+			GIT_TERMINAL_PROMPT: "0",
+		},
+		timeout: 180_000,
+	});
+	let plan = null;
+	try {
+		plan = JSON.parse(result.stdout);
+	} catch {
+		plan = null;
+	}
+	return {
+		ok: result.status === 0 && plan !== null,
+		ms: Math.round(performance.now() - started),
+		plan,
+		error: result.status === 0 ? "" : clip(`${result.stderr}\n${result.stdout}\n${result.error}`),
+	};
+}
+
 async function main() {
 	const options = parseArgs(process.argv.slice(2));
 	if (options.help) {
 		process.stdout.write(
-			"usage: node scripts/extension-loader-matrix.mjs [--out file] [--only a,b] [--work dir] [--compile]\n",
+			"usage: node scripts/extension-loader-matrix.mjs [--out file] [--only a,b] [--work dir] [--compile] [--user]\n",
 		);
 		return;
 	}
@@ -674,15 +804,23 @@ async function main() {
 	}
 
 	const cases = [];
-	const fixtures = prepareFixtures(join(options.work, "fixtures"));
+	const fixtures = options.user ? [] : prepareFixtures(join(options.work, "fixtures"));
 	const plans = [];
+	if (options.user) {
+		for (const spec of userPackagePlans(options.work)) {
+			if (!selected(spec, options.only)) continue;
+			plans.push(spec);
+		}
+	}
 	for (const spec of fixtures) {
 		if (!selected(spec, options.only)) continue;
 		plans.push({ ...spec, kind: "fixture" });
 	}
-	for (const spec of REAL_CASES) {
-		if (!selected(spec, options.only)) continue;
-		plans.push({ ...spec, kind: "git" });
+	if (!options.user) {
+		for (const spec of REAL_CASES) {
+			if (!selected(spec, options.only)) continue;
+			plans.push({ ...spec, kind: "git" });
+		}
 	}
 
 	for (const spec of plans) {
@@ -697,6 +835,18 @@ async function main() {
 			entries: [],
 			runs: {},
 		};
+		if (spec.skipped) {
+			record.skipped = true;
+			cases.push(record);
+			process.stderr.write(`${spec.id} skipped\n`);
+			continue;
+		}
+		if (spec.installError) {
+			for (const loader of LOADERS) record.runs[loader] = { ok: false, phase: "install", error: spec.installError };
+			cases.push(record);
+			process.stderr.write(`${spec.id} install failed\n`);
+			continue;
+		}
 		let dir = spec.dir;
 		if (spec.kind === "git") {
 			dir = join(options.work, "checkouts", spec.id);
@@ -715,9 +865,28 @@ async function main() {
 			entries = discoverEntries(dir, spec.entry);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
+			if (message.startsWith("no extension entry")) {
+				record.skillOnly = true;
+				record.installed = true;
+				cases.push(record);
+				process.stderr.write(`${spec.id} skill-only\n`);
+				continue;
+			}
 			for (const loader of LOADERS) record.runs[loader] = { ok: false, phase: "discover", error: message };
 			cases.push(record);
 			continue;
+		}
+		if (spec.disabledSuffixes?.length) {
+			const disabled = spec.disabledSuffixes.filter((suffix) => suffix !== "builtin:mcp");
+			entries = entries.filter((entry) => !disabled.some((suffix) => entry.endsWith(suffix)));
+			record.disabled = disabled;
+			if (entries.length === 0) {
+				record.skillOnly = true;
+				record.installed = true;
+				cases.push(record);
+				process.stderr.write(`${spec.id} no entries after settings filter\n`);
+				continue;
+			}
 		}
 		record.entries = entries;
 		const installs = [];
@@ -740,34 +909,38 @@ async function main() {
 			continue;
 		}
 		for (const loader of LOADERS) {
-			let probeEntries = entries;
-			let bundle = null;
-			if (loader === "prebundle") {
-				bundle = await prebundleEntries(entries, join(options.work, "bundles", runtime.kind, spec.id));
-				if (!bundle.ok) {
-					record.runs.prebundle = {
-						ok: false,
-						phase: "bundle",
-						bundleMs: bundle.ms,
-						bundleBytes: bundle.bytes,
-						error: clip(bundle.error ?? "bundle failed"),
-					};
-					process.stderr.write(`${spec.id} prebundle fail bundle ${bundle.ms}ms\n`);
-					continue;
-				}
-				probeEntries = bundle.outputs;
-			}
 			const slot = createHash("sha256").update(`${runtime.kind}:${spec.id}:${loader}`).digest("hex").slice(0, 12);
 			const home = join(options.work, "homes", slot);
 			const cwd = spec.kind === "fixture" ? dir : dirname(entries[0]);
-			const runtimeLoader = loader === "prebundle" ? "bun-native" : loader;
-			const loaded = runProbe(runtime, runtimeLoader, probeEntries, cwd, home, slot);
-			if (bundle) {
-				loaded.bundleMs = bundle.ms;
-				loaded.bundleBytes = bundle.bytes;
+			if (loader === "jiti" && options.compile) {
+				rmSync(join(home, "agent", "jiti-fs-cache"), { recursive: true, force: true });
+			}
+			let prepareResult = null;
+			if (loader === "prebundle") {
+				const roots = packageDirsForEntries(dir, entries);
+				if (!roots.includes(dir)) roots.unshift(dir);
+				prepareResult = { ok: true, ms: 0, plans: [] };
+				for (const root of roots) {
+					const prepared = runPrepare(bun, root, home, options.compile);
+					prepareResult.ms += prepared.ms;
+					prepareResult.plans.push(prepared.plan);
+					if (!prepared.ok) prepareResult.ok = false;
+					prepareResult.error = prepared.error;
+				}
+			}
+			const runtimeLoader = loader === "prebundle" ? "installed" : loader;
+			const loaded = runProbe(runtime, runtimeLoader, entries, cwd, home, slot);
+			if (prepareResult) {
+				loaded.prepareMs = prepareResult.ms;
+				loaded.plan = prepareResult.plans;
 				loaded.loader = "prebundle";
 			}
 			record.runs[loader] = applyPredicate(loaded, spec.predicate);
+			if (loader === "prebundle" && options.compile && record.runs.jiti) {
+				const warm = runProbe(runtime, "jiti", entries, cwd, home, `${slot}-warm`);
+				record.jitiColdMs = record.runs.jiti.loadMs ?? record.runs.jiti.wallMs;
+				record.jitiWarmMs = warm.loadMs ?? warm.wallMs;
+			}
 			const mark = record.runs[loader].ok ? "pass" : "fail";
 			process.stderr.write(
 				`${spec.id} ${loader} ${mark} ${record.runs[loader].loadMs ?? record.runs[loader].wallMs}ms\n`,
@@ -781,7 +954,7 @@ async function main() {
 			ok: startup["bun-native"].ok === true,
 			importMs: startup["bun-native"].importMs,
 			wallMs: startup["bun-native"].wallMs,
-			note: "The runtime import is bun-native. Install cost is the esbuild step recorded as bundleMs.",
+			note: "Startup import of the loader module. Bundle and jiti-cache cost is prepareMs on each case.",
 		};
 	}
 	const reloadRun = run(
@@ -807,7 +980,7 @@ async function main() {
 			jiti: "Current compiled-binary loader: jiti with tryNative off, plus the onResolve/onLoad rewrite plugin.",
 			"bun-native": "Option A: Bun imports the extension. SDK packages are virtual modules. Source is not rewritten.",
 			prebundle:
-				"esbuild bundles the extension and its npm dependencies at install time. Host SDK packages and Node builtins stay external. Runtime load is bun-native on the one output file.",
+				"Install plan: esbuild bundle when the extension's own source can be bundled, otherwise jiti. Runtime loads the recorded choice and falls back to jiti if the bundle throws.",
 		},
 		startup,
 		reload,
