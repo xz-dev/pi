@@ -98,6 +98,7 @@ import type {
 	ExtensionUIContext,
 	ExtensionUIDialogOptions,
 	ExtensionWidgetOptions,
+	IdleInterruptHandler,
 	MarkdownTransformer,
 	ProjectTrustContext,
 	SlowExtensionHookEntry,
@@ -745,6 +746,10 @@ export class InteractiveMode {
 		handler: (data: string) => { consume?: boolean; data?: string } | undefined;
 		unsubscribe: () => void;
 	}>();
+	/** Idle `app.interrupt` listeners. Absent until the first subscription. Not a raw terminal listener. */
+	private idleInterruptHandlers?: Set<IdleInterruptHandler>;
+	/** Bytes of the `app.interrupt` key currently being handled. */
+	private pendingInterruptData = "";
 
 	// Extension widgets (components rendered above/below the editor)
 	private extensionWidgetsAbove = new Map<string, Component & { dispose?(): void }>();
@@ -2878,6 +2883,7 @@ export class InteractiveMode {
 		// newest first, the same way done() does, but leave the promises pending as for inline dialogs.
 		for (const removeOverlay of [...this.extensionOverlays.values()].reverse()) removeOverlay();
 		this.clearExtensionTerminalInputListeners();
+		this.idleInterruptHandlers?.clear();
 		this.setExtensionFooter(undefined);
 		this.setExtensionHeader(undefined);
 		this.clearExtensionWidgets();
@@ -3162,6 +3168,7 @@ export class InteractiveMode {
 				this.ui.requestRender();
 			},
 			getEditorText: () => this.editor.getExpandedText?.() ?? this.editor.getText(),
+			onIdleInterrupt: (handler) => this.addIdleInterruptHandler(handler),
 			editor: (title, prefill) => this.showExtensionEditor(title, prefill),
 			addAutocompleteProvider: (factory) => {
 				this.autocompleteProviderWrappers.push(factory);
@@ -3389,6 +3396,9 @@ export class InteractiveMode {
 				if (!customEditor.onEscape) {
 					customEditor.onEscape = () => this.defaultEditor.onEscape?.();
 				}
+				if (!customEditor.onBeforeInterrupt) {
+					customEditor.onBeforeInterrupt = (data: string) => this.defaultEditor.onBeforeInterrupt?.(data);
+				}
 				if (!customEditor.onCtrlD) {
 					customEditor.onCtrlD = () => this.defaultEditor.onCtrlD?.();
 				}
@@ -3578,6 +3588,39 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
+	/** Register an idle-interrupt listener. The returned function removes it. */
+	private addIdleInterruptHandler(handler: IdleInterruptHandler): () => void {
+		let handlers = this.idleInterruptHandlers;
+		if (!handlers) {
+			handlers = new Set();
+			this.idleInterruptHandlers = handlers;
+		}
+		handlers.add(handler);
+		return () => {
+			handlers.delete(handler);
+		};
+	}
+
+	/**
+	 * Notify idle-interrupt listeners. Extension results are untrusted: only
+	 * `{ action: "handled" }` suppresses the default idle behavior. Every listener
+	 * runs; one handler does not hide the key from the others.
+	 */
+	private dispatchIdleInterrupt(data: string): boolean {
+		const handlers = this.idleInterruptHandlers;
+		if (!handlers) return false;
+		let handled = false;
+		for (const handler of [...handlers]) {
+			try {
+				const result = handler({ keybinding: "app.interrupt", data });
+				if (result?.action === "handled") handled = true;
+			} catch (error) {
+				this.showError(`Idle interrupt handler error: ${error instanceof Error ? error.message : String(error)}`);
+			}
+		}
+		return handled;
+	}
+
 	// =========================================================================
 	// Key Handlers
 	// =========================================================================
@@ -3585,6 +3628,10 @@ export class InteractiveMode {
 	private setupKeyHandlers(): void {
 		// Set up handlers on defaultEditor - they use this.editor for text access
 		// so they work correctly regardless of which editor is active
+		this.pendingInterruptData = "";
+		this.defaultEditor.onBeforeInterrupt = (data) => {
+			this.pendingInterruptData = data;
+		};
 		this.defaultEditor.onEscape = () => {
 			// Interrupt cancels a pending cold-start recovery even while idle; the
 			// ordinary chains below still run so Esc keeps its normal meaning.
@@ -3597,7 +3644,7 @@ export class InteractiveMode {
 				this.editor.setText("");
 				this.isBashMode = false;
 				this.updateEditorBorderColor();
-			} else if (!this.editor.getText().trim()) {
+			} else if (!this.dispatchIdleInterrupt(this.pendingInterruptData) && !this.editor.getText().trim()) {
 				// Double-escape with empty editor triggers /tree, /fork, or nothing based on setting
 				const action = this.settingsManager.getDoubleEscapeAction();
 				if (action !== "none") {
@@ -7975,6 +8022,7 @@ export class InteractiveMode {
 		this.clearStatusIndicator();
 		this.themeController.disableAutoSync();
 		this.clearExtensionTerminalInputListeners();
+		this.idleInterruptHandlers?.clear();
 		this.footer.dispose();
 		this.footerDataProvider.dispose();
 		if (this.unsubscribe) {
