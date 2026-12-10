@@ -162,9 +162,13 @@ function runPi(label, args, options = {}) {
 			if (!options.holdOpen) endWhenReady();
 		}
 		let stopWatching = () => {};
-		if (options.untilFile) {
+		// untilFiles: every listed receipt must exist before stdin closes. mcp-registered.json is written
+		// 150 ms after session start, but the plugin probe spawns `node` through the toolchain supervisor,
+		// which is slower on a slow runner, so waiting for mcp-registered alone could end Pi first.
+		const untilFiles = options.untilFiles ?? (options.untilFile ? [options.untilFile] : []);
+		if (untilFiles.length > 0) {
 			const check = () => {
-				if (existsSync(options.untilFile)) {
+				if (untilFiles.every((file) => existsSync(file))) {
 					stopWatching();
 					if (options.inputAfterUntil) {
 						child.stdin.write(options.inputAfterUntil);
@@ -182,8 +186,10 @@ function runPi(label, args, options = {}) {
 					}
 				}
 			};
-			stopWatching = () => unwatchFile(options.untilFile, check);
-			watchFile(options.untilFile, { interval: 25 }, check);
+			stopWatching = () => {
+				for (const file of untilFiles) unwatchFile(file, check);
+			};
+			for (const file of untilFiles) watchFile(file, { interval: 25 }, check);
 			check();
 		} else if (!options.untilStdout && !options.inputAfterUntil && !options.holdOpen) {
 			child.stdin.end();
@@ -351,7 +357,7 @@ async function mcpExcludedCase() {
 	writeAuth();
 	const outDir = join(root, "work", ".fallback-acceptance");
 	const result = await runPi("mcp-excluded", ["--mode", "rpc", "--no-session", "--no-skills", "--no-prompt-templates"], {
-		untilFile: join(outDir, "mcp-registered.json"),
+		untilFiles: [join(outDir, "mcp-registered.json"), join(outDir, "plugin-probe.json")],
 		timeout: 20000,
 	});
 	const probe = readJson(join(outDir, "plugin-probe.json"));
