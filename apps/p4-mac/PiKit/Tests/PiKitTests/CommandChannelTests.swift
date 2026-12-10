@@ -167,8 +167,10 @@ final class HeldSocket: @unchecked Sendable {
 			buffer.copyBytes(from: bytes)
 			buffer[bytes.count] = 0
 		}
+		// `self.fd`: a later `let fd` shadows the property, and Xcode 26.6's Swift rejects this closure
+		// as capturing that local before it is declared. Xcode 27.2 accepted the bare name.
 		let bound = withUnsafePointer(to: &address) {
-			$0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+			$0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(self.fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
 		}
 		guard bound == 0, listen(fd, 8) == 0 else { throw POSIXError(.EADDRINUSE) }
 		let fd = fd
