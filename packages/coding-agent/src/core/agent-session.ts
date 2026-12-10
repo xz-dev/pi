@@ -25,12 +25,15 @@ import {
 	type AgentState,
 	type AgentTool,
 	type AgentToolCallOutcome,
-	type BackgroundToolCalls,
+	type AgentToolResult,
+	type BackgroundToolCallRule,
 	type BeforeToolCallContext,
 	type BeforeToolCallResult,
+	type ManagedExecutionLeaseExpiration,
 	type ManagedExecutionNotification,
 	type PrepareNextTurnContext,
 	runToolCall,
+	startLongTurnToolCall,
 	type StreamFn,
 	type ThinkingLevel,
 } from "@earendil-works/pi-agent-core";
@@ -131,6 +134,13 @@ import {
 	type ExtensionShutdownProgressListener,
 	emitSessionShutdownEvent,
 } from "./extensions/runner.ts";
+import {
+	createLongTurnToolDefinition,
+	LONG_TURN_EXPIRATION_NOTICE,
+	type LongTurnInput,
+	readLongTurnNotice,
+	visibleLongTurnNotices,
+} from "./long-turn.ts";
 import { type ContinuationPlan, planContinuation } from "./manual-retry.ts";
 import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.ts";
 import {
@@ -194,6 +204,13 @@ import {
  * the runtime would take them as an explicit API key instead of the stored OAuth login (#11520).
  */
 const runtimeStreamFunctions = new WeakMap<StreamFn, ModelRuntime>();
+
+const MANAGEMENT_TOOL_NAMES = new Set(["tool_task", "long_turn"]);
+const OWNED_SHELL_TOOL_NAMES = new Set(["bash", "powershell"]);
+// The approved opaque adapter identity is its package/tool pairing, not an MCP server name. The
+// path fallback recognizes the same git checkout when package metadata is unavailable in tests.
+const PI_MCP_ADAPTER_SOURCE = "git:github.com/nicobailon/pi-mcp-adapter";
+const PI_MCP_ADAPTER_PATH_PART = "/github.com/nicobailon/pi-mcp-adapter/";
 
 /** Mark `streamFn` as resolving auth through `modelRuntime` on its own. */
 export function markRuntimeStreamFunction(streamFn: StreamFn, modelRuntime: ModelRuntime): void {
@@ -728,6 +745,7 @@ export class AgentSession {
 		this._installAgentBoundaryHooks();
 		this._installHiddenDeclarationsProjection();
 		this._installAgentForcedPromptProjection();
+		this._installLongTurnRequestBoundary();
 		this._syncManagedToolExecutions();
 
 		this._buildRuntime({
@@ -896,11 +914,39 @@ export class AgentSession {
 	 * happens here instead of in wrappers.
 	 */
 	private _syncManagedToolExecutions(): void {
-		const configured = this.settingsManager.getBackgroundToolCalls();
-		const backgroundToolCalls: BackgroundToolCalls = { ...configured };
-		for (const toolName of ["bash", "powershell"] as const) {
-			if (configured[toolName]) continue;
-			backgroundToolCalls[toolName] = {
+		// The denylist default cannot be enumerated before extension and MCP registration. The dynamic
+		// rule is therefore authoritative; the legacy static map remains empty on this session.
+		this.agent.backgroundToolCalls = {};
+		this.agent.getBackgroundToolCallRule = (toolName) => this._getBackgroundToolCallRule(toolName);
+		this.agent.backgroundExecutions.setToolEligibility((toolName) => this._isBackgroundToolAllowed(toolName));
+		this.agent.managedExecutions.setCompletionHandler((notification) => this._notifyManagedExecution(notification));
+		this.agent.managedExecutions.setLeaseExpirationHandler((notice) => this._notifyLongTurnExpiration(notice));
+	}
+
+	/** Whether settings allow the registered tool name itself to enter the background. */
+	private _isBackgroundToolAllowed(toolName: string): boolean {
+		if (MANAGEMENT_TOOL_NAMES.has(toolName)) return false;
+		const policy = this.settingsManager.getBackgroundToolPolicy();
+		const restricted = policy.kind !== "denylist" || policy.names.length > 0;
+		if (restricted && this._isKnownOpaqueMcpGateway(toolName)) return false;
+		switch (policy.kind) {
+			case "allowlist":
+				return this._isBuiltinShell(toolName) || Object.hasOwn(policy.rules, toolName);
+			case "denylist":
+				return !policy.names.includes(toolName);
+			case "disabled":
+				return false;
+		}
+	}
+
+	/** Automatic-detach rule for a tool exposed to the current model, or undefined when foreground-only. */
+	private _getBackgroundToolCallRule(toolName: string): BackgroundToolCallRule | undefined {
+		if (!this.agent.state.tools.some((tool) => tool.name === toolName)) return undefined;
+		if (!this._isBackgroundToolAllowed(toolName)) return undefined;
+		const policy = this.settingsManager.getBackgroundToolPolicy();
+		const configured = policy.kind === "allowlist" ? policy.rules[toolName] : undefined;
+		if (this._isBuiltinShell(toolName) && configured === undefined) {
+			return {
 				detachAfterSeconds: 600,
 				shouldDetach: (argumentsValue) => {
 					const timeout = (argumentsValue as { timeout?: unknown } | undefined)?.timeout;
@@ -908,9 +954,27 @@ export class AgentSession {
 				},
 			};
 		}
-		delete backgroundToolCalls.tool_task;
-		this.agent.backgroundToolCalls = backgroundToolCalls;
-		this.agent.managedExecutions.setCompletionHandler((notification) => this._notifyManagedExecution(notification));
+		return configured ? { ...configured } : {};
+	}
+
+	private _isBuiltinShell(toolName: string): boolean {
+		if (!OWNED_SHELL_TOOL_NAMES.has(toolName)) return false;
+		const base = this._baseToolDefinitions.get(toolName);
+		return base !== undefined && this._toolDefinitions.get(toolName)?.definition === base;
+	}
+
+	/** A gateway that dispatches outside Pi cannot enforce restrictions on its target. */
+	private _isKnownOpaqueMcpGateway(toolName: string): boolean {
+		if (toolName !== "mcp") return false;
+		const sourceInfo = this._toolDefinitions.get(toolName)?.sourceInfo;
+		if (!sourceInfo) return false;
+		if (
+			sourceInfo.source === PI_MCP_ADAPTER_SOURCE ||
+			sourceInfo.source === "npm:pi-mcp-adapter" ||
+			sourceInfo.source.startsWith("npm:pi-mcp-adapter@")
+		) return true;
+		const path = sourceInfo.path.replaceAll("\\", "/");
+		return path.includes(PI_MCP_ADAPTER_PATH_PART) || path.includes("/node_modules/pi-mcp-adapter/");
 	}
 
 	/**
@@ -938,6 +1002,51 @@ export class AgentSession {
 			},
 			{ triggerTurn: true, deliverAs: this.isStreaming ? "steer" : undefined },
 		);
+	}
+
+	private async _notifyLongTurnExpiration(notice: ManagedExecutionLeaseExpiration): Promise<void> {
+		if (this._isShuttingDown) return;
+		this._activateToolTaskForManagedExecutions();
+		const { id } = notice;
+		const renew = JSON.stringify({ action: "renew", id, running_time_sec: 600 });
+		const cancel = JSON.stringify({ action: "cancel", id });
+		await this.sendCustomMessage(
+			{
+				customType: LONG_TURN_EXPIRATION_NOTICE,
+				content: [
+					{
+						type: "text",
+						text: `The runtime budget for long-turn task ${id} expired. If the task is still needed, call tool_task immediately with ${renew}. Otherwise call tool_task immediately with ${cancel}.`,
+					},
+				],
+				display: false,
+				details: notice,
+			},
+			{ triggerTurn: true },
+		);
+	}
+
+	private _installLongTurnRequestBoundary(): void {
+		const registry = this.agent.managedExecutions;
+		const previousTransform = this.agent.transformContext;
+		this.agent.transformContext = async (messages, signal) => {
+			const transformed = previousTransform ? await previousTransform(messages, signal) : messages;
+			let kept: AgentMessage[] | undefined;
+			for (const [index, message] of transformed.entries()) {
+				const notice = readLongTurnNotice(message);
+				if (notice && !registry.isCurrentLeaseNotice(notice.id, notice.leaseSequence)) {
+					kept ??= transformed.slice(0, index);
+				} else {
+					kept?.push(message);
+				}
+			}
+			return kept ?? transformed;
+		};
+		const previous = this.agent.beforeModelRequest;
+		this.agent.beforeModelRequest = (messages, projected) => {
+			previous?.(messages, projected);
+			registry.beginModelTurn(() => visibleLongTurnNotices(messages, projected));
+		};
 	}
 
 	private _installAgentToolHooks(): void {
@@ -1014,6 +1123,56 @@ export class AgentSession {
 		};
 	}
 
+	private async _startLongTurn(
+		parentId: string,
+		{ func_data: call, running_time_sec }: LongTurnInput,
+		signal: AbortSignal | undefined,
+	): Promise<AgentToolResult<unknown>> {
+		this._assertNotShuttingDown();
+		const target = this.agent.state.tools.find((tool) => tool.name === call.name);
+		if (!target) {
+			const reason = this._toolRegistry.has(call.name)
+				? "is not directly exposed to the current model"
+				: "is unknown";
+			throw new Error(`long_turn target "${call.name}" ${reason}.`);
+		}
+		if (MANAGEMENT_TOOL_NAMES.has(call.name)) {
+			throw new Error(`long_turn target "${call.name}" is a management tool and cannot run in the background.`);
+		}
+		if (!this._isBackgroundToolAllowed(call.name)) {
+			throw new Error(`long_turn target "${call.name}" is restricted to foreground execution.`);
+		}
+		if (
+			!this._toolRegistry.has("tool_task") ||
+			this._toolDefinitions.get("tool_task")?.definition !== this._baseToolDefinitions.get("tool_task")
+		) {
+			throw new Error("long_turn requires access to the built-in tool_task management tool.");
+		}
+		const assistantMessage = this._findLastAssistantMessage();
+		if (!assistantMessage) throw new Error("No assistant message started this long-turn task.");
+		const { result, isError } = await startLongTurnToolCall(
+			{
+				type: "toolCall",
+				id: `${parentId}/long-turn`,
+				name: call.name,
+				arguments: call.arguments,
+			},
+			{
+				tools: [target],
+				assistantMessage,
+				context: { messages: this.agent.state.messages, tools: this.agent.state.tools },
+				beforeToolCall: (context) => this._beforeToolCall(context, parentId),
+				afterToolCall: (context) => this._afterToolCall(context, parentId),
+				registry: this.agent.managedExecutions,
+				runningSeconds: running_time_sec,
+				backgroundExecutions: this.agent.backgroundExecutions,
+				signal,
+			},
+		);
+		if (!isError) this._activateToolTaskForManagedExecutions();
+		return { ...result, isError };
+	}
+
 	/**
 	 * Run a call that the tool call `parentToolCallId` made through `ctx.executeTool()`. It goes
 	 * through the agent's tool pipeline with the session's hooks, against the callable tools.
@@ -1024,33 +1183,36 @@ export class AgentSession {
 		args: unknown,
 		options: ExecuteToolOptions,
 	): Promise<AgentToolCallOutcome> {
-		this._nestedToolCalls ??= new NestedToolCallRunner({
-			getTools: () => this._getCallableTools(),
-			isSequential: () => this.agent.toolExecution === "sequential",
-			runToolCall: (toolCall, parentId, signal, onUpdate) => {
-				const assistantMessage = this._findLastAssistantMessage();
-				if (!assistantMessage) {
-					return Promise.resolve({
-						toolCall,
-						result: { content: [{ type: "text", text: "No assistant message issued this call" }], details: {} },
-						isError: true,
+		this._nestedToolCalls ??= new NestedToolCallRunner(
+			{
+				getTools: () => this._getCallableTools(),
+				isSequential: () => this.agent.toolExecution === "sequential",
+				runToolCall: (toolCall, parentId, signal, onUpdate) => {
+					const assistantMessage = this._findLastAssistantMessage();
+					if (!assistantMessage) {
+						return Promise.resolve({
+							toolCall,
+							result: { content: [{ type: "text", text: "No assistant message issued this call" }], details: {} },
+							isError: true,
+						});
+					}
+					return runToolCall(toolCall, {
+						tools: this._getCallableTools(),
+						assistantMessage,
+						context: { messages: this.agent.state.messages, tools: this.agent.state.tools },
+						beforeToolCall: (context) => this._beforeToolCall(context, parentId),
+						afterToolCall: (context) => this._afterToolCall(context, parentId),
+						signal,
+						onUpdate,
 					});
-				}
-				return runToolCall(toolCall, {
-					tools: this._getCallableTools(),
-					assistantMessage,
-					context: { messages: this.agent.state.messages, tools: this.agent.state.tools },
-					beforeToolCall: (context) => this._beforeToolCall(context, parentId),
-					afterToolCall: (context) => this._afterToolCall(context, parentId),
-					signal,
-					onUpdate,
-				});
+				},
+				emit: async (event) => {
+					await this._extensionRunner.emit(event);
+					this._emit(event);
+				},
 			},
-			emit: async (event) => {
-				await this._extensionRunner.emit(event);
-				this._emit(event);
-			},
-		});
+			this.agent.backgroundExecutions,
+		);
 		return this._nestedToolCalls.execute(parentToolCallId, name, args, options);
 	}
 
@@ -4979,6 +5141,10 @@ export class AgentSession {
 			"tool_task",
 			createToolDefinitionFromAgentTool(createToolTaskTool(this.agent.managedExecutions)),
 		);
+		this._baseToolDefinitions.set(
+			"long_turn",
+			createLongTurnToolDefinition((id, input, signal) => this._startLongTurn(id, input, signal)),
+		);
 
 		const extensionsResult = this._resourceLoader.getExtensions();
 		if (options.flagValues) {
@@ -5005,6 +5171,9 @@ export class AgentSession {
 			? Object.keys(this._baseToolsOverride)
 			: ["read", "bash", "edit", "write"];
 		const baseActiveToolNames = options.activeToolNames ?? defaultActiveToolNames;
+		if (!options.activeToolNames && !this._baseToolsOverride && this._baseToolDefinitions.has("long_turn")) {
+			baseActiveToolNames.push("long_turn");
+		}
 		this._refreshToolRegistry({
 			activeToolNames: baseActiveToolNames,
 			includeAllExtensionTools: options.includeAllExtensionTools,

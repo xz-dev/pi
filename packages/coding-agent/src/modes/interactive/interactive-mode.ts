@@ -7,7 +7,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { type AgentMessage, isManagedExecutionActive, type ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { AuthEvent, AuthPrompt } from "@earendil-works/pi-ai";
 import {
 	type AssistantMessage,
@@ -140,6 +140,7 @@ import type { FullscreenExitOutput, ThinkingDisplayMode, TuiMode } from "../../c
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
 import { getSourcePackageKey, type SourceInfo } from "../../core/source-info.ts";
 import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
+import { formatManagedTask } from "../../core/tools/tool-task.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
 import { getUsageCostBreakdown } from "../../core/usage-totals.ts";
@@ -628,6 +629,8 @@ export class InteractiveMode {
 	private activeStatusIndicator: StatusIndicator | undefined = undefined;
 	private backgroundCompactionIndicator: StatusIndicator | undefined;
 	private activeWorkingIndicatorEmbedded = false;
+	private activeTaskSummary = "";
+	private foregroundWorking = false;
 	private readonly idleStatus = new IdleStatus();
 	private workingMessage: string | undefined = undefined;
 	private workingVisible = true;
@@ -694,6 +697,7 @@ export class InteractiveMode {
 
 	// Agent subscription unsubscribe function
 	private unsubscribe?: () => void;
+	private unsubscribeFromActiveTasks?: () => void;
 	private signalCleanupHandlers: Array<() => void> = [];
 
 	// Track if editor is in bash mode (text starts with !)
@@ -807,6 +811,7 @@ export class InteractiveMode {
 			);
 		}
 		this.runtimeHost.setBeforeSessionInvalidate(() => {
+			this.unbindActiveTasks();
 			this.resetExtensionUI();
 			// Gate submissions until the replacement session finishes binding, as during startup.
 			this.defaultEditor.onSubmit = (text) => this.handleStartupSubmit(text);
@@ -966,6 +971,14 @@ export class InteractiveMode {
 					}),
 				);
 			};
+		}
+
+		const toolTasksCommand = slashCommands.find((command) => command.name === "tool_call_tasks");
+		if (toolTasksCommand) {
+			toolTasksCommand.getArgumentCompletions = (prefix) =>
+				"inactive".startsWith(prefix)
+					? [{ value: "inactive", label: "inactive", description: "Only finished tasks" }]
+					: null;
 		}
 
 		const loginCommand = slashCommands.find((command) => command.name === "login");
@@ -2742,6 +2755,13 @@ export class InteractiveMode {
 	private showStatusIndicator(indicator: StatusIndicator): void {
 		this.activeStatusIndicator?.dispose();
 		this.activeStatusIndicator = indicator;
+		if (indicator instanceof WorkingStatusIndicator) {
+			indicator.setMessageDecorator((message) => {
+				if (this.workingMessage !== undefined || !this.activeTaskSummary) return message;
+				const label = this.foregroundWorking ? message : this.defaultWorkingMessage;
+				return `${label} | ${this.activeTaskSummary}`;
+			});
+		}
 		this.refreshStatusIndicators();
 	}
 
@@ -2753,6 +2773,10 @@ export class InteractiveMode {
 		const clearedIndicatorWasEmbedded = this.activeWorkingIndicatorEmbedded;
 		clearedIndicator?.dispose();
 		this.activeStatusIndicator = undefined;
+		if (kind && kind !== "working" && this.activeTaskSummary && this.workingVisible) {
+			this.showWorkingStatusIndicator();
+			return;
+		}
 		this.refreshStatusIndicators();
 		if (
 			!this.backgroundCompactionIndicator &&
@@ -2797,7 +2821,7 @@ export class InteractiveMode {
 			this.ui.requestRender();
 			return;
 		}
-		if (this.session.isStreaming && this.activeStatusIndicator?.kind !== "working") {
+		if (!this.activeStatusIndicator && (this.session.isStreaming || this.activeTaskSummary)) {
 			this.showWorkingStatusIndicator();
 		}
 		this.ui.requestRender();
@@ -3838,6 +3862,11 @@ export class InteractiveMode {
 				this.editor.setText("");
 				return;
 			}
+			if (/^\/tool_call_tasks(?:\s|$)/.test(text)) {
+				this.handleToolCallTasksCommand(text.slice("/tool_call_tasks".length).trim());
+				this.editor.setText("");
+				return;
+			}
 			if (text === "/changelog") {
 				this.handleChangelogCommand();
 				this.editor.setText("");
@@ -3985,10 +4014,48 @@ export class InteractiveMode {
 		}
 	}
 
+	private refreshWorkingForActiveTasks(): void {
+		if (!this.workingVisible) return;
+		if (!this.foregroundWorking && !this.activeTaskSummary) {
+			this.clearStatusIndicator("working");
+		} else if (this.activeStatusIndicator instanceof WorkingStatusIndicator) {
+			this.activeStatusIndicator.refreshMessage();
+		} else if (!this.activeStatusIndicator && this.activeTaskSummary) {
+			this.showWorkingStatusIndicator();
+		}
+	}
+
+	private unbindActiveTasks(): void {
+		this.unsubscribeFromActiveTasks?.();
+		this.unsubscribeFromActiveTasks = undefined;
+		this.activeTaskSummary = "";
+		this.foregroundWorking = false;
+		this.clearStatusIndicator("working");
+	}
+
 	private subscribeToAgent(): void {
 		this.unsubscribe = this.session.subscribe(async (event) => {
 			await this.handleEvent(event);
 		});
+		this.unsubscribeFromActiveTasks?.();
+		const registry = this.agent.managedExecutions;
+		const onActiveTasksChanged = () => {
+			let ordinary = 0;
+			let longTurn = 0;
+			for (const task of registry.list()) {
+				if (!isManagedExecutionActive(task)) continue;
+				if (task.kind === "ordinary") ordinary++;
+				else longTurn++;
+			}
+			const counts: string[] = [];
+			if (ordinary) counts.push(`${ordinary} task${ordinary === 1 ? "" : "s"}`);
+			if (longTurn) counts.push(`${longTurn} long-turn task${longTurn === 1 ? "" : "s"}`);
+			this.activeTaskSummary = counts.join(" / ");
+			this.refreshWorkingForActiveTasks();
+			this.ui.requestRender();
+		};
+		this.unsubscribeFromActiveTasks = registry.subscribeToActiveTasks(onActiveTasksChanged);
+		onActiveTasksChanged();
 	}
 
 	private async handleEvent(event: AgentSessionEvent): Promise<void> {
@@ -4014,6 +4081,7 @@ export class InteractiveMode {
 				break;
 
 			case "turn_start":
+				this.foregroundWorking = true;
 				if (this.pendingModelSwitch) this.settlePendingModelSwitch();
 				if (this.pendingThinkingLevelSwitch) this.settlePendingThinkingLevelSwitch();
 				if (this.settingsManager.getShowTerminalProgress()) {
@@ -4266,6 +4334,8 @@ export class InteractiveMode {
 					this.streamingMessage = undefined;
 				}
 				this.pendingTools.clear();
+				this.foregroundWorking = false;
+				if (this.activeTaskSummary) this.refreshWorkingForActiveTasks();
 
 				this.ui.requestRender();
 				break;
@@ -7642,6 +7712,21 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
+	private handleToolCallTasksCommand(argument: string): void {
+		if (argument !== "" && argument !== "inactive") {
+			this.showWarning("Usage: /tool_call_tasks [inactive]");
+			return;
+		}
+		const active = argument === "";
+		const tasks = this.agent.managedExecutions.list().filter((task) => isManagedExecutionActive(task) === active);
+		const message = tasks.length
+			? tasks.map(formatManagedTask).join("\n")
+			: `No ${active ? "active" : "inactive"} managed tool tasks.`;
+		this.chatContainer.addChild(new Spacer(1));
+		this.chatContainer.addChild(new ThemedText(() => theme.fg("dim", message), 1, 0));
+		this.ui.requestRender();
+	}
+
 	private handleSessionCommand(): void {
 		const stats = this.session.getSessionStats();
 		const sessionName = this.sessionManager.getSessionName();
@@ -8076,6 +8161,7 @@ export class InteractiveMode {
 		this.idleInterruptHandlers?.clear();
 		this.footer.dispose();
 		this.footerDataProvider.dispose();
+		this.unsubscribeFromActiveTasks?.();
 		if (this.unsubscribe) {
 			this.unsubscribe();
 		}
