@@ -30,6 +30,11 @@ function virtualModuleExports(value: unknown): Record<string, unknown> {
 	return exportsRecord;
 }
 
+/** The host's copy of a virtual SDK module, for singleton checks. */
+export function hostExtensionModule(specifier: string): unknown {
+	return VIRTUAL_MODULES[specifier];
+}
+
 /** Bind the host SDK once. Later imports of those specifiers skip node_modules. */
 export function registerBunNativeExtensionModules(): void {
 	if (registered) return;

@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // Compatibility matrix for the extension loader.
 //
-// Compares PI_EXTENSION_LOADER=jiti (the compiled-binary path: jiti plus the rewrite plugin)
-// with PI_EXTENSION_LOADER=bun-native (Option A: Bun's loader, no module rewrite).
+// Compares three loaders:
+// - jiti: the compiled-binary path (jiti plus the rewrite plugin)
+// - bun-native: Option A, Bun imports the original extension
+// - prebundle: esbuild at install time, then bun-native loads the single file
 // Node spawning stays at the process boundary (PATH while an extension callback runs).
 //
 // Usage:
@@ -30,10 +32,11 @@ import {
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { prebundleEntries } from "./extension-prebundle.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, "..");
-const LOADERS = ["jiti", "bun-native"];
+const LOADERS = ["jiti", "bun-native", "prebundle"];
 
 const REAL_CASES = [
 	{
@@ -357,7 +360,7 @@ export default function () {
 		{
 			"index.ts": `import { Type } from "typebox";
 export default function () {
-	globalThis.__piLoaderProbe = { type: typeof Type, schema: Type.String().type };
+	globalThis.__piLoaderProbe = { type: typeof Type, schema: Type.String().type, sdk: Type };
 }
 `,
 		},
@@ -389,7 +392,75 @@ export default function () {
 		entry: "src/index.ts",
 		prepare: () => installFixturePackages(exportsDir, ["minimatch@11.0.1"], false),
 		predicate: (probe) => probe?.ok === true,
-		note: "minimatch 11 uses conditional exports. Source bun resolves it. A Bun 1.4.5 compiled binary does not, and createRequire fails the same way.",
+		note: "minimatch 11 uses conditional exports. Source bun resolves it. A Bun 1.4.5 compiled binary does not, and createRequire fails the same way. Prebundle inlines it.",
+	});
+
+	const readDir = join(root, "fixture-read-own-file");
+	writePackage(
+		readDir,
+		{ name: "fixture-read-own-file", private: true, type: "module" },
+		{
+			"index.ts": `import { readFileSync } from "node:fs";
+export default function () {
+	const text = readFileSync(new URL("./payload.txt", import.meta.url), "utf8").trim();
+	globalThis.__piLoaderProbe = { text };
+}
+`,
+			"payload.txt": "from-disk\n",
+		},
+	);
+	fixtures.push({
+		id: "fixture-read-own-file",
+		group: "own-files",
+		dir: readDir,
+		prepare: () => ({ ok: true }),
+		predicate: (probe) => probe?.text === "from-disk",
+		note: "Reads a sibling file through import.meta.url. Prebundle rewrites that to the source file URL.",
+	});
+
+	const dynamicDir = join(root, "fixture-dynamic-static");
+	writePackage(
+		dynamicDir,
+		{ name: "fixture-dynamic-static", private: true, type: "module" },
+		{
+			"index.ts": `export default async function () {
+	const mod = await import("./extra.ts");
+	globalThis.__piLoaderProbe = { value: mod.value };
+}
+`,
+			"extra.ts": "export const value = 7;\n",
+		},
+	);
+	fixtures.push({
+		id: "fixture-dynamic-static",
+		group: "dynamic-import",
+		dir: dynamicDir,
+		prepare: () => ({ ok: true }),
+		predicate: (probe) => probe?.value === 7,
+		note: "Static import() specifier. esbuild inlines it.",
+	});
+
+	const variableDir = join(root, "fixture-dynamic-variable");
+	writePackage(
+		variableDir,
+		{ name: "fixture-dynamic-variable", private: true, type: "module" },
+		{
+			"index.ts": `export default async function () {
+	const name = "./extra.js";
+	const mod = await import(name);
+	globalThis.__piLoaderProbe = { value: mod.value };
+}
+`,
+			"extra.js": "export const value = 9;\n",
+		},
+	);
+	fixtures.push({
+		id: "fixture-dynamic-variable",
+		group: "dynamic-import",
+		dir: variableDir,
+		prepare: () => ({ ok: true }),
+		predicate: (probe) => probe?.value === 9,
+		note: "Variable import() is resolved from the module URL. A bundle's URL is the bundle file, not the source tree.",
 	});
 
 	const nativeDir = join(root, "fixture-native-sqlite");
@@ -554,7 +625,7 @@ function selected(spec, only) {
 	return !only || only.has(spec.id);
 }
 
-function main() {
+async function main() {
 	const options = parseArgs(process.argv.slice(2));
 	if (options.help) {
 		process.stdout.write(
@@ -577,6 +648,7 @@ function main() {
 	const startup = {};
 	if (!compileError) {
 		for (const loader of LOADERS) {
+			if (loader === "prebundle") continue;
 			const home = join(options.work, "homes", `startup-${runtime.kind}-${loader}`);
 			const args = runtime.kind === "binary" ? ["--import-only"] : [probe, "--import-only"];
 			const outPath = join(home, "import.json");
@@ -668,17 +740,61 @@ function main() {
 			continue;
 		}
 		for (const loader of LOADERS) {
+			let probeEntries = entries;
+			let bundle = null;
+			if (loader === "prebundle") {
+				bundle = await prebundleEntries(entries, join(options.work, "bundles", runtime.kind, spec.id));
+				if (!bundle.ok) {
+					record.runs.prebundle = {
+						ok: false,
+						phase: "bundle",
+						bundleMs: bundle.ms,
+						bundleBytes: bundle.bytes,
+						error: clip(bundle.error ?? "bundle failed"),
+					};
+					process.stderr.write(`${spec.id} prebundle fail bundle ${bundle.ms}ms\n`);
+					continue;
+				}
+				probeEntries = bundle.outputs;
+			}
 			const slot = createHash("sha256").update(`${runtime.kind}:${spec.id}:${loader}`).digest("hex").slice(0, 12);
 			const home = join(options.work, "homes", slot);
 			const cwd = spec.kind === "fixture" ? dir : dirname(entries[0]);
-			const loaded = runProbe(runtime, loader, entries, cwd, home, slot);
+			const runtimeLoader = loader === "prebundle" ? "bun-native" : loader;
+			const loaded = runProbe(runtime, runtimeLoader, probeEntries, cwd, home, slot);
+			if (bundle) {
+				loaded.bundleMs = bundle.ms;
+				loaded.bundleBytes = bundle.bytes;
+				loaded.loader = "prebundle";
+			}
 			record.runs[loader] = applyPredicate(loaded, spec.predicate);
 			const mark = record.runs[loader].ok ? "pass" : "fail";
-			process.stderr.write(`${spec.id} ${loader} ${mark} ${record.runs[loader].loadMs ?? record.runs[loader].wallMs}ms\n`);
+			process.stderr.write(
+				`${spec.id} ${loader} ${mark} ${record.runs[loader].loadMs ?? record.runs[loader].wallMs}ms\n`,
+			);
 		}
 		cases.push(record);
 	}
 
+	if (startup["bun-native"]) {
+		startup.prebundle = {
+			ok: startup["bun-native"].ok === true,
+			importMs: startup["bun-native"].importMs,
+			wallMs: startup["bun-native"].wallMs,
+			note: "The runtime import is bun-native. Install cost is the esbuild step recorded as bundleMs.",
+		};
+	}
+	const reloadRun = run(
+		bun,
+		[join(scriptDir, "extension-prebundle.mjs"), "--reload", join(options.work, "reload")],
+		{ timeout: 60_000 },
+	);
+	let reload = null;
+	try {
+		reload = JSON.parse(reloadRun.stdout);
+	} catch {
+		reload = { error: clip(`${reloadRun.stderr}\n${reloadRun.stdout}\n${reloadRun.error}`) };
+	}
 	const head = run("git", ["rev-parse", "HEAD"], { cwd: repoRoot, timeout: 15_000 });
 	const report = {
 		generatedAt: new Date().toISOString(),
@@ -690,8 +806,11 @@ function main() {
 		loaders: {
 			jiti: "Current compiled-binary loader: jiti with tryNative off, plus the onResolve/onLoad rewrite plugin.",
 			"bun-native": "Option A: Bun imports the extension. SDK packages are virtual modules. Source is not rewritten.",
+			prebundle:
+				"esbuild bundles the extension and its npm dependencies at install time. Host SDK packages and Node builtins stay external. Runtime load is bun-native on the one output file.",
 		},
 		startup,
+		reload,
 		cases,
 	};
 	const text = `${JSON.stringify(report, null, 2)}\n`;
@@ -702,4 +821,4 @@ function main() {
 	process.stdout.write(text);
 }
 
-main();
+await main();

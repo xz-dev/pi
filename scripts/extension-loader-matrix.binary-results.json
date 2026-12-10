@@ -1,31 +1,46 @@
 {
-  "generatedAt": "2026-12-10T11:10:15.506Z",
-  "repoSha": "8b66ab2c88bd63a401b333c430df8ead5c2d7d23",
+  "generatedAt": "2026-12-10T11:21:08.498Z",
+  "repoSha": "56312af4c4067ad712bffdbb7130e5d3b9fb2531",
   "bun": "1.4.5",
   "node": "v22.24.0",
   "runtime": "binary",
   "compileError": "",
   "loaders": {
     "jiti": "Current compiled-binary loader: jiti with tryNative off, plus the onResolve/onLoad rewrite plugin.",
-    "bun-native": "Option A: Bun imports the extension. SDK packages are virtual modules. Source is not rewritten."
+    "bun-native": "Option A: Bun imports the extension. SDK packages are virtual modules. Source is not rewritten.",
+    "prebundle": "esbuild bundles the extension and its npm dependencies at install time. Host SDK packages and Node builtins stay external. Runtime load is bun-native on the one output file."
   },
   "startup": {
     "jiti": {
       "wallMs": 172,
-      "importMs": 2,
+      "importMs": 1,
       "ok": true,
       "loader": "jiti",
       "binary": true,
       "error": ""
     },
     "bun-native": {
-      "wallMs": 170,
+      "wallMs": 172,
       "importMs": 1,
       "ok": true,
       "loader": "bun-native",
       "binary": true,
       "error": ""
+    },
+    "prebundle": {
+      "ok": true,
+      "importMs": 1,
+      "wallMs": 172,
+      "note": "The runtime import is bun-native. Install cost is the esbuild step recorded as bundleMs."
     }
+  },
+  "reload": {
+    "first": 1,
+    "sameProcessStale": 1,
+    "samePathAfterRebuild": 1,
+    "queryAfterRebuild": 1,
+    "newPath": 2,
+    "bundleMs": 8
   },
   "cases": [
     {
@@ -44,8 +59,8 @@
           "ok": true,
           "phase": "load",
           "loader": "jiti",
-          "importMs": 1,
-          "loadMs": 273,
+          "importMs": 2,
+          "loadMs": 277,
           "bun": "1.4.5",
           "binary": true,
           "errors": [],
@@ -62,7 +77,7 @@
             "satisfies": true,
             "range": ">=1.2.0"
           },
-          "wallMs": 447,
+          "wallMs": 449,
           "status": 0,
           "stderr": "",
           "stdout": ""
@@ -71,14 +86,41 @@
           "ok": true,
           "phase": "load",
           "loader": "bun-native",
-          "importMs": 2,
-          "loadMs": 81,
+          "importMs": 1,
+          "loadMs": 91,
           "bun": "1.4.5",
           "binary": true,
           "errors": [],
           "extensions": [
             {
               "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-semver-circular/index.ts",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "satisfies": true,
+            "range": ">=1.2.0"
+          },
+          "wallMs": 265,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "prebundle": {
+          "ok": true,
+          "phase": "load",
+          "loader": "prebundle",
+          "importMs": 1,
+          "loadMs": 81,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/bundles/binary/fixture-semver-circular/bundle-0.mjs",
               "tools": [],
               "commands": [],
               "handlers": [],
@@ -92,7 +134,9 @@
           "wallMs": 258,
           "status": 0,
           "stderr": "",
-          "stdout": ""
+          "stdout": "",
+          "bundleMs": 17,
+          "bundleBytes": 66690
         }
       }
     },
@@ -112,8 +156,8 @@
           "ok": true,
           "phase": "load",
           "loader": "jiti",
-          "importMs": 1,
-          "loadMs": 139,
+          "importMs": 2,
+          "loadMs": 142,
           "bun": "1.4.5",
           "binary": true,
           "errors": [],
@@ -130,7 +174,7 @@
             "mode": "full",
             "hasFs": true
           },
-          "wallMs": 310,
+          "wallMs": 318,
           "status": 0,
           "stderr": "",
           "stdout": ""
@@ -140,7 +184,7 @@
           "phase": "load",
           "loader": "bun-native",
           "importMs": 1,
-          "loadMs": 75,
+          "loadMs": 78,
           "bun": "1.4.5",
           "binary": true,
           "errors": [],
@@ -157,10 +201,39 @@
             "mode": "full",
             "hasFs": true
           },
-          "wallMs": 245,
+          "wallMs": 251,
           "status": 0,
           "stderr": "",
           "stdout": ""
+        },
+        "prebundle": {
+          "ok": true,
+          "phase": "load",
+          "loader": "prebundle",
+          "importMs": 2,
+          "loadMs": 76,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/bundles/binary/fixture-ponytail/bundle-0.mjs",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "mode": "full",
+            "hasFs": true
+          },
+          "wallMs": 252,
+          "status": 0,
+          "stderr": "",
+          "stdout": "",
+          "bundleMs": 4,
+          "bundleBytes": 376
         }
       }
     },
@@ -181,7 +254,7 @@
           "phase": "load",
           "loader": "jiti",
           "importMs": 1,
-          "loadMs": 152,
+          "loadMs": 158,
           "bun": "1.4.5",
           "binary": true,
           "errors": [],
@@ -198,7 +271,7 @@
             "shape": "function",
             "value": 3600000
           },
-          "wallMs": 322,
+          "wallMs": 329,
           "status": 0,
           "stderr": "",
           "stdout": ""
@@ -208,7 +281,7 @@
           "phase": "load",
           "loader": "bun-native",
           "importMs": 1,
-          "loadMs": 75,
+          "loadMs": 78,
           "bun": "1.4.5",
           "binary": true,
           "errors": [],
@@ -225,10 +298,39 @@
             "shape": "function",
             "value": 3600000
           },
-          "wallMs": 246,
+          "wallMs": 249,
           "status": 0,
           "stderr": "",
           "stdout": ""
+        },
+        "prebundle": {
+          "ok": true,
+          "phase": "load",
+          "loader": "prebundle",
+          "importMs": 2,
+          "loadMs": 77,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/bundles/binary/fixture-cjs-ms/bundle-0.mjs",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "shape": "function",
+            "value": 3600000
+          },
+          "wallMs": 247,
+          "status": 0,
+          "stderr": "",
+          "stdout": "",
+          "bundleMs": 4,
+          "bundleBytes": 4638
         }
       }
     },
@@ -249,7 +351,7 @@
           "phase": "load",
           "loader": "jiti",
           "importMs": 1,
-          "loadMs": 139,
+          "loadMs": 143,
           "bun": "1.4.5",
           "binary": true,
           "errors": [],
@@ -265,7 +367,7 @@
           "probe": {
             "value": 2000
           },
-          "wallMs": 308,
+          "wallMs": 313,
           "status": 0,
           "stderr": "",
           "stdout": ""
@@ -275,13 +377,39 @@
           "phase": "load",
           "loader": "bun-native",
           "importMs": 1,
-          "loadMs": 75,
+          "loadMs": 79,
           "bun": "1.4.5",
           "binary": true,
           "errors": [],
           "extensions": [
             {
               "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-cjs-entry/index.js",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "value": 2000
+          },
+          "wallMs": 247,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "prebundle": {
+          "ok": true,
+          "phase": "load",
+          "loader": "prebundle",
+          "importMs": 2,
+          "loadMs": 77,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/bundles/binary/fixture-cjs-entry/bundle-0.mjs",
               "tools": [],
               "commands": [],
               "handlers": [],
@@ -294,7 +422,9 @@
           "wallMs": 244,
           "status": 0,
           "stderr": "",
-          "stdout": ""
+          "stdout": "",
+          "bundleMs": 3,
+          "bundleBytes": 3414
         }
       }
     },
@@ -315,7 +445,7 @@
           "phase": "load",
           "loader": "jiti",
           "importMs": 1,
-          "loadMs": 196,
+          "loadMs": 193,
           "bun": "1.4.5",
           "binary": true,
           "errors": [],
@@ -336,7 +466,7 @@
             "scrubbedStdout": "ok",
             "scrubbedError": null
           },
-          "wallMs": 374,
+          "wallMs": 364,
           "status": 0,
           "stderr": "",
           "stdout": ""
@@ -367,10 +497,43 @@
             "scrubbedStdout": "",
             "scrubbedError": "ENOENT"
           },
-          "wallMs": 293,
+          "wallMs": 273,
           "status": 0,
           "stderr": "",
           "stdout": ""
+        },
+        "prebundle": {
+          "ok": true,
+          "phase": "load",
+          "loader": "prebundle",
+          "importMs": 1,
+          "loadMs": 101,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/bundles/binary/fixture-spawn-node/bundle-0.mjs",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "inheritedStatus": 0,
+            "inheritedStdout": "v26.3.0",
+            "inheritedError": null,
+            "scrubbedStatus": null,
+            "scrubbedStdout": "",
+            "scrubbedError": "ENOENT"
+          },
+          "wallMs": 270,
+          "status": 0,
+          "stderr": "",
+          "stdout": "",
+          "bundleMs": 2,
+          "bundleBytes": 788
         }
       }
     },
@@ -390,8 +553,8 @@
           "ok": true,
           "phase": "load",
           "loader": "jiti",
-          "importMs": 2,
-          "loadMs": 146,
+          "importMs": 1,
+          "loadMs": 137,
           "bun": "1.4.5",
           "binary": true,
           "errors": [],
@@ -406,9 +569,10 @@
           ],
           "probe": {
             "type": "object",
-            "schema": "string"
+            "schema": "string",
+            "singleton": true
           },
-          "wallMs": 374,
+          "wallMs": 305,
           "status": 0,
           "stderr": "",
           "stdout": ""
@@ -418,7 +582,7 @@
           "phase": "load",
           "loader": "bun-native",
           "importMs": 1,
-          "loadMs": 77,
+          "loadMs": 76,
           "bun": "1.4.5",
           "binary": true,
           "errors": [],
@@ -433,12 +597,43 @@
           ],
           "probe": {
             "type": "object",
-            "schema": "string"
+            "schema": "string",
+            "singleton": true
+          },
+          "wallMs": 244,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "prebundle": {
+          "ok": true,
+          "phase": "load",
+          "loader": "prebundle",
+          "importMs": 1,
+          "loadMs": 79,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/bundles/binary/fixture-sdk-virtual/bundle-0.mjs",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "type": "object",
+            "schema": "string",
+            "singleton": true
           },
           "wallMs": 248,
           "status": 0,
           "stderr": "",
-          "stdout": ""
+          "stdout": "",
+          "bundleMs": 3,
+          "bundleBytes": 205
         }
       }
     },
@@ -446,7 +641,7 @@
       "id": "fixture-exports-minimatch",
       "group": "package-exports",
       "kind": "fixture",
-      "note": "minimatch 11 uses conditional exports. Source bun resolves it. A Bun 1.4.5 compiled binary does not, and createRequire fails the same way.",
+      "note": "minimatch 11 uses conditional exports. Source bun resolves it. A Bun 1.4.5 compiled binary does not, and createRequire fails the same way. Prebundle inlines it.",
       "source": "/tmp/pi-extension-loader-matrix/fixtures/fixture-exports-minimatch",
       "commit": "",
       "origin": "",
@@ -458,8 +653,8 @@
           "ok": true,
           "phase": "load",
           "loader": "jiti",
-          "importMs": 2,
-          "loadMs": 324,
+          "importMs": 1,
+          "loadMs": 312,
           "bun": "1.4.5",
           "binary": true,
           "errors": [],
@@ -475,7 +670,7 @@
           "probe": {
             "ok": true
           },
-          "wallMs": 498,
+          "wallMs": 488,
           "status": 0,
           "stderr": "",
           "stdout": ""
@@ -484,8 +679,8 @@
           "ok": false,
           "phase": "load",
           "loader": "bun-native",
-          "importMs": 2,
-          "loadMs": 76,
+          "importMs": 1,
+          "loadMs": 78,
           "bun": "1.4.5",
           "binary": true,
           "errors": [
@@ -496,10 +691,315 @@
           ],
           "extensions": [],
           "probe": null,
-          "wallMs": 245,
+          "wallMs": 248,
           "status": 1,
           "stderr": "",
           "stdout": ""
+        },
+        "prebundle": {
+          "ok": true,
+          "phase": "load",
+          "loader": "prebundle",
+          "importMs": 1,
+          "loadMs": 83,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/bundles/binary/fixture-exports-minimatch/bundle-0.mjs",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "ok": true
+          },
+          "wallMs": 255,
+          "status": 0,
+          "stderr": "",
+          "stdout": "",
+          "bundleMs": 13,
+          "bundleBytes": 78065
+        }
+      }
+    },
+    {
+      "id": "fixture-read-own-file",
+      "group": "own-files",
+      "kind": "fixture",
+      "note": "Reads a sibling file through import.meta.url. Prebundle rewrites that to the source file URL.",
+      "source": "/tmp/pi-extension-loader-matrix/fixtures/fixture-read-own-file",
+      "commit": "",
+      "origin": "",
+      "entries": [
+        "/tmp/pi-extension-loader-matrix/fixtures/fixture-read-own-file/index.ts"
+      ],
+      "runs": {
+        "jiti": {
+          "ok": true,
+          "phase": "load",
+          "loader": "jiti",
+          "importMs": 1,
+          "loadMs": 136,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-read-own-file/index.ts",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "text": "from-disk"
+          },
+          "wallMs": 307,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "bun-native": {
+          "ok": true,
+          "phase": "load",
+          "loader": "bun-native",
+          "importMs": 1,
+          "loadMs": 75,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-read-own-file/index.ts",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "text": "from-disk"
+          },
+          "wallMs": 242,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "prebundle": {
+          "ok": true,
+          "phase": "load",
+          "loader": "prebundle",
+          "importMs": 1,
+          "loadMs": 76,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/bundles/binary/fixture-read-own-file/bundle-0.mjs",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "text": "from-disk"
+          },
+          "wallMs": 246,
+          "status": 0,
+          "stderr": "",
+          "stdout": "",
+          "bundleMs": 3,
+          "bundleBytes": 313
+        }
+      }
+    },
+    {
+      "id": "fixture-dynamic-static",
+      "group": "dynamic-import",
+      "kind": "fixture",
+      "note": "Static import() specifier. esbuild inlines it.",
+      "source": "/tmp/pi-extension-loader-matrix/fixtures/fixture-dynamic-static",
+      "commit": "",
+      "origin": "",
+      "entries": [
+        "/tmp/pi-extension-loader-matrix/fixtures/fixture-dynamic-static/index.ts"
+      ],
+      "runs": {
+        "jiti": {
+          "ok": true,
+          "phase": "load",
+          "loader": "jiti",
+          "importMs": 1,
+          "loadMs": 146,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-dynamic-static/index.ts",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "value": 7
+          },
+          "wallMs": 316,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "bun-native": {
+          "ok": true,
+          "phase": "load",
+          "loader": "bun-native",
+          "importMs": 1,
+          "loadMs": 75,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-dynamic-static/index.ts",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "value": 7
+          },
+          "wallMs": 244,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "prebundle": {
+          "ok": true,
+          "phase": "load",
+          "loader": "prebundle",
+          "importMs": 1,
+          "loadMs": 76,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/bundles/binary/fixture-dynamic-static/bundle-0.mjs",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "value": 7
+          },
+          "wallMs": 244,
+          "status": 0,
+          "stderr": "",
+          "stdout": "",
+          "bundleMs": 3,
+          "bundleBytes": 807
+        }
+      }
+    },
+    {
+      "id": "fixture-dynamic-variable",
+      "group": "dynamic-import",
+      "kind": "fixture",
+      "note": "Variable import() is resolved from the module URL. A bundle's URL is the bundle file, not the source tree.",
+      "source": "/tmp/pi-extension-loader-matrix/fixtures/fixture-dynamic-variable",
+      "commit": "",
+      "origin": "",
+      "entries": [
+        "/tmp/pi-extension-loader-matrix/fixtures/fixture-dynamic-variable/index.ts"
+      ],
+      "runs": {
+        "jiti": {
+          "ok": true,
+          "phase": "load",
+          "loader": "jiti",
+          "importMs": 1,
+          "loadMs": 142,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-dynamic-variable/index.ts",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "value": 9
+          },
+          "wallMs": 310,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "bun-native": {
+          "ok": true,
+          "phase": "load",
+          "loader": "bun-native",
+          "importMs": 1,
+          "loadMs": 76,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-dynamic-variable/index.ts",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "value": 9
+          },
+          "wallMs": 251,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "prebundle": {
+          "ok": false,
+          "phase": "load",
+          "loader": "prebundle",
+          "importMs": 1,
+          "loadMs": 76,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/bundles/binary/fixture-dynamic-variable/bundle-0.mjs",
+              "error": "Failed to load extension: Cannot find module './extra.js' imported from /tmp/pi-extension-loader-matrix/bundles/binary/fixture-dynamic-variable/bundle-0.mjs"
+            }
+          ],
+          "extensions": [],
+          "probe": null,
+          "wallMs": 248,
+          "status": 1,
+          "stderr": "",
+          "stdout": "",
+          "bundleMs": 3,
+          "bundleBytes": 202
         }
       }
     },
@@ -519,8 +1019,8 @@
           "ok": false,
           "phase": "load",
           "loader": "jiti",
-          "importMs": 2,
-          "loadMs": 205,
+          "importMs": 1,
+          "loadMs": 209,
           "bun": "1.4.5",
           "binary": true,
           "errors": [
@@ -541,7 +1041,7 @@
           "phase": "load",
           "loader": "bun-native",
           "importMs": 1,
-          "loadMs": 74,
+          "loadMs": 78,
           "bun": "1.4.5",
           "binary": true,
           "errors": [
@@ -556,6 +1056,29 @@
           "status": 1,
           "stderr": "",
           "stdout": ""
+        },
+        "prebundle": {
+          "ok": false,
+          "phase": "load",
+          "loader": "prebundle",
+          "importMs": 1,
+          "loadMs": 78,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/bundles/binary/fixture-native-sqlite/bundle-0.mjs",
+              "error": "Failed to load extension: Cannot find module 'bindings'\nRequire stack:\n- /tmp/pi-extension-loader-matrix/fixtures/fixture-native-sqlite/node_modules/better-sqlite3/lib/database.js"
+            }
+          ],
+          "extensions": [],
+          "probe": null,
+          "wallMs": 248,
+          "status": 1,
+          "stderr": "",
+          "stdout": "",
+          "bundleMs": 7,
+          "bundleBytes": 341
         }
       }
     },
@@ -576,7 +1099,7 @@
           "phase": "load",
           "loader": "jiti",
           "importMs": 1,
-          "loadMs": 192,
+          "loadMs": 194,
           "bun": "1.4.5",
           "binary": true,
           "errors": [],
@@ -604,8 +1127,8 @@
           "ok": true,
           "phase": "load",
           "loader": "bun-native",
-          "importMs": 2,
-          "loadMs": 132,
+          "importMs": 1,
+          "loadMs": 135,
           "bun": "1.4.5",
           "binary": true,
           "errors": [],
@@ -624,10 +1147,41 @@
             "stderr": "",
             "error": null
           },
-          "wallMs": 303,
+          "wallMs": 304,
           "status": 0,
           "stderr": "",
           "stdout": ""
+        },
+        "prebundle": {
+          "ok": true,
+          "phase": "load",
+          "loader": "prebundle",
+          "importMs": 1,
+          "loadMs": 133,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/bundles/binary/fixture-native-sqlite-via-node/bundle-0.mjs",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "status": 0,
+            "stdout": "1",
+            "stderr": "",
+            "error": null
+          },
+          "wallMs": 309,
+          "status": 0,
+          "stderr": "",
+          "stdout": "",
+          "bundleMs": 3,
+          "bundleBytes": 763
         }
       }
     },
@@ -648,7 +1202,7 @@
           "phase": "load",
           "loader": "jiti",
           "importMs": 1,
-          "loadMs": 1176,
+          "loadMs": 1177,
           "bun": "1.4.5",
           "binary": true,
           "errors": [],
@@ -669,7 +1223,7 @@
             }
           ],
           "probe": null,
-          "wallMs": 1350,
+          "wallMs": 1359,
           "status": 0,
           "stderr": "",
           "stdout": ""
@@ -679,7 +1233,7 @@
           "phase": "load",
           "loader": "bun-native",
           "importMs": 2,
-          "loadMs": 91,
+          "loadMs": 94,
           "bun": "1.4.5",
           "binary": true,
           "errors": [
@@ -690,10 +1244,43 @@
           ],
           "extensions": [],
           "probe": null,
-          "wallMs": 261,
+          "wallMs": 271,
           "status": 1,
           "stderr": "",
           "stdout": ""
+        },
+        "prebundle": {
+          "ok": true,
+          "phase": "load",
+          "loader": "prebundle",
+          "importMs": 1,
+          "loadMs": 124,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/bundles/binary/openai-api-pi-extension/bundle-0.mjs",
+              "tools": [],
+              "commands": [
+                "provider-info",
+                "provider-metadata"
+              ],
+              "handlers": [
+                "context",
+                "session_start",
+                "session_shutdown"
+              ],
+              "flags": []
+            }
+          ],
+          "probe": null,
+          "wallMs": 299,
+          "status": 0,
+          "stderr": "",
+          "stdout": "",
+          "bundleMs": 66,
+          "bundleBytes": 1094013
         }
       }
     },
@@ -714,7 +1301,7 @@
           "phase": "load",
           "loader": "jiti",
           "importMs": 1,
-          "loadMs": 1123,
+          "loadMs": 1113,
           "bun": "1.4.5",
           "binary": true,
           "errors": [],
@@ -735,7 +1322,7 @@
             }
           ],
           "probe": null,
-          "wallMs": 1297,
+          "wallMs": 1289,
           "status": 0,
           "stderr": "",
           "stdout": ""
@@ -744,8 +1331,8 @@
           "ok": false,
           "phase": "load",
           "loader": "bun-native",
-          "importMs": 2,
-          "loadMs": 101,
+          "importMs": 1,
+          "loadMs": 102,
           "bun": "1.4.5",
           "binary": true,
           "errors": [
@@ -756,10 +1343,43 @@
           ],
           "extensions": [],
           "probe": null,
-          "wallMs": 268,
+          "wallMs": 276,
           "status": 1,
           "stderr": "",
           "stdout": ""
+        },
+        "prebundle": {
+          "ok": true,
+          "phase": "load",
+          "loader": "prebundle",
+          "importMs": 1,
+          "loadMs": 119,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/bundles/binary/openai-api-extension/bundle-0.mjs",
+              "tools": [],
+              "commands": [
+                "provider-info",
+                "provider-metadata"
+              ],
+              "handlers": [
+                "context",
+                "session_start",
+                "session_shutdown"
+              ],
+              "flags": []
+            }
+          ],
+          "probe": null,
+          "wallMs": 292,
+          "status": 0,
+          "stderr": "",
+          "stdout": "",
+          "bundleMs": 53,
+          "bundleBytes": 1094004
         }
       }
     },
@@ -780,7 +1400,7 @@
           "phase": "load",
           "loader": "jiti",
           "importMs": 1,
-          "loadMs": 820,
+          "loadMs": 846,
           "bun": "1.4.5",
           "binary": true,
           "errors": [],
@@ -813,7 +1433,7 @@
             }
           ],
           "probe": null,
-          "wallMs": 995,
+          "wallMs": 1024,
           "status": 0,
           "stderr": "",
           "stdout": ""
@@ -822,8 +1442,8 @@
           "ok": false,
           "phase": "load",
           "loader": "bun-native",
-          "importMs": 2,
-          "loadMs": 83,
+          "importMs": 1,
+          "loadMs": 88,
           "bun": "1.4.5",
           "binary": true,
           "errors": [
@@ -834,10 +1454,55 @@
           ],
           "extensions": [],
           "probe": null,
-          "wallMs": 254,
+          "wallMs": 256,
           "status": 1,
           "stderr": "",
           "stdout": ""
+        },
+        "prebundle": {
+          "ok": true,
+          "phase": "load",
+          "loader": "prebundle",
+          "importMs": 1,
+          "loadMs": 98,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/bundles/binary/pi-hermes-skill-memory/bundle-0.mjs",
+              "tools": [
+                "hermes_skill_search",
+                "hermes_skill_view",
+                "hermes_skill_manage"
+              ],
+              "commands": [
+                "hermes-review",
+                "hermes-skills"
+              ],
+              "handlers": [
+                "session_start",
+                "turn_end",
+                "agent_settled",
+                "input",
+                "session_tree",
+                "model_select",
+                "session_before_compact",
+                "session_before_switch",
+                "session_before_fork",
+                "session_shutdown",
+                "before_agent_start"
+              ],
+              "flags": []
+            }
+          ],
+          "probe": null,
+          "wallMs": 268,
+          "status": 0,
+          "stderr": "",
+          "stdout": "",
+          "bundleMs": 30,
+          "bundleBytes": 477818
         }
       }
     },
@@ -857,8 +1522,8 @@
           "ok": true,
           "phase": "load",
           "loader": "jiti",
-          "importMs": 1,
-          "loadMs": 173,
+          "importMs": 2,
+          "loadMs": 175,
           "bun": "1.4.5",
           "binary": true,
           "errors": [],
@@ -888,7 +1553,7 @@
             }
           ],
           "probe": null,
-          "wallMs": 344,
+          "wallMs": 353,
           "status": 0,
           "stderr": "",
           "stdout": ""
@@ -898,7 +1563,7 @@
           "phase": "load",
           "loader": "bun-native",
           "importMs": 1,
-          "loadMs": 73,
+          "loadMs": 81,
           "bun": "1.4.5",
           "binary": true,
           "errors": [],
@@ -928,10 +1593,52 @@
             }
           ],
           "probe": null,
-          "wallMs": 243,
+          "wallMs": 253,
           "status": 0,
           "stderr": "",
           "stdout": ""
+        },
+        "prebundle": {
+          "ok": true,
+          "phase": "load",
+          "loader": "prebundle",
+          "importMs": 1,
+          "loadMs": 78,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/bundles/binary/ponytail/bundle-0.mjs",
+              "tools": [],
+              "commands": [
+                "ponytail",
+                "ponytail-review",
+                "ponytail-audit",
+                "ponytail-gain",
+                "ponytail-debt",
+                "ponytail-help"
+              ],
+              "handlers": [
+                "input",
+                "session_start",
+                "session_tree",
+                "session_switch",
+                "session_branch",
+                "agent_start",
+                "agent_end",
+                "before_agent_start"
+              ],
+              "flags": []
+            }
+          ],
+          "probe": null,
+          "wallMs": 248,
+          "status": 0,
+          "stderr": "",
+          "stdout": "",
+          "bundleMs": 3,
+          "bundleBytes": 8142
         }
       }
     },
@@ -952,7 +1659,7 @@
           "phase": "load",
           "loader": "jiti",
           "importMs": 1,
-          "loadMs": 152,
+          "loadMs": 159,
           "bun": "1.4.5",
           "binary": true,
           "errors": [],
@@ -968,7 +1675,7 @@
             }
           ],
           "probe": null,
-          "wallMs": 322,
+          "wallMs": 329,
           "status": 0,
           "stderr": "",
           "stdout": ""
@@ -994,10 +1701,38 @@
             }
           ],
           "probe": null,
-          "wallMs": 244,
+          "wallMs": 241,
           "status": 0,
           "stderr": "",
           "stdout": ""
+        },
+        "prebundle": {
+          "ok": true,
+          "phase": "load",
+          "loader": "prebundle",
+          "importMs": 1,
+          "loadMs": 74,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/bundles/binary/pi-notify/bundle-0.mjs",
+              "tools": [],
+              "commands": [],
+              "handlers": [
+                "agent_settled"
+              ],
+              "flags": []
+            }
+          ],
+          "probe": null,
+          "wallMs": 240,
+          "status": 0,
+          "stderr": "",
+          "stdout": "",
+          "bundleMs": 3,
+          "bundleBytes": 3302
         }
       }
     },
@@ -1018,7 +1753,7 @@
           "phase": "load",
           "loader": "jiti",
           "importMs": 1,
-          "loadMs": 532,
+          "loadMs": 523,
           "bun": "1.4.5",
           "binary": true,
           "errors": [],
@@ -1051,7 +1786,7 @@
             }
           ],
           "probe": null,
-          "wallMs": 706,
+          "wallMs": 697,
           "status": 0,
           "stderr": "",
           "stdout": ""
@@ -1061,7 +1796,7 @@
           "phase": "load",
           "loader": "bun-native",
           "importMs": 1,
-          "loadMs": 80,
+          "loadMs": 91,
           "bun": "1.4.5",
           "binary": true,
           "errors": [],
@@ -1094,10 +1829,55 @@
             }
           ],
           "probe": null,
-          "wallMs": 251,
+          "wallMs": 262,
           "status": 0,
           "stderr": "",
           "stdout": ""
+        },
+        "prebundle": {
+          "ok": true,
+          "phase": "load",
+          "loader": "prebundle",
+          "importMs": 1,
+          "loadMs": 87,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/bundles/binary/pi-intercom/bundle-0.mjs",
+              "tools": [
+                "intercom"
+              ],
+              "commands": [
+                "intercom",
+                "intercom-id",
+                "intercom-pool",
+                "alias",
+                "handover"
+              ],
+              "handlers": [
+                "session_start",
+                "session_shutdown",
+                "turn_end",
+                "agent_start",
+                "tool_execution_start",
+                "tool_execution_end",
+                "agent_end",
+                "turn_start",
+                "model_select",
+                "tool_result"
+              ],
+              "flags": []
+            }
+          ],
+          "probe": null,
+          "wallMs": 256,
+          "status": 0,
+          "stderr": "",
+          "stdout": "",
+          "bundleMs": 19,
+          "bundleBytes": 258777
         }
       }
     }

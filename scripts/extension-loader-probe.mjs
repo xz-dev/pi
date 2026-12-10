@@ -45,6 +45,23 @@ if (entries.length === 0) {
 	process.exit(2);
 }
 
+async function sealProbe(probe) {
+	if (!probe || typeof probe !== "object" || !("sdk" in probe)) return probe ?? null;
+	try {
+		const { hostExtensionModule } = await import(
+			"../packages/coding-agent/src/core/extensions/bun-native-loader.ts"
+		);
+		const host = hostExtensionModule("typebox");
+		const hostType = host && typeof host === "object" ? host.Type : undefined;
+		probe.singleton = probe.sdk === hostType;
+	} catch (error) {
+		probe.singleton = false;
+		probe.singletonError = error instanceof Error ? error.message : String(error);
+	}
+	delete probe.sdk;
+	return probe;
+}
+
 const loadStarted = performance.now();
 try {
 	// Match the fork default: attributed extension callbacks may use the Node toolchain.
@@ -72,7 +89,7 @@ try {
 		binary: import.meta.url.includes("$bunfs") || import.meta.url.includes("~BUN"),
 		errors: result.errors,
 		extensions,
-		probe: globalThis.__piLoaderProbe ?? null,
+		probe: await sealProbe(globalThis.__piLoaderProbe ?? null),
 	});
 	process.exit(failed ? 1 : 0);
 } catch (error) {
@@ -87,7 +104,7 @@ try {
 		binary: import.meta.url.includes("$bunfs") || import.meta.url.includes("~BUN"),
 		error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
 		stack: error instanceof Error ? error.stack : undefined,
-		probe: globalThis.__piLoaderProbe ?? null,
+		probe: await sealProbe(globalThis.__piLoaderProbe ?? null),
 	});
 	process.exit(1);
 }
