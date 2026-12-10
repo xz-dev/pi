@@ -24,7 +24,7 @@ describe("settings diagnostics", () => {
 		}
 	});
 
-	it("diagnoses invalid first-load global background tool rules and uses an empty policy", () => {
+	it("diagnoses invalid first-load global background tool rules and disables the policy", () => {
 		const tempDir = mkdtempSync(join(tmpdir(), "pi-settings-diagnostics-global-managed-"));
 		const agentDir = join(tempDir, "agent");
 		const settingsPath = join(agentDir, "settings.json");
@@ -33,7 +33,7 @@ describe("settings diagnostics", () => {
 
 		try {
 			const manager = SettingsManager.create(tempDir, agentDir);
-			expect(manager.getBackgroundToolCalls()).toEqual({});
+			expect(manager.getBackgroundToolPolicy()).toEqual({ kind: "disabled" });
 			expect(collectSettingsDiagnostics(manager)).toEqual([
 				{
 					type: "warning",
@@ -45,7 +45,7 @@ describe("settings diagnostics", () => {
 		}
 	});
 
-	it("diagnoses invalid first-load project background tool rules and uses an empty policy", () => {
+	it("diagnoses invalid first-load project background tool rules and disables the policy", () => {
 		const tempDir = mkdtempSync(join(tmpdir(), "pi-settings-diagnostics-project-managed-"));
 		const agentDir = join(tempDir, "agent");
 		const projectSettingsPath = join(tempDir, ".pi", "settings.json");
@@ -55,7 +55,7 @@ describe("settings diagnostics", () => {
 
 		try {
 			const manager = SettingsManager.create(tempDir, agentDir);
-			expect(manager.getBackgroundToolCalls()).toEqual({});
+			expect(manager.getBackgroundToolPolicy()).toEqual({ kind: "disabled" });
 			const diagnostics = collectSettingsDiagnostics(manager);
 			expect(diagnostics).toHaveLength(1);
 			expect(diagnostics[0]?.type).toBe("warning");
@@ -72,7 +72,7 @@ describe("settings diagnostics", () => {
 			backgroundToolCalls: { ctx_execute: { detachAfterSeconds: 0 } },
 		});
 
-		expect(manager.getBackgroundToolCalls()).toEqual({});
+		expect(manager.getBackgroundToolPolicy()).toEqual({ kind: "disabled" });
 		expect(collectSettingsDiagnostics(manager)).toEqual([
 			{
 				type: "warning",
