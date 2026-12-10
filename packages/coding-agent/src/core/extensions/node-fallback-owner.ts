@@ -1,6 +1,7 @@
 /** Ownership context used to decide whether an extension child process may use the embedded Node fallback. */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { enterExtensionNodeToolchainPath } from "../extension-node-fallback-env.ts";
 import type { ExtensionRuntime } from "./types.ts";
 
 /** Policy for one extension-loading pass, with the session exclusion list already resolved. */
@@ -28,7 +29,26 @@ export function currentExtensionNodeFallbackAllowed(): boolean | undefined {
 
 /** Run `callback` with the owning extension's fallback decision visible to synchronous and asynchronous work. */
 export function runWithExtensionNodeFallbackOwner<T>(owner: ExtensionNodeFallbackOwner, callback: () => T): T {
-	return fallbackOwnerStorage.run(owner, callback);
+	return fallbackOwnerStorage.run(owner, () => {
+		const restore = enterExtensionNodeToolchainPath(owner.allowed);
+		try {
+			return keepToolchainUntilSettled(callback(), restore);
+		} catch (error) {
+			restore();
+			throw error;
+		}
+	});
+}
+
+function keepToolchainUntilSettled<T>(result: T, restore: () => void): T {
+	// Async handlers return a native Promise. `instanceof` is the type guard: duck-typing
+	// `.then` would invoke a custom thenable's getter, which the lifecycle probe counts once.
+	if (!(result instanceof Promise)) {
+		restore();
+		return result;
+	}
+	// Promise.finally is declared to return Promise<unknown>. In this branch T is that promise.
+	return result.finally(restore) as T;
 }
 
 /** Bind a host-invoked callback to the extension that registered it. */
