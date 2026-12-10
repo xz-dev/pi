@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,9 @@ import {
 import { clearExtensionCache, loadExtensions } from "../src/core/extensions/loader.ts";
 import { isNativeAddonProbe } from "../src/core/extensions/node-fallback-bun-plugin.ts";
 
+const bunBinary = join(process.env.HOME ?? "", ".bun", "bin", "bun");
+const bunAvailable =
+	existsSync(bunBinary) || spawnSync("bun", ["--version"], { encoding: "utf8" }).status === 0;
 const directories: string[] = [];
 const previousLoader = process.env.PI_EXTENSION_LOADER;
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -41,7 +44,7 @@ describe("native addon probes", () => {
 		expect(isNativeAddonProbe("/pkg/lib/database.pi-node-fallback.cjs")).toBe(false);
 	});
 
-	it("does not open a synthetic .pi-node-fallback.cjs path for a missing addon", () => {
+	it.skipIf(!bunAvailable)("does not open a synthetic .pi-node-fallback.cjs path for a missing addon", () => {
 		const root = tempDir();
 		const repository = dirname(dirname(dirname(dirname(fileURLToPath(import.meta.url)))));
 		const extensions = join(repository, "packages/coding-agent/src/core/extensions");
@@ -76,7 +79,7 @@ const load = await runWithExtensionNodeFallbackOwner({ allowed: true }, () => ji
 process.stdout.write(String(load()));
 `,
 		);
-		const bun = process.env.HOME ? join(process.env.HOME, ".bun/bin/bun") : "bun";
+		const bun = existsSync(bunBinary) ? bunBinary : "bun";
 		const result = spawnSync(bun, [driver], { encoding: "utf8", cwd: root });
 		const text = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
 		expect(text).not.toContain("pi-node-fallback");

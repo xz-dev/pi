@@ -82,4 +82,4 @@ These stay. They own a concern the bundle does not cover:
 }
 ```
 
-`revision` is the git commit or the npm package version. `choice` is `bundle` or `jiti`. Skill-only packages have `entries: []`. Runtime does not choose again: it uses the recorded entry, then falls back as above if that choice fails.
+`revision` is the git commit or the npm package version. `choice` is `bundle` or `jiti`. Skill-only packages have `entries: []`. Runtime does not choose again: it uses the recorded entry, then falls back as above if that choice fails. In a git checkout, Pi adds `.pi-extension-load.json` and `.pi-bundles/` to `.git/info/exclude` so the plan is not untracked package source.

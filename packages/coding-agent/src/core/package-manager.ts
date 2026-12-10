@@ -1683,12 +1683,32 @@ export class DefaultPackageManager implements PackageManager {
 		try {
 			const { prepareInstalledExtension } = await import("./extensions/extension-load-plan.ts");
 			await prepareInstalledExtension(dir, { revision: this.installedPackageRevision(dir) });
+			this.excludeExtensionLoadMetadata(dir);
 		} catch (error) {
 			if (process.env.PI_EXTENSION_LOAD_DEBUG === "1") {
 				const message = error instanceof Error ? error.message : String(error);
 				process.stderr.write(`pi: extension-load prepare failed ${dir} ${message}\n`);
 			}
 		}
+	}
+
+	/** Pi's load plan is not package source. A git checkout should not show it as untracked. */
+	private excludeExtensionLoadMetadata(dir: string): void {
+		const gitDir = join(dir, ".git");
+		if (!existsSync(gitDir)) return;
+		const excludePath = join(gitDir, "info", "exclude");
+		mkdirSync(dirname(excludePath), { recursive: true });
+		let text = "";
+		try {
+			text = readFileSync(excludePath, "utf8");
+		} catch {
+			text = "";
+		}
+		const lines = [".pi-extension-load.json", ".pi-bundles/"];
+		const missing = lines.filter((line) => !text.split("\n").includes(line));
+		if (missing.length === 0) return;
+		const prefix = text.length === 0 || text.endsWith("\n") ? text : `${text}\n`;
+		writeFileSync(excludePath, `${prefix}${missing.join("\n")}\n`);
 	}
 
 	private installedPackageRevision(dir: string): string | undefined {
