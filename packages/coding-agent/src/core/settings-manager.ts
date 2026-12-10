@@ -1266,7 +1266,7 @@ export class SettingsManager {
 		nonRetryableErrorPatterns?: string[];
 	} {
 		const nonRetryableErrorPatterns = normalizeNonRetryableErrorPatterns(
-			this.settings.retry?.nonRetryableErrorPatterns,
+			this.settings.retry?.nonRetryableErrorPatterns ?? SETTINGS_DEFAULTS.retry.nonRetryableErrorPatterns,
 		);
 		return {
 			enabled: this.getRetryEnabled(),
