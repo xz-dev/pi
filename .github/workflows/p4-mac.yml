@@ -147,8 +147,8 @@ jobs:
       sha: ${{ needs.pick.outputs.sha }}
       timeout: 30
 
-  # Not acquired: needs.*.result is "abandoned" (the jobs API still says cancelled) and started
-  # is unset. A real failure or a timeout has started=true and does not match.
+  # Not acquired: needs.*.result is "abandoned" (the check-run conclusion is still cancelled)
+  # and started is unset. A real failure or a timeout has started=true and does not match.
   test_fallback:
     name: test (xcode-27)
     needs: [pick, test]
