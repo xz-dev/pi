@@ -24,6 +24,22 @@ import { sessionProcessRegistries } from "../process-ownership.ts";
 import { createSyntheticSourceInfo, getSyntheticPathSource, isSyntheticPath } from "../source-info.ts";
 import { time } from "../timings.ts";
 import type { ModelRouteRequest, VirtualModelDefinition } from "../virtual-models.ts";
+import {
+	attributeExtensionNodeFallbackEntry,
+	installExtensionNodeFallbackBunPlugin,
+} from "./node-fallback-bun-plugin.ts";
+import {
+	bindExtensionNodeFallbackCallback,
+	type ExtensionNodeFallbackOwner,
+	type ExtensionNodeFallbackPolicy,
+	extensionNodeFallbackExclusions,
+	normalizeExtensionNodeFallbackPolicy,
+	registerExtensionNodeFallbackOwner,
+	registeredExtensionNodeFallbackAllowed,
+	runWithExtensionNodeFallbackOwner,
+	setExtensionNodeFallbackExclusions,
+} from "./node-fallback-owner.ts";
+import { extensionNodeFallbackLoaderOptions } from "./node-fallback-transform.ts";
 import { getExtensionOrigin } from "./origin.ts";
 import type {
 	EntryRenderer,
@@ -41,25 +57,9 @@ import type {
 	RegisteredCommand,
 	ToolDefinition,
 	ToolRendererResolver,
+	ToolRenderers,
 	UsageRecord,
 } from "./types.ts";
-import {
-	attributeExtensionNodeFallbackEntry,
-	installExtensionNodeFallbackBunPlugin,
-} from "./node-fallback-bun-plugin.ts";
-import type { ToolRenderers } from "./types.ts";
-import {
-	bindExtensionNodeFallbackCallback,
-	type ExtensionNodeFallbackOwner,
-	type ExtensionNodeFallbackPolicy,
-	extensionNodeFallbackExclusions,
-	normalizeExtensionNodeFallbackPolicy,
-	registerExtensionNodeFallbackOwner,
-	registeredExtensionNodeFallbackAllowed,
-	runWithExtensionNodeFallbackOwner,
-	setExtensionNodeFallbackExclusions,
-} from "./node-fallback-owner.ts";
-import { extensionNodeFallbackLoaderOptions } from "./node-fallback-transform.ts";
 
 const require = createRequire(import.meta.url);
 
@@ -447,7 +447,9 @@ function createExtensionAPI(
 					return {
 						...(renderers.renderShell ? { renderShell: renderers.renderShell } : {}),
 						...(renderers.renderCall ? { renderCall: keep(renderers.renderCall, passed?.renderCall) } : {}),
-						...(renderers.renderResult ? { renderResult: keep(renderers.renderResult, passed?.renderResult) } : {}),
+						...(renderers.renderResult
+							? { renderResult: keep(renderers.renderResult, passed?.renderResult) }
+							: {}),
 					};
 				}) as ToolRendererResolver,
 			);
