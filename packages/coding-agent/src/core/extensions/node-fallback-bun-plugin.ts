@@ -3,9 +3,10 @@
 import { readFileSync } from "node:fs";
 import { dirname, extname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { createJiti, ModuleCache } from "jiti";
+import type { createJiti } from "jiti";
 import { canonicalizePath } from "../../utils/paths.ts";
 import { extensionNodeFallbackChildProcess } from "./node-fallback-child-process.ts";
+import { loadFallbackCommonJS } from "./node-fallback-commonjs.ts";
 import { extensionNodeFallbackModule } from "./node-fallback-module.ts";
 import { currentExtensionNodeFallbackOwner } from "./node-fallback-owner.ts";
 import {
@@ -59,7 +60,6 @@ let installed = false;
 let installing: Promise<boolean> | undefined;
 let fallbackJitiPromise: Promise<ReturnType<typeof createJiti>> | undefined;
 let preparedJiti: ReturnType<typeof createJiti> | undefined;
-const fallbackModuleCache: ModuleCache = {};
 const attributedImporters = new Set<string>();
 
 function markedModulePath(path: string): string {
@@ -114,10 +114,10 @@ function nearestPackageIsModule(filename: string): boolean {
 }
 
 /**
- * Bun's object loader produces an ES module. Without a `module.exports` export, `require()` of it
- * returns the namespace object, so a class or function export arrives wrapped in an object that
- * cannot be constructed or called (semver's `new Comparator(...)`). Bun returns the
- * `module.exports` export from `require()`, which keeps CommonJS identity for both loaders.
+ * Bun's object loader is an ES module. `require()` of it returns the namespace object unless a
+ * `module.exports` export is set, and jiti then wraps that namespace in a proxy that cannot be
+ * constructed (`ProxyObject is not a constructor`). The value here is already the live CommonJS
+ * `module.exports`. Publishing it under that name is what makes Bun's `require()` return it.
  */
 function objectLoaderExports(value: unknown): Record<string, unknown> {
 	const exportsRecord: Record<string, unknown> = { default: value, "module.exports": value };
@@ -247,16 +247,15 @@ async function installPreparedPlugin(dependencies: ExtensionNodeFallbackBunPlugi
 				return { path: marked };
 			});
 			builder.onLoad({ filter: NATIVE_MODULE_MARK_PATTERN }, (args) => {
+				// Relative requires stay inside the CommonJS evaluator. Sending them back through this
+				// object loader while it is still running makes Bun return the unfinished namespace:
+				// on Windows the in-progress binding and the finished one are different path strings,
+				// so a circular `require()` observed that namespace (`new Comparator(value)`).
 				const filename = unmarkedModulePath(args.path);
-				const extension = extname(filename).toLowerCase();
-				const source = readFileSync(filename, "utf8");
-				const evaluated = requirePreparedJiti().evalModule(source, {
-					filename,
-					ext: extension,
-					cache: fallbackModuleCache,
-					async: false,
-					forceTranspile: true,
-				});
+				const evaluated = loadFallbackCommonJS(
+					filename.startsWith("file:") ? fileURLToPath(filename) : filename,
+					requirePreparedJiti(),
+				);
 				return { exports: objectLoaderExports(evaluated), loader: "object" };
 			});
 		},
