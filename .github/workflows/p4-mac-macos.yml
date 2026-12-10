@@ -104,10 +104,10 @@ jobs:
               else $hits[0] end
             | if (.steps | length) != 0 then
                 error("primary started (\(.steps | length) steps, \(.conclusion)); not retrying on another label")
-              elif .conclusion != "cancelled" then
+              elif (.conclusion != null and .conclusion != "cancelled") then
                 error("primary conclusion is \(.conclusion); a fallback runs only when no runner was acquired")
               else
-                "primary was cancelled before any step"
+                "primary had no steps"
               end
           '
 
