@@ -1,0 +1,62 @@
+2026-12-09T16:21:41.2087668Z ##[group]Run npx vitest --run --reporter=verbose --disableConsoleIntercept
+2026-12-09T16:22:35.2645354Z  [32m✓[39m test/remote-abort.test.ts[2m > [22mRemoteExecutionEnv.exec on a host that does not answer[2m > [22mends when aborted: daemon that stopped answering[33m 1161[2mms[22m[39m
+2026-12-09T16:22:35.2921326Z  [32m✓[39m test/conformance.test.ts[2m > [22mRemoteExecutionEnv over a pipe[2m > [22mlistFiles lists files and directories depth first in name order[32m 15[2mms[22m[39m
+2026-12-09T16:22:35.2923075Z  [32m✓[39m test/conformance.test.ts[2m > [22mRemoteExecutionEnv over a pipe[2m > [22mlistFiles skips what git ignores in work trees, .git, and excluded names[32m 18[2mms[22m[39m
+2026-12-09T16:22:35.2924085Z  [32m✓[39m test/conformance.test.ts[2m > [22mRemoteExecutionEnv over a pipe[2m > [22mlistFiles stops at its bounds and reports truncated[32m 8[2mms[22m[39m
+2026-12-09T16:22:35.2925034Z  [32m✓[39m test/conformance.test.ts[2m > [22mRemoteExecutionEnv over a pipe[2m > [22mlistFiles fails on missing directories, files, and aborts[32m 3[2mms[22m[39m
+2026-12-09T16:22:35.2925942Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mbinary reader reads byte ranges of the opened file[32m 5[2mms[22m[39m
+2026-12-09T16:22:35.2926817Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mbinary reader scans lines like decoding the whole file[32m 5[2mms[22m[39m
+2026-12-09T16:22:35.2927701Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mbinary reader keeps reading the file it opened after a rename[32m 4[2mms[22m[39m
+2026-12-09T16:22:35.2928616Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mbinary reader refuses directories, missing files and aborted opens[32m 3[2mms[22m[39m
+2026-12-09T16:22:35.2929885Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mdirectory reader pages every entry exactly once[32m 9[2mms[22m[39m
+2026-12-09T16:22:35.2930738Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mdirectory reader reports the end and refuses use after close[32m 3[2mms[22m[39m
+2026-12-09T16:22:35.2931915Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mdirectory reader refuses missing paths and files[32m 2[2mms[22m[39m
+2026-12-09T16:22:35.2932775Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mdirectory reader skips entries removed during enumeration[32m 6[2mms[22m[39m
+2026-12-09T16:22:35.3783983Z  [32m✓[39m test/remote-abort.test.ts[2m > [22mRemoteExecutionEnv.exec on a host that does not answer[2m > [22mends file operations waiting for the connection when aborted[32m 101[2mms[22m[39m
+2026-12-09T16:22:35.8125024Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mwatch reports a missing file's creation, changes, replacement and removal[33m 540[2mms[22m[39m
+2026-12-09T16:22:36.0369810Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mwatch reports a missing target whose ancestors are created[32m 123[2mms[22m[39m
+2026-12-09T16:22:36.2681040Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mwatch follows directories created together with their contents[33m 332[2mms[22m[39m
+2026-12-09T16:22:36.6008671Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mwatch keeps watching a path whose parent is renamed and recreated[33m 333[2mms[22m[39m
+2026-12-09T16:22:36.8195140Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mwatch skips excluded entries and reports a rename out of them[32m 113[2mms[22m[39m
+2026-12-09T16:22:36.9461801Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mwatch keeps recursive coverage where a non-recursive target overlaps[32m 128[2mms[22m[39m
+2026-12-09T16:22:37.1760427Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mwatch follows a directory replaced at the same path[33m 333[2mms[22m[39m
+2026-12-09T16:22:37.4815664Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mwatch stops reporting once stopped[33m 305[2mms[22m[39m
+2026-12-09T16:22:37.5951246Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22margv exec passes arguments to the program without shell parsing[32m 43[2mms[22m[39m
+2026-12-09T16:22:37.7066276Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mexec reports the stream of every chunk in both forms[32m 82[2mms[22m[39m
+2026-12-09T16:22:37.7068015Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22margv exec honors cwd and exit codes[32m 44[2mms[22m[39m
+2026-12-09T16:22:37.7069786Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22margv exec reports missing programs and empty argv as spawn errors[32m 5[2mms[22m[39m
+2026-12-09T16:22:37.8292292Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mwindowed exec keeps the exact tail and counts what it skips[32m 73[2mms[22m[39m
+2026-12-09T16:22:38.0370864Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22margv exec distinguishes timeout from abort[33m 309[2mms[22m[39m
+2026-12-09T16:22:38.1221987Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mlistFiles lists files and directories depth first in name order[32m 47[2mms[22m[39m
+2026-12-09T16:22:38.1223732Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mlistFiles skips what git ignores in work trees, .git, and excluded names[32m 24[2mms[22m[39m
+2026-12-09T16:22:38.1225049Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mlistFiles stops at its bounds and reports truncated[32m 7[2mms[22m[39m
+2026-12-09T16:22:38.1226266Z  [32m✓[39m test/conformance.test.ts[2m > [22mLocalExecutionEnv[2m > [22mlistFiles fails on missing directories, files, and aborts[32m 2[2mms[22m[39m
+2026-12-09T16:22:38.1262601Z 
+2026-12-09T16:22:38.1263638Z [31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 1 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+2026-12-09T16:22:38.1264008Z 
+2026-12-09T16:22:38.1266533Z [41m[1m FAIL [22m[49m test/connection.test.ts[2m > [22mConnection close[2m > [22mresolves once the daemon's process exited
+2026-12-09T16:22:38.1273497Z [31m[1mAssertionError[22m: expected false to be true // Object.is equality[39m
+2026-12-09T16:22:38.1273899Z 
+2026-12-09T16:22:38.1274051Z [32m- Expected[39m
+2026-12-09T16:22:38.1274352Z [31m+ Received[39m
+2026-12-09T16:22:38.1274504Z 
+2026-12-09T16:22:38.1274633Z [32m- true[39m
+2026-12-09T16:22:38.1275905Z [31m+ false[39m
+2026-12-09T16:22:38.1276097Z 
+2026-12-09T16:22:38.1276487Z [36m [2m❯[22m test/connection.test.ts:[2m243:31[22m[39m
+2026-12-09T16:22:38.1337816Z     [90m241|[39m    while (!existsSync(started)) await new Promise((resolve) => setTime…
+2026-12-09T16:22:38.1338988Z     [90m242|[39m    [35mawait[39m connection[33m.[39m[34mclose[39m()[33m;[39m
+2026-12-09T16:22:38.1339959Z     [90m243|[39m    [34mexpect[39m([34mexistsSync[39m(exited))[33m.[39m[34mtoBe[39m([35mtrue[39m)[33m;[39m
+2026-12-09T16:22:38.1340708Z     [90m   |[39m                               [31m^[39m
+2026-12-09T16:22:38.1341727Z     [90m244|[39m    [34mexpect[39m(([35mawait[39m starting) [35minstanceof[39m [33mRemoteError[39m)[33m.[39m[34mtoBe[39m([35mtrue[39m)[33m;[39m
+2026-12-09T16:22:38.1342626Z     [90m245|[39m   } [35mfinally[39m {
+2026-12-09T16:22:38.1342851Z 
+2026-12-09T16:22:38.1343152Z [31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯[22m[39m
+2026-12-09T16:22:38.1343454Z 
+2026-12-09T16:22:38.1343561Z 
+2026-12-09T16:22:38.1349745Z [2m Test Files [22m [1m[31m1 failed[39m[22m[2m | [22m[1m[32m6 passed[39m[22m[2m | [22m[33m4 skipped[39m[90m (11)[39m
+2026-12-09T16:22:38.1351062Z [2m      Tests [22m [1m[31m1 failed[39m[22m[2m | [22m[1m[32m110 passed[39m[22m[2m | [22m[33m59 skipped[39m[90m (170)[39m
+2026-12-09T16:22:38.1351843Z [2m   Start at [22m 16:21:42
+2026-12-09T16:22:38.1353883Z [2m   Duration [22m 55.68s[2m (transform 1.03s, setup 0ms, import 1.82s, tests 33.37s, environment 1ms)[22m
+2026-12-09T16:22:38.1355859Z 
+2026-12-09T16:22:38.2046986Z ##[error]Process completed with exit code 1.
