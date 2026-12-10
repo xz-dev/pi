@@ -201,6 +201,7 @@ export {
 	clipLineStart,
 	countVisibleGraphemes,
 	getOsc8LinkAtColumn,
+	hasBackgroundAtColumn,
 	replaceControlCharacters,
 	sliceByColumn,
 	stripTerminalSequences,
