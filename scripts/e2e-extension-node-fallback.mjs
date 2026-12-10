@@ -852,9 +852,11 @@ console.error("AUTO_JSON " + JSON.stringify({ signature, plain, noNode, npmFallb
 }
 
 // semver's layout: classes/comparator.js and classes/range.js require each other, and a module
-// constructs a class at load time on its first require of comparator.js. Builds up to
-// xz-v1.9.0-xz.488.1.g90835aa9 returned a non-constructible wrapper from that first require()
-// ("ProxyObject is not a constructor (evaluating 'new Comparator(...)')").
+// constructs a class at load time. Range's constructor then does `new Comparator(value)`.
+// Builds up to xz-v1.9.0-xz.488.1.g90835aa9 returned a non-constructible wrapper from the first
+// require(). Publishing the module.exports binding fixed Linux; Windows still failed this case
+// with "ProxyObject is not a constructor (evaluating 'new Comparator(value)')"
+// (Publish run 48482817867).
 async function cjsCycleCase() {
 	const ext = join(root, "plugins", "cjs-cycle");
 	const pkg = join(ext, "node_modules", "cycle-semver");
