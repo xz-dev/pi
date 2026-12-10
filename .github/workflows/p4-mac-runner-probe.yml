@@ -1,0 +1,42 @@
+# Temporary measurement, not part of p4-mac. Records how long `xcode-27` takes to hand over a
+# runner, with no build, so it does not compete with p4-mac for the macos-26 pool. macos-26's queue
+# time is the p4-mac jobs themselves. Removed once those times are recorded.
+# macos-27 is not a hosted label (actions/runner-images publishes macOS 27 as `xcode-27` only).
+
+name: p4-mac runner probe
+
+on:
+  pull_request:
+    branches: [main]
+    paths: [".github/workflows/p4-mac-runner-probe.yml"]
+
+permissions: {}
+
+jobs:
+  xcode-27:
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - name: Record
+        run: |
+          echo "label=xcode-27"
+          sw_vers
+          xcodebuild -version
+          test -d "$DEVELOPER_DIR"
+
+  report:
+    needs: xcode-27
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: Queue time
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "xcode-27=${{ needs.xcode-27.result }}"
+          echo "cancelled()=${{ cancelled() }}"
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
+            --jq '.jobs[] | {name, conclusion, runner_name, labels, started_at, completed_at, steps: [.steps[] | {name, started_at, conclusion}]}'

@@ -1,0 +1,233 @@
+# The signed release job of p4-mac.yml: certificate, notarization, DMG. Called twice, macos-26 first
+# and xcode-27 only if that run was cancelled before any step. The environment holds the keys
+# (owner, 2026-12-08). It runs only Apple's tools and this checkout's scripts on the app.
+
+name: p4-mac release
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: "Hosted runner label"
+        required: true
+        type: string
+      developer_dir:
+        description: "DEVELOPER_DIR for that image's Xcode"
+        required: true
+        type: string
+      sha:
+        description: "Commit to check out"
+        required: true
+        type: string
+      sha256:
+        description: "sha256 of Pi-unsigned.zip from build"
+        required: true
+        type: string
+      workflow_sha:
+        description: "Commit of this workflow file; release scripts must match it"
+        required: true
+        type: string
+      timeout:
+        description: "Job timeout in minutes, counted once a runner is acquired"
+        required: true
+        type: number
+      fallback_label:
+        description: "Set on a fallback call: the primary label. Empty on the primary."
+        type: string
+        default: ""
+    outputs:
+      started:
+        description: "true once a runner was acquired"
+        value: ${{ jobs.release.outputs.started }}
+      app_sha256:
+        description: "sha256 of the stapled app zip"
+        value: ${{ jobs.release.outputs.app_sha256 }}
+      dmg_sha256:
+        description: "sha256 of the stapled DMG"
+        value: ${{ jobs.release.outputs.dmg_sha256 }}
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  # The Apple team a release is signed by and verified against, and the kind of its certificate
+  # (ERNDL-1089): Armin's team for now, Earendil's once it exists (ERNDL-1611). The steps that need
+  # them set them as DEVELOPMENT_TEAM and CODE_SIGN_IDENTITY, Xcode's names, which the scripts read
+  # (ERNDL-1326). The same two values are set in p4-mac-macos.yml for verify.
+  RELEASE_TEAM: ZRL6J4P42H
+  RELEASE_IDENTITY: Developer ID Application
+
+defaults:
+  run:
+    shell: bash
+    working-directory: apps/p4-mac
+
+jobs:
+  release:
+    name: release (${{ inputs.runner }})
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout }}
+    # p2-mac's environment (deployments from main) until pi-mac-release exists; it holds the same secrets.
+    environment: p2-mac-release
+    env:
+      DEVELOPER_DIR: ${{ inputs.developer_dir }}
+    outputs:
+      started: ${{ steps.mark.outputs.started }}
+      app_sha256: ${{ steps.app.outputs.sha256 }}
+      dmg_sha256: ${{ steps.dmg.outputs.sha256 }}
+    steps:
+      - name: Mark the runner acquired
+        id: mark
+        working-directory: ${{ github.workspace }}
+        run: echo "started=true" >> "$GITHUB_OUTPUT"
+
+      - name: Check the primary never started
+        if: inputs.fallback_label != ''
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FALLBACK_LABEL: ${{ inputs.fallback_label }}
+          ROLE: release
+        run: |
+          json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?filter=latest&per_page=100")"
+          echo "$json" | jq -r '.jobs[] | "\(.name) label=\(.labels | join(",")) conclusion=\(.conclusion) steps=\(.steps | length)"'
+          echo "$json" | jq -e --arg label "$FALLBACK_LABEL" --arg role "$ROLE" '
+            [ .jobs[] | select((((.labels // []) | index($label)) != null) and (.name | contains($role + " ("))) ] as $hits
+            | if ($hits | length) != 1 then
+                error("expected one \( $role ) job on \( $label ), found \( $hits | length )")
+              else $hits[0] end
+            | if (.steps | length) != 0 then
+                error("primary started (\(.steps | length) steps, \(.conclusion)); not retrying on another label")
+              elif .conclusion != "cancelled" then
+                error("primary conclusion is \(.conclusion); a fallback runs only when no runner was acquired")
+              else
+                "primary was cancelled before any step"
+              end
+          '
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+
+      - name: Record the Xcode
+        run: |
+          {
+            echo "### p4-mac runner"
+            echo ""
+            echo "| | |"
+            echo "| -- | -- |"
+            echo "| label | ${{ inputs.runner }} |"
+            echo "| DEVELOPER_DIR | $DEVELOPER_DIR |"
+            echo "| sw_vers | $(sw_vers -productVersion) |"
+            echo "| xcodebuild | $(xcodebuild -version | tr '\n' ' ') |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The keys go only to the release scripts of this workflow's own revision: an older green commit is signed only
+      # when its apps/p4-mac/scripts are the same, so a fixed script never runs in its old form with today's keys. No
+      # script of the checkout runs in this job unless this passed (the keychain's cleanup asks for it too).
+      - name: Check the release scripts
+        id: scripts
+        env:
+          WORKFLOW_SHA: ${{ inputs.workflow_sha }}
+        run: |
+          git fetch --quiet --depth=1 origin "$WORKFLOW_SHA"
+          git diff --quiet HEAD FETCH_HEAD -- scripts ||
+            { echo "::error::apps/p4-mac/scripts of $(git rev-parse HEAD) differ from this workflow's ($WORKFLOW_SHA): sign a newer commit"; exit 1; }
+
+      - name: Download the app
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Pi-unsigned.zip
+          path: ${{ runner.temp }}/in
+          skip-decompress: true
+
+      - name: Unpack the app
+        env:
+          SHA256: ${{ inputs.sha256 }}
+        run: ./scripts/app-zip.sh unpack "$RUNNER_TEMP/in/Pi-unsigned.zip" "$SHA256" "$RUNNER_TEMP/app"
+
+      - name: Create the signing keychain
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: ./scripts/keychain.sh create "$RUNNER_TEMP/signing.keychain-db"
+
+      - name: Sign the app
+        env:
+          DEVELOPMENT_TEAM: ${{ env.RELEASE_TEAM }}
+          CODE_SIGN_IDENTITY: ${{ env.RELEASE_IDENTITY }}
+        run: |
+          ./scripts/sign-app.sh "$RUNNER_TEMP/app/Pi.app"
+          ./scripts/app-zip.sh pack "$RUNNER_TEMP/app/Pi.app" "$RUNNER_TEMP/Pi-signed.zip"
+
+      # The certificate is there only while something is signed, not through the notary service's waits.
+      - name: Delete the signing keychain
+        if: always() && steps.scripts.outcome == 'success'
+        run: ./scripts/keychain.sh delete "$RUNNER_TEMP/signing.keychain-db"
+
+      # The signed app's zip is the submission; the app it was made of gets the ticket.
+      - name: Notarize the app
+        env:
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: ./scripts/notarize.sh submit "$RUNNER_TEMP/Pi-signed.zip"
+
+      - name: Staple the app
+        id: app
+        run: |
+          ./scripts/notarize.sh staple "$RUNNER_TEMP/app/Pi.app"
+          sha256="$(./scripts/app-zip.sh pack "$RUNNER_TEMP/app/Pi.app" "$RUNNER_TEMP/out/Pi.zip")"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Create the signing keychain again
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: ./scripts/keychain.sh create "$RUNNER_TEMP/dmg.keychain-db"
+
+      # The DMG holds the stapled app, so a copy dragged out of it opens offline (ERNDL-1384).
+      - name: Make and sign the DMG
+        env:
+          DEVELOPMENT_TEAM: ${{ env.RELEASE_TEAM }}
+          CODE_SIGN_IDENTITY: ${{ env.RELEASE_IDENTITY }}
+        run: |
+          ./scripts/dmg.sh "$RUNNER_TEMP/app/Pi.app"
+          mv build/dist/Pi.dmg "$RUNNER_TEMP/out/Pi.dmg"
+
+      - name: Delete the signing keychain again
+        if: always() && steps.scripts.outcome == 'success'
+        run: ./scripts/keychain.sh delete "$RUNNER_TEMP/dmg.keychain-db"
+
+      - name: Notarize the DMG
+        env:
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: ./scripts/notarize.sh submit "$RUNNER_TEMP/out/Pi.dmg"
+
+      - name: Staple the DMG
+        id: dmg
+        run: |
+          ./scripts/notarize.sh staple "$RUNNER_TEMP/out/Pi.dmg"
+          sha256="$(shasum -a 256 "$RUNNER_TEMP/out/Pi.dmg" | cut -c1-64)"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/out/Pi.zip
+          archive: false
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload the DMG
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/out/Pi.dmg
+          archive: false
+          retention-days: 30
+          if-no-files-found: error
