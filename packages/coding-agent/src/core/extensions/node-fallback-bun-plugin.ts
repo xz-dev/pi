@@ -113,8 +113,14 @@ function nearestPackageIsModule(filename: string): boolean {
 	}
 }
 
+/**
+ * Bun's object loader produces an ES module. Without a `module.exports` export, `require()` of it
+ * returns the namespace object, so a class or function export arrives wrapped in an object that
+ * cannot be constructed or called (semver's `new Comparator(...)`). Bun returns the
+ * `module.exports` export from `require()`, which keeps CommonJS identity for both loaders.
+ */
 function objectLoaderExports(value: unknown): Record<string, unknown> {
-	const exportsRecord: Record<string, unknown> = { default: value };
+	const exportsRecord: Record<string, unknown> = { default: value, "module.exports": value };
 	if ((typeof value === "object" && value !== null) || typeof value === "function") {
 		for (const key of Object.keys(value)) exportsRecord[key] = Reflect.get(value, key);
 	}
