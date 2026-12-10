@@ -1,0 +1,125 @@
+# Temporary proof of p4-mac's fallback condition. Not part of the product workflow; removed
+# after the two cases below have been recorded.
+#
+# 1. never: a macos-26 job cancelled by concurrency before any step. The xcode-27 job uses the
+#    same `if` as p4-mac.yml and the same jobs-API guard as p4-mac-macos.yml, and must run.
+# 2. fail: a macos-26 job that starts, records started=true, then exits 1. The xcode-27 job must
+#    stay skipped.
+
+name: p4-mac fallback proof
+
+on:
+  pull_request:
+    branches: [main]
+    paths: [".github/workflows/p4-mac-fallback-proof.yml"]
+
+permissions: {}
+
+jobs:
+  # Holds the concurrency slot so `never` stays pending (no runner, no steps). `nudge` is queued
+  # into the same group and cancels that pending job. Ubuntu, so it does not take a macos-26 machine.
+  hold:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: p4-mac-fallback-proof-${{ github.run_id }}
+      cancel-in-progress: false
+    steps:
+      - run: sleep 30
+
+  never:
+    name: test (macos-26)
+    runs-on: macos-26
+    concurrency:
+      group: p4-mac-fallback-proof-${{ github.run_id }}
+      cancel-in-progress: false
+    outputs:
+      started: ${{ steps.mark.outputs.started }}
+    steps:
+      - id: mark
+        run: echo "started=true" >> "$GITHUB_OUTPUT"
+
+  nudge:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: p4-mac-fallback-proof-${{ github.run_id }}
+      cancel-in-progress: true
+    steps:
+      - run: echo "cancel the pending macos-26 job"
+
+  never_fallback:
+    name: test (xcode-27)
+    needs: [never, nudge]
+    if: ${{ always() && (needs.never.result == 'cancelled' || needs.never.result == 'failure') && needs.never.outputs.started != 'true' }}
+    runs-on: xcode-27
+    permissions:
+      actions: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - name: Check the primary never started
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FALLBACK_LABEL: macos-26
+          ROLE: test
+        run: |
+          json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?filter=latest&per_page=100")"
+          echo "$json" | jq -r '.jobs[] | "\(.name) label=\(.labels | join(",")) conclusion=\(.conclusion) steps=\(.steps | length)"'
+          echo "$json" | jq -e --arg label "$FALLBACK_LABEL" --arg role "$ROLE" '
+            [ .jobs[] | select((((.labels // []) | index($label)) != null) and (.name | contains($role + " ("))) ] as $hits
+            | if ($hits | length) != 1 then
+                error("expected one \( $role ) job on \( $label ), found \( $hits | length )")
+              else $hits[0] end
+            | if (.steps | length) != 0 then
+                error("primary started (\(.steps | length) steps, \(.conclusion)); not retrying on another label")
+              elif .conclusion != "cancelled" then
+                error("primary conclusion is \(.conclusion); a fallback runs only when no runner was acquired")
+              else
+                "primary was cancelled before any step"
+              end
+          '
+      - name: Show the Xcode this fallback got
+        run: |
+          sw_vers
+          xcodebuild -version
+          test -d "$DEVELOPER_DIR"
+
+  assert_fallback_ran:
+    needs: [never, never_fallback]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fallback ran after a never-started macos-26 job
+        run: |
+          test "${{ needs.never.result }}" = "cancelled"
+          test "${{ needs.never.outputs.started }}" != "true"
+          test "${{ needs.never_fallback.result }}" = "success"
+
+  fail:
+    name: fail (macos-26)
+    runs-on: macos-26
+    outputs:
+      started: ${{ steps.mark.outputs.started }}
+    steps:
+      - id: mark
+        run: echo "started=true" >> "$GITHUB_OUTPUT"
+      - name: Real failure
+        run: exit 1
+
+  fail_fallback:
+    name: fail (xcode-27)
+    needs: fail
+    if: ${{ always() && (needs.fail.result == 'cancelled' || needs.fail.result == 'failure') && needs.fail.outputs.started != 'true' }}
+    runs-on: xcode-27
+    steps:
+      - run: echo "a real failure must not reach this label" && exit 1
+
+  assert_no_fallback:
+    needs: [fail, fail_fallback]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Real failure did not start the fallback
+        run: |
+          test "${{ needs.fail.result }}" = "failure"
+          test "${{ needs.fail.outputs.started }}" = "true"
+          test "${{ needs.fail_fallback.result }}" = "skipped"

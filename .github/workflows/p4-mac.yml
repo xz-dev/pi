@@ -41,8 +41,10 @@
 #
 # Hosted macOS images, tried in order. GitHub has no capacity API, and a runs-on list is a conjunction, not a
 # fallback. Each macOS job is therefore two calls of the same workflow: macos-26, then xcode-27 only when that call
-# was cancelled before any step (the pool never assigned a runner). A failure after a step started, including a
-# test failure or a timeout, is not run again on the other label.
+# was cancelled before any step (the pool never assigned a runner). GitHub's cancelled() is true for
+# that job's dependents, so the fallback does not use it. A failure after a step started, including a
+# test failure or a timeout, sets started and is not run again on the other label. A not-acquired
+# conclusion is cancelled, and on some runs failure; either qualifies when started is not set.
 # macos-26 is first: it is the standard arm64 image, the same pool as macos-latest. xcode-27 is the label that
 # stalls (cancelled after about 15 minutes with no runner and no steps). Racing both on every run would do the
 # expensive job twice whenever both pools have a machine, and the run would stay in progress until a stalled label
@@ -144,12 +146,14 @@ jobs:
       sha: ${{ needs.pick.outputs.sha }}
       timeout: 30
 
-  # Cancelled before `started` is the not-acquired case. !cancelled() keeps a superseded run from
-  # queueing the other label. A real failure leaves started=true, so this stays skipped.
+  # `cancelled()` is true here when the primary was cancelled for lack of a runner, so it cannot
+  # be used to tell that apart from a cancelled workflow. A real failure or a timeout has
+  # started=true (the first step ran) and does not match. A not-acquired job has no steps; GitHub
+  # reports that conclusion as cancelled, and sometimes as failure.
   test_fallback:
     name: test (xcode-27)
     needs: [pick, test]
-    if: ${{ always() && !cancelled() && needs.pick.result == 'success' && needs.test.result == 'cancelled' && needs.test.outputs.started != 'true' }}
+    if: ${{ always() && needs.pick.result == 'success' && (needs.test.result == 'cancelled' || needs.test.result == 'failure') && needs.test.outputs.started != 'true' }}
     permissions:
       contents: read
       actions: read
@@ -179,7 +183,7 @@ jobs:
   build_fallback:
     name: build (xcode-27)
     needs: [pick, build]
-    if: ${{ always() && !cancelled() && needs.pick.result == 'success' && needs.build.result == 'cancelled' && needs.build.outputs.started != 'true' }}
+    if: ${{ always() && needs.pick.result == 'success' && (needs.build.result == 'cancelled' || needs.build.result == 'failure') && needs.build.outputs.started != 'true' }}
     permissions:
       contents: read
       actions: read
@@ -198,7 +202,7 @@ jobs:
   smoke:
     name: smoke (macos-26)
     needs: [pick, build, build_fallback]
-    if: ${{ always() && !cancelled() && needs.pick.outputs.signed != 'true' && (needs.build.result == 'success' || needs.build_fallback.result == 'success') }}
+    if: ${{ always() && needs.pick.outputs.signed != 'true' && (needs.build.result == 'success' || needs.build_fallback.result == 'success') }}
     permissions:
       contents: read
       actions: read
@@ -214,7 +218,7 @@ jobs:
   smoke_fallback:
     name: smoke (xcode-27)
     needs: [pick, build, build_fallback, smoke]
-    if: ${{ always() && !cancelled() && needs.pick.outputs.signed != 'true' && (needs.build.result == 'success' || needs.build_fallback.result == 'success') && needs.smoke.result == 'cancelled' && needs.smoke.outputs.started != 'true' }}
+    if: ${{ always() && needs.pick.outputs.signed != 'true' && (needs.build.result == 'success' || needs.build_fallback.result == 'success') && (needs.smoke.result == 'cancelled' || needs.smoke.result == 'failure') && needs.smoke.outputs.started != 'true' }}
     permissions:
       contents: read
       actions: read
@@ -233,7 +237,7 @@ jobs:
   release:
     name: release (macos-26)
     needs: [pick, build, build_fallback, test, test_fallback]
-    if: ${{ always() && !cancelled() && needs.pick.outputs.signed == 'true' && (needs.build.result == 'success' || needs.build_fallback.result == 'success') && (needs.test.result == 'success' || needs.test_fallback.result == 'success') }}
+    if: ${{ always() && needs.pick.outputs.signed == 'true' && (needs.build.result == 'success' || needs.build_fallback.result == 'success') && (needs.test.result == 'success' || needs.test_fallback.result == 'success') }}
     permissions:
       contents: read
       actions: read
@@ -250,7 +254,7 @@ jobs:
   release_fallback:
     name: release (xcode-27)
     needs: [pick, build, build_fallback, test, test_fallback, release]
-    if: ${{ always() && !cancelled() && needs.pick.outputs.signed == 'true' && (needs.build.result == 'success' || needs.build_fallback.result == 'success') && (needs.test.result == 'success' || needs.test_fallback.result == 'success') && needs.release.result == 'cancelled' && needs.release.outputs.started != 'true' }}
+    if: ${{ always() && needs.pick.outputs.signed == 'true' && (needs.build.result == 'success' || needs.build_fallback.result == 'success') && (needs.test.result == 'success' || needs.test_fallback.result == 'success') && (needs.release.result == 'cancelled' || needs.release.result == 'failure') && needs.release.outputs.started != 'true' }}
     permissions:
       contents: read
       actions: read
@@ -268,7 +272,7 @@ jobs:
   verify:
     name: verify (macos-26)
     needs: [pick, release, release_fallback]
-    if: ${{ always() && !cancelled() && (needs.release.result == 'success' || needs.release_fallback.result == 'success') }}
+    if: ${{ always() && (needs.release.result == 'success' || needs.release_fallback.result == 'success') }}
     permissions:
       contents: read
       actions: read
@@ -285,7 +289,7 @@ jobs:
   verify_fallback:
     name: verify (xcode-27)
     needs: [pick, release, release_fallback, verify]
-    if: ${{ always() && !cancelled() && (needs.release.result == 'success' || needs.release_fallback.result == 'success') && needs.verify.result == 'cancelled' && needs.verify.outputs.started != 'true' }}
+    if: ${{ always() && (needs.release.result == 'success' || needs.release_fallback.result == 'success') && (needs.verify.result == 'cancelled' || needs.verify.result == 'failure') && needs.verify.outputs.started != 'true' }}
     permissions:
       contents: read
       actions: read
