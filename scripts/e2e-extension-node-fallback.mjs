@@ -128,12 +128,16 @@ function runPi(label, args, options = {}) {
 		let stdinEnded = false;
 		let finalFileReady = !options.untilFinal;
 		let stdoutReady = !options.untilStdout;
+		// File receipts gate every stdin close. Without this, the first stdout line (for example the
+		// excluded MCP server's "connection closed" notice) ended stdin before the plugin probe ran.
+		const untilFiles = options.untilFiles ?? (options.untilFile ? [options.untilFile] : []);
+		let filesReady = untilFiles.length === 0;
 		// stdin closes only when every configured final condition is met, so a same-session
 		// negative control (an RPC bash response) and the file receipts can both be awaited.
 		const endWhenReady = () => {
 			if (options.untilFinal && existsSync(options.untilFinal)) finalFileReady = true;
 			if (options.untilStdout && stdout.includes(options.untilStdout)) stdoutReady = true;
-			if (!stdinEnded && !options.holdOpen && finalFileReady && stdoutReady) {
+			if (!stdinEnded && !options.holdOpen && filesReady && finalFileReady && stdoutReady) {
 				stdinEnded = true;
 				child.stdin.end();
 			}
@@ -165,10 +169,10 @@ function runPi(label, args, options = {}) {
 		// untilFiles: every listed receipt must exist before stdin closes. mcp-registered.json is written
 		// 150 ms after session start, but the plugin probe spawns `node` through the toolchain supervisor,
 		// which is slower on a slow runner, so waiting for mcp-registered alone could end Pi first.
-		const untilFiles = options.untilFiles ?? (options.untilFile ? [options.untilFile] : []);
 		if (untilFiles.length > 0) {
 			const check = () => {
 				if (untilFiles.every((file) => existsSync(file))) {
+					filesReady = true;
 					stopWatching();
 					if (options.inputAfterUntil) {
 						child.stdin.write(options.inputAfterUntil);
@@ -631,7 +635,9 @@ const bootstrap = join(dirname(fileURLToPath(import.meta.resolve("pi-fabric"))),
 export default async function () {
 	const child = spawn("node", [bootstrap], { stdio: ["ignore", "pipe", "pipe"] });
 	let err = "";
-	const timer = setTimeout(() => child.kill("SIGKILL"), 8000);
+	// SIGTERM, not SIGKILL: the toolchain supervisor forwards it to a daemon rerun on real Node,
+	// while SIGKILL would orphan that daemon with this pipe still open.
+	const timer = setTimeout(() => child.kill("SIGTERM"), 8000);
 	child.stderr.on("data", (chunk) => { err += chunk; });
 	const text = await new Promise((resolve) => {
 		child.once("close", () => {
@@ -650,9 +656,18 @@ export default async function () {
 	const result = await runPi("fabric", ["--mode", "rpc", "--no-session", "--no-skills", "--no-prompt-templates"], {
 		timeout: 60000,
 	});
-	assert.match(result.stdout + result.stderr, /pi-fabric daemon failed/, result.stderr);
-	assert.doesNotMatch(result.stdout + result.stderr, /requires Node\.js 24\+/, result.stderr);
-	assert.doesNotMatch(result.stdout + result.stderr, /PI_FABRIC_NODE_BINARY is unset/, result.stderr);
+	const output = result.stdout + result.stderr;
+	// With a managed Node (downloaded when no real Node exists) the daemon bootstrap keeps running
+	// until it is stopped; without one, Bun runs it and it reports "pi-fabric daemon failed".
+	// Either way the extension must get its child back and see no Node-version refusal.
+	assert.match(output, /FABRIC "/, result.stderr);
+	const autoLogPath = join(env.PI_CODING_AGENT_DIR, "extension-node-toolchain", "auto.log");
+	const autoLog = existsSync(autoLogPath) ? readFileSync(autoLogPath, "utf8") : "";
+	if (/^fallback node /m.test(autoLog)) assert.doesNotMatch(output, /pi-fabric daemon failed/, autoLog);
+	else assert.match(output, /pi-fabric daemon failed/, `${result.stderr}\n${autoLog}`);
+	assert.doesNotMatch(output, /requires Node\.js 24\+/, result.stderr);
+	assert.doesNotMatch(output, /PI_FABRIC_NODE_BINARY is unset/, result.stderr);
+	assert.doesNotMatch(output, /registerHooks is not a function/, result.stderr);
 }
 
 async function autoCase() {
