@@ -765,9 +765,8 @@ describe("AgentSession background compaction", () => {
 		expect(scenario.compactions().every((entry) => !entry.summary.includes("SUMMARY 1"))).toBe(true);
 	});
 
-	it("stays off by default and blocks compaction synchronously", async () => {
-		// Default: compaction.background is false, so no background job starts.
-		const scenario = await createScenario({ turns: 20, compaction: { background: undefined } });
+	it("blocks compaction synchronously when background compaction is disabled", async () => {
+		const scenario = await createScenario({ turns: 20, compaction: { background: false } });
 		harnesses.push(scenario.harness);
 
 		await scenario.harness.session.prompt("go");
