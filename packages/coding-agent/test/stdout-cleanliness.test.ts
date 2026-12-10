@@ -36,6 +36,7 @@ async function runCli(args: string[]): Promise<{ stdout: string; stderr: string;
 	const projectConfigDir = join(projectDir, ".pi");
 	mkdirSync(agentDir, { recursive: true });
 	mkdirSync(projectConfigDir, { recursive: true });
+	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ enableBuiltinPackages: false }));
 
 	const fakeNpmPath = join(tempRoot, "fake-npm.mjs");
 	writeFileSync(
