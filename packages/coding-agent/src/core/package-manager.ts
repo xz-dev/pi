@@ -305,6 +305,21 @@ type NpmDependencyUpdateOutcome =
 			phase: "check" | "result";
 	  };
 
+type GitDependencyChange =
+	| { kind: "updated" | "unchanged"; name: string; from: string; to: string }
+	| { kind: "unverified"; name: string; from: string; phase: "result" };
+
+function readTopLevelDependencyVersion(installRoot: string, name: string): string | undefined {
+	try {
+		const manifest = JSON.parse(
+			stripBom(readFileSync(join(installRoot, "node_modules", name, "package.json"), "utf-8")),
+		) as { version?: unknown };
+		return typeof manifest.version === "string" ? manifest.version : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 interface GitUpdateTarget extends ConfiguredUpdateSource {
 	parsed: GitSource;
 }
@@ -1404,7 +1419,11 @@ export class DefaultPackageManager implements PackageManager {
 					this.withProgress("update", entry.source, `Updating ${entry.source}...`, async () => {
 						const targetDir = this.getGitInstallPath(entry.parsed, entry.scope);
 						const from = await this.getGitHead(targetDir);
-						await this.updateGit(entry.parsed, entry.scope);
+						const changes = await this.updateGit(entry.parsed, entry.scope);
+						// Stubbed git updates in callers' tests resolve without a change list.
+						for (const change of changes ?? []) {
+							dependencyOutcomes.push({ ...change, source: entry.source, scope: entry.scope });
+						}
 						const to = await this.getGitHead(targetDir);
 						if (from !== to) {
 							gitUpdates.push({ source: entry.source, type: "git", scope: entry.scope, from, to });
@@ -2921,7 +2940,8 @@ export class DefaultPackageManager implements PackageManager {
 		}
 	}
 
-	private async updateGit(source: GitSource, scope: SourceScope): Promise<void> {
+	/** Returns the top-level runtime dependencies that the refresh changed, so the CLI can report them. */
+	private async updateGit(source: GitSource, scope: SourceScope): Promise<GitDependencyChange[]> {
 		const targetDir = this.getGitInstallPath(source, scope);
 		// Temporary startup refresh keeps the prior single-attempt policy; only
 		// explicit user/project updates opt into fixed-delay retries.
@@ -2941,10 +2961,24 @@ export class DefaultPackageManager implements PackageManager {
 		}
 
 		// Temporary startup refresh keeps its existing dependency policy.
-		if (scope !== "temporary") {
-			const names = await this.getGitDependencyUpdates(source.repo, targetDir);
-			await this.refreshRuntimeDependencies(names, targetDir, true);
+		if (scope === "temporary") return [];
+		const names = await this.getGitDependencyUpdates(source.repo, targetDir);
+		const before = new Map(names.map((name) => [name, readTopLevelDependencyVersion(targetDir, name)]));
+		await this.refreshRuntimeDependencies(names, targetDir, true);
+		const changes: GitDependencyChange[] = [];
+		for (const [name, from] of before) {
+			// Only direct node_modules entries have one unambiguous version to report.
+			const to = readTopLevelDependencyVersion(targetDir, name);
+			if (!from || !to) continue;
+			changes.push(
+				to === from
+					? { kind: "unchanged", name, from, to }
+					: valid(from) !== null && valid(to) !== null && gt(to, from)
+						? { kind: "updated", name, from, to }
+						: { kind: "unverified", name, from, phase: "result" },
+			);
 		}
+		return changes;
 	}
 
 	private hasMissingGitDependencies(targetDir: string): boolean {
