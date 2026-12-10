@@ -457,6 +457,12 @@ export const SettingsSchema = Type.Object(
 			}),
 		),
 		backgroundToolCalls: Type.Optional(BackgroundToolCallsSettingsSchema),
+		disabledBackgroundToolCalls: Type.Optional(
+			Type.Array(Type.String(), {
+				description:
+					"Exact registered tool names that must stay in the foreground. Cannot be combined with backgroundToolCalls; when neither is set, every callable tool may run in the background.",
+			}),
+		),
 		doubleEscapeAction: Type.Optional(
 			Type.Union([Type.Literal("fork"), Type.Literal("tree"), Type.Literal("none")], {
 				description: "Action for double-escape with an empty editor.",
