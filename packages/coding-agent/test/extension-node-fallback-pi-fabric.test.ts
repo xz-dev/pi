@@ -170,4 +170,62 @@ writeFileSync(process.env.DRIVER_OUTPUT, JSON.stringify(results));
 			}
 		},
 	);
+
+	it.skipIf(!bunAvailable)(
+		"require()s a relative CommonJS hook from an ESM extension entry (ponytail layout)",
+		{ timeout: 60_000 },
+		() => {
+			const tempDir = mkdtempSync(join(tmpdir(), "pi-ponytail-fallback-"));
+			temporaryDirectories.push(tempDir);
+			const extensionDir = join(tempDir, "pi-extension");
+			const hooksDir = join(tempDir, "hooks");
+			mkdirSync(extensionDir);
+			mkdirSync(hooksDir);
+			writeFileSync(join(extensionDir, "package.json"), JSON.stringify({ name: "ponytail-like", type: "module" }));
+			writeFileSync(
+				join(hooksDir, "ponytail-config.js"),
+				"#!/usr/bin/env node\nconst fs = require('fs');\nmodule.exports = { mode: () => 'full', hasFs: typeof fs.existsSync === 'function' };\n",
+			);
+			writeFileSync(
+				join(extensionDir, "index.js"),
+				`import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const config = require("../hooks/ponytail-config.js");
+export default { mode: config.mode(), hasFs: config.hasFs };
+`,
+			);
+			const extensions = join(repositoryRoot, "packages/coding-agent/src/core/extensions");
+			const driverPath = join(tempDir, "driver.ts");
+			const binaryPath = join(tempDir, "driver-bin");
+			const outputPath = join(tempDir, "results.json");
+			writeFileSync(
+				driverPath,
+				`import { writeFileSync } from "node:fs";
+import { createJiti } from ${JSON.stringify(join(repositoryRoot, "node_modules/jiti/lib/jiti-static.mjs"))};
+import { attributeExtensionNodeFallbackEntry, installExtensionNodeFallbackBunPlugin } from ${JSON.stringify(join(extensions, "node-fallback-bun-plugin.ts"))};
+import { runWithExtensionNodeFallbackOwner } from ${JSON.stringify(join(extensions, "node-fallback-owner.ts"))};
+await installExtensionNodeFallbackBunPlugin({
+	createJiti: () => Promise.resolve(createJiti),
+	virtualModules: () => Promise.resolve({}),
+});
+const jiti = createJiti(import.meta.url, { moduleCache: false, fsCache: false, tryNative: false });
+const entry = process.env.FIXTURE_ENTRY as string;
+attributeExtensionNodeFallbackEntry(entry);
+const exposed = await runWithExtensionNodeFallbackOwner({ allowed: true }, () => jiti.import(entry, { default: true }));
+writeFileSync(process.env.DRIVER_OUTPUT as string, JSON.stringify(exposed));
+`,
+			);
+			const build = spawnSync("bun", ["build", "--compile", driverPath, "--outfile", binaryPath], {
+				cwd: repositoryRoot,
+				encoding: "utf8",
+			});
+			expect(build.status, build.stderr).toBe(0);
+			const run = spawnSync(binaryPath, [], {
+				encoding: "utf8",
+				env: { ...process.env, FIXTURE_ENTRY: join(extensionDir, "index.js"), DRIVER_OUTPUT: outputPath },
+			});
+			expect(run.status, `${run.stderr}\n${run.stdout}`).toBe(0);
+			expect(JSON.parse(readFileSync(outputPath, "utf8"))).toEqual({ mode: "full", hasFs: true });
+		},
+	);
 });
