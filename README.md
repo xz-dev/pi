@@ -167,6 +167,8 @@ pi update --extensions  # Packages; dependency refresh requires patch/plugin-dep
 pi update --models      # Pi-managed model catalogs
 ```
 
+`pi update --extensions` lists every refreshed runtime dependency, for npm and Git sources alike, as `<dep> (dependency of <source>) <from> -> <to>`.
+
 Failed eligible operations retry after **3, 6 and 12 seconds**, without repeating
 successful siblings or bypassing verification. See the
 [update guide](docs/updating.md) for retry scope, mirrors, saved preferences,
