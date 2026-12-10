@@ -1,0 +1,1105 @@
+{
+  "generatedAt": "2026-12-10T11:10:15.506Z",
+  "repoSha": "8b66ab2c88bd63a401b333c430df8ead5c2d7d23",
+  "bun": "1.4.5",
+  "node": "v22.24.0",
+  "runtime": "binary",
+  "compileError": "",
+  "loaders": {
+    "jiti": "Current compiled-binary loader: jiti with tryNative off, plus the onResolve/onLoad rewrite plugin.",
+    "bun-native": "Option A: Bun imports the extension. SDK packages are virtual modules. Source is not rewritten."
+  },
+  "startup": {
+    "jiti": {
+      "wallMs": 172,
+      "importMs": 2,
+      "ok": true,
+      "loader": "jiti",
+      "binary": true,
+      "error": ""
+    },
+    "bun-native": {
+      "wallMs": 170,
+      "importMs": 1,
+      "ok": true,
+      "loader": "bun-native",
+      "binary": true,
+      "error": ""
+    }
+  },
+  "cases": [
+    {
+      "id": "fixture-semver-circular",
+      "group": "semver-circular-cjs",
+      "kind": "fixture",
+      "note": "",
+      "source": "/tmp/pi-extension-loader-matrix/fixtures/fixture-semver-circular",
+      "commit": "",
+      "origin": "",
+      "entries": [
+        "/tmp/pi-extension-loader-matrix/fixtures/fixture-semver-circular/index.ts"
+      ],
+      "runs": {
+        "jiti": {
+          "ok": true,
+          "phase": "load",
+          "loader": "jiti",
+          "importMs": 1,
+          "loadMs": 273,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-semver-circular/index.ts",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "satisfies": true,
+            "range": ">=1.2.0"
+          },
+          "wallMs": 447,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "bun-native": {
+          "ok": true,
+          "phase": "load",
+          "loader": "bun-native",
+          "importMs": 2,
+          "loadMs": 81,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-semver-circular/index.ts",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "satisfies": true,
+            "range": ">=1.2.0"
+          },
+          "wallMs": 258,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      }
+    },
+    {
+      "id": "fixture-ponytail",
+      "group": "createRequire-cjs",
+      "kind": "fixture",
+      "note": "",
+      "source": "/tmp/pi-extension-loader-matrix/fixtures/fixture-ponytail/pi-extension",
+      "commit": "",
+      "origin": "",
+      "entries": [
+        "/tmp/pi-extension-loader-matrix/fixtures/fixture-ponytail/pi-extension/index.js"
+      ],
+      "runs": {
+        "jiti": {
+          "ok": true,
+          "phase": "load",
+          "loader": "jiti",
+          "importMs": 1,
+          "loadMs": 139,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-ponytail/pi-extension/index.js",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "mode": "full",
+            "hasFs": true
+          },
+          "wallMs": 310,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "bun-native": {
+          "ok": true,
+          "phase": "load",
+          "loader": "bun-native",
+          "importMs": 1,
+          "loadMs": 75,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-ponytail/pi-extension/index.js",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "mode": "full",
+            "hasFs": true
+          },
+          "wallMs": 245,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      }
+    },
+    {
+      "id": "fixture-cjs-ms",
+      "group": "plain-cjs",
+      "kind": "fixture",
+      "note": "",
+      "source": "/tmp/pi-extension-loader-matrix/fixtures/fixture-cjs-ms",
+      "commit": "",
+      "origin": "",
+      "entries": [
+        "/tmp/pi-extension-loader-matrix/fixtures/fixture-cjs-ms/index.ts"
+      ],
+      "runs": {
+        "jiti": {
+          "ok": true,
+          "phase": "load",
+          "loader": "jiti",
+          "importMs": 1,
+          "loadMs": 152,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-cjs-ms/index.ts",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "shape": "function",
+            "value": 3600000
+          },
+          "wallMs": 322,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "bun-native": {
+          "ok": true,
+          "phase": "load",
+          "loader": "bun-native",
+          "importMs": 1,
+          "loadMs": 75,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-cjs-ms/index.ts",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "shape": "function",
+            "value": 3600000
+          },
+          "wallMs": 246,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      }
+    },
+    {
+      "id": "fixture-cjs-entry",
+      "group": "plain-cjs",
+      "kind": "fixture",
+      "note": "",
+      "source": "/tmp/pi-extension-loader-matrix/fixtures/fixture-cjs-entry",
+      "commit": "",
+      "origin": "",
+      "entries": [
+        "/tmp/pi-extension-loader-matrix/fixtures/fixture-cjs-entry/index.js"
+      ],
+      "runs": {
+        "jiti": {
+          "ok": true,
+          "phase": "load",
+          "loader": "jiti",
+          "importMs": 1,
+          "loadMs": 139,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-cjs-entry/index.js",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "value": 2000
+          },
+          "wallMs": 308,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "bun-native": {
+          "ok": true,
+          "phase": "load",
+          "loader": "bun-native",
+          "importMs": 1,
+          "loadMs": 75,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-cjs-entry/index.js",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "value": 2000
+          },
+          "wallMs": 244,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      }
+    },
+    {
+      "id": "fixture-spawn-node",
+      "group": "spawn-node",
+      "kind": "fixture",
+      "note": "",
+      "source": "/tmp/pi-extension-loader-matrix/fixtures/fixture-spawn-node",
+      "commit": "",
+      "origin": "",
+      "entries": [
+        "/tmp/pi-extension-loader-matrix/fixtures/fixture-spawn-node/index.js"
+      ],
+      "runs": {
+        "jiti": {
+          "ok": true,
+          "phase": "load",
+          "loader": "jiti",
+          "importMs": 1,
+          "loadMs": 196,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-spawn-node/index.js",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "inheritedStatus": 0,
+            "inheritedStdout": "v26.3.0",
+            "inheritedError": null,
+            "scrubbedStatus": 0,
+            "scrubbedStdout": "ok",
+            "scrubbedError": null
+          },
+          "wallMs": 374,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "bun-native": {
+          "ok": true,
+          "phase": "load",
+          "loader": "bun-native",
+          "importMs": 1,
+          "loadMs": 106,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-spawn-node/index.js",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "inheritedStatus": 0,
+            "inheritedStdout": "v26.3.0",
+            "inheritedError": null,
+            "scrubbedStatus": null,
+            "scrubbedStdout": "",
+            "scrubbedError": "ENOENT"
+          },
+          "wallMs": 293,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      }
+    },
+    {
+      "id": "fixture-sdk-virtual",
+      "group": "virtual-sdk",
+      "kind": "fixture",
+      "note": "",
+      "source": "/tmp/pi-extension-loader-matrix/fixtures/fixture-sdk-virtual",
+      "commit": "",
+      "origin": "",
+      "entries": [
+        "/tmp/pi-extension-loader-matrix/fixtures/fixture-sdk-virtual/index.ts"
+      ],
+      "runs": {
+        "jiti": {
+          "ok": true,
+          "phase": "load",
+          "loader": "jiti",
+          "importMs": 2,
+          "loadMs": 146,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-sdk-virtual/index.ts",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "type": "object",
+            "schema": "string"
+          },
+          "wallMs": 374,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "bun-native": {
+          "ok": true,
+          "phase": "load",
+          "loader": "bun-native",
+          "importMs": 1,
+          "loadMs": 77,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-sdk-virtual/index.ts",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "type": "object",
+            "schema": "string"
+          },
+          "wallMs": 248,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      }
+    },
+    {
+      "id": "fixture-exports-minimatch",
+      "group": "package-exports",
+      "kind": "fixture",
+      "note": "minimatch 11 uses conditional exports. Source bun resolves it. A Bun 1.4.5 compiled binary does not, and createRequire fails the same way.",
+      "source": "/tmp/pi-extension-loader-matrix/fixtures/fixture-exports-minimatch",
+      "commit": "",
+      "origin": "",
+      "entries": [
+        "/tmp/pi-extension-loader-matrix/fixtures/fixture-exports-minimatch/src/index.ts"
+      ],
+      "runs": {
+        "jiti": {
+          "ok": true,
+          "phase": "load",
+          "loader": "jiti",
+          "importMs": 2,
+          "loadMs": 324,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-exports-minimatch/src/index.ts",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "ok": true
+          },
+          "wallMs": 498,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "bun-native": {
+          "ok": false,
+          "phase": "load",
+          "loader": "bun-native",
+          "importMs": 2,
+          "loadMs": 76,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-exports-minimatch/src/index.ts",
+              "error": "Failed to load extension: Cannot find package 'minimatch' imported from /tmp/pi-extension-loader-matrix/fixtures/fixture-exports-minimatch/src/index.ts"
+            }
+          ],
+          "extensions": [],
+          "probe": null,
+          "wallMs": 245,
+          "status": 1,
+          "stderr": "",
+          "stdout": ""
+        }
+      }
+    },
+    {
+      "id": "fixture-native-sqlite",
+      "group": "native-addon",
+      "kind": "fixture",
+      "note": "In-process import of better-sqlite3. Bun refuses this addon. A passing run would mean the loader evaluated the native module.",
+      "source": "/tmp/pi-extension-loader-matrix/fixtures/fixture-native-sqlite",
+      "commit": "",
+      "origin": "",
+      "entries": [
+        "/tmp/pi-extension-loader-matrix/fixtures/fixture-native-sqlite/index.ts"
+      ],
+      "runs": {
+        "jiti": {
+          "ok": false,
+          "phase": "load",
+          "loader": "jiti",
+          "importMs": 2,
+          "loadMs": 205,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-native-sqlite/index.ts",
+              "error": "Failed to load extension: ENOENT: no such file or directory, open '/tmp/pi-extension-loader-matrix/fixtures/fixture-native-sqlite/build/better_sqlite3.node.pi-node-fallback.cjs'"
+            }
+          ],
+          "extensions": [],
+          "probe": null,
+          "wallMs": 382,
+          "status": 1,
+          "stderr": "",
+          "stdout": ""
+        },
+        "bun-native": {
+          "ok": false,
+          "phase": "load",
+          "loader": "bun-native",
+          "importMs": 1,
+          "loadMs": 74,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-native-sqlite/index.ts",
+              "error": "Failed to load extension: Cannot find package 'better-sqlite3' imported from /tmp/pi-extension-loader-matrix/fixtures/fixture-native-sqlite/index.ts"
+            }
+          ],
+          "extensions": [],
+          "probe": null,
+          "wallMs": 249,
+          "status": 1,
+          "stderr": "",
+          "stdout": ""
+        }
+      }
+    },
+    {
+      "id": "fixture-native-sqlite-via-node",
+      "group": "native-addon",
+      "kind": "fixture",
+      "note": "Does not import the addon. Spawns system node, which loads better-sqlite3. This is the process-boundary path.",
+      "source": "/tmp/pi-extension-loader-matrix/fixtures/fixture-native-sqlite",
+      "commit": "",
+      "origin": "",
+      "entries": [
+        "/tmp/pi-extension-loader-matrix/fixtures/fixture-native-sqlite/via-node.js"
+      ],
+      "runs": {
+        "jiti": {
+          "ok": true,
+          "phase": "load",
+          "loader": "jiti",
+          "importMs": 1,
+          "loadMs": 192,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-native-sqlite/via-node.js",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "status": 0,
+            "stdout": "1",
+            "stderr": "",
+            "error": null
+          },
+          "wallMs": 365,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "bun-native": {
+          "ok": true,
+          "phase": "load",
+          "loader": "bun-native",
+          "importMs": 2,
+          "loadMs": 132,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/fixtures/fixture-native-sqlite/via-node.js",
+              "tools": [],
+              "commands": [],
+              "handlers": [],
+              "flags": []
+            }
+          ],
+          "probe": {
+            "status": 0,
+            "stdout": "1",
+            "stderr": "",
+            "error": null
+          },
+          "wallMs": 303,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      }
+    },
+    {
+      "id": "openai-api-pi-extension",
+      "group": "semver-circular-cjs",
+      "kind": "git",
+      "note": "",
+      "source": "https://github.com/xz-dev/openai-api-pi-extension.git",
+      "commit": "c76af2de8e7839b0899cd1f89765ff3e7cb00062",
+      "origin": "https://github.com/xz-dev/openai-api-pi-extension.git",
+      "entries": [
+        "/tmp/pi-extension-loader-matrix/checkouts/openai-api-pi-extension/index.ts"
+      ],
+      "runs": {
+        "jiti": {
+          "ok": true,
+          "phase": "load",
+          "loader": "jiti",
+          "importMs": 1,
+          "loadMs": 1176,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/checkouts/openai-api-pi-extension/index.ts",
+              "tools": [],
+              "commands": [
+                "provider-info",
+                "provider-metadata"
+              ],
+              "handlers": [
+                "context",
+                "session_start",
+                "session_shutdown"
+              ],
+              "flags": []
+            }
+          ],
+          "probe": null,
+          "wallMs": 1350,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "bun-native": {
+          "ok": false,
+          "phase": "load",
+          "loader": "bun-native",
+          "importMs": 2,
+          "loadMs": 91,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/checkouts/openai-api-pi-extension/index.ts",
+              "error": "Failed to load extension: Cannot find package 'minimatch' imported from /tmp/pi-extension-loader-matrix/checkouts/openai-api-pi-extension/src/checkpoint-adapter.ts"
+            }
+          ],
+          "extensions": [],
+          "probe": null,
+          "wallMs": 261,
+          "status": 1,
+          "stderr": "",
+          "stdout": ""
+        }
+      }
+    },
+    {
+      "id": "openai-api-extension",
+      "group": "semver-circular-cjs",
+      "kind": "git",
+      "note": "URL requested for the matrix. If GitHub redirects the name, the commit matches openai-api-pi-extension.",
+      "source": "https://github.com/xz-dev/openai-api-extension.git",
+      "commit": "c76af2de8e7839b0899cd1f89765ff3e7cb00062",
+      "origin": "https://github.com/xz-dev/openai-api-extension.git",
+      "entries": [
+        "/tmp/pi-extension-loader-matrix/checkouts/openai-api-extension/index.ts"
+      ],
+      "runs": {
+        "jiti": {
+          "ok": true,
+          "phase": "load",
+          "loader": "jiti",
+          "importMs": 1,
+          "loadMs": 1123,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/checkouts/openai-api-extension/index.ts",
+              "tools": [],
+              "commands": [
+                "provider-info",
+                "provider-metadata"
+              ],
+              "handlers": [
+                "context",
+                "session_start",
+                "session_shutdown"
+              ],
+              "flags": []
+            }
+          ],
+          "probe": null,
+          "wallMs": 1297,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "bun-native": {
+          "ok": false,
+          "phase": "load",
+          "loader": "bun-native",
+          "importMs": 2,
+          "loadMs": 101,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/checkouts/openai-api-extension/index.ts",
+              "error": "Failed to load extension: Cannot find package 'minimatch' imported from /tmp/pi-extension-loader-matrix/checkouts/openai-api-extension/src/checkpoint-adapter.ts"
+            }
+          ],
+          "extensions": [],
+          "probe": null,
+          "wallMs": 268,
+          "status": 1,
+          "stderr": "",
+          "stdout": ""
+        }
+      }
+    },
+    {
+      "id": "pi-hermes-skill-memory",
+      "group": "semver-circular-cjs",
+      "kind": "git",
+      "note": "",
+      "source": "https://github.com/xz-dev/pi-hermes-skill-memory.git",
+      "commit": "ade1e635df8395c288b86df132689422023b0682",
+      "origin": "https://github.com/xz-dev/pi-hermes-skill-memory.git",
+      "entries": [
+        "/tmp/pi-extension-loader-matrix/checkouts/pi-hermes-skill-memory/src/index.ts"
+      ],
+      "runs": {
+        "jiti": {
+          "ok": true,
+          "phase": "load",
+          "loader": "jiti",
+          "importMs": 1,
+          "loadMs": 820,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/checkouts/pi-hermes-skill-memory/src/index.ts",
+              "tools": [
+                "hermes_skill_search",
+                "hermes_skill_view",
+                "hermes_skill_manage"
+              ],
+              "commands": [
+                "hermes-review",
+                "hermes-skills"
+              ],
+              "handlers": [
+                "session_start",
+                "turn_end",
+                "agent_settled",
+                "input",
+                "session_tree",
+                "model_select",
+                "session_before_compact",
+                "session_before_switch",
+                "session_before_fork",
+                "session_shutdown",
+                "before_agent_start"
+              ],
+              "flags": []
+            }
+          ],
+          "probe": null,
+          "wallMs": 995,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "bun-native": {
+          "ok": false,
+          "phase": "load",
+          "loader": "bun-native",
+          "importMs": 2,
+          "loadMs": 83,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/checkouts/pi-hermes-skill-memory/src/index.ts",
+              "error": "Failed to load extension: Cannot find package 'minimatch' imported from /tmp/pi-extension-loader-matrix/checkouts/pi-hermes-skill-memory/src/restore-sources.ts"
+            }
+          ],
+          "extensions": [],
+          "probe": null,
+          "wallMs": 254,
+          "status": 1,
+          "stderr": "",
+          "stdout": ""
+        }
+      }
+    },
+    {
+      "id": "ponytail",
+      "group": "createRequire-cjs",
+      "kind": "git",
+      "note": "",
+      "source": "https://github.com/DietrichGebert/ponytail.git",
+      "commit": "596f168726e3fa14f794cc4c1d7a2bb517f62898",
+      "origin": "https://github.com/DietrichGebert/ponytail.git",
+      "entries": [
+        "/tmp/pi-extension-loader-matrix/checkouts/ponytail/pi-extension/index.js"
+      ],
+      "runs": {
+        "jiti": {
+          "ok": true,
+          "phase": "load",
+          "loader": "jiti",
+          "importMs": 1,
+          "loadMs": 173,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/checkouts/ponytail/pi-extension/index.js",
+              "tools": [],
+              "commands": [
+                "ponytail",
+                "ponytail-review",
+                "ponytail-audit",
+                "ponytail-gain",
+                "ponytail-debt",
+                "ponytail-help"
+              ],
+              "handlers": [
+                "input",
+                "session_start",
+                "session_tree",
+                "session_switch",
+                "session_branch",
+                "agent_start",
+                "agent_end",
+                "before_agent_start"
+              ],
+              "flags": []
+            }
+          ],
+          "probe": null,
+          "wallMs": 344,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "bun-native": {
+          "ok": true,
+          "phase": "load",
+          "loader": "bun-native",
+          "importMs": 1,
+          "loadMs": 73,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/checkouts/ponytail/pi-extension/index.js",
+              "tools": [],
+              "commands": [
+                "ponytail",
+                "ponytail-review",
+                "ponytail-audit",
+                "ponytail-gain",
+                "ponytail-debt",
+                "ponytail-help"
+              ],
+              "handlers": [
+                "input",
+                "session_start",
+                "session_tree",
+                "session_switch",
+                "session_branch",
+                "agent_start",
+                "agent_end",
+                "before_agent_start"
+              ],
+              "flags": []
+            }
+          ],
+          "probe": null,
+          "wallMs": 243,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      }
+    },
+    {
+      "id": "pi-notify",
+      "group": "popular",
+      "kind": "git",
+      "note": "",
+      "source": "https://github.com/ferologics/pi-notify.git",
+      "commit": "fa156fec70bee0f11fe3a407d5183ee98b56b783",
+      "origin": "https://github.com/ferologics/pi-notify.git",
+      "entries": [
+        "/tmp/pi-extension-loader-matrix/checkouts/pi-notify/index.ts"
+      ],
+      "runs": {
+        "jiti": {
+          "ok": true,
+          "phase": "load",
+          "loader": "jiti",
+          "importMs": 1,
+          "loadMs": 152,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/checkouts/pi-notify/index.ts",
+              "tools": [],
+              "commands": [],
+              "handlers": [
+                "agent_settled"
+              ],
+              "flags": []
+            }
+          ],
+          "probe": null,
+          "wallMs": 322,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "bun-native": {
+          "ok": true,
+          "phase": "load",
+          "loader": "bun-native",
+          "importMs": 1,
+          "loadMs": 75,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/checkouts/pi-notify/index.ts",
+              "tools": [],
+              "commands": [],
+              "handlers": [
+                "agent_settled"
+              ],
+              "flags": []
+            }
+          ],
+          "probe": null,
+          "wallMs": 244,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      }
+    },
+    {
+      "id": "pi-intercom",
+      "group": "spawn-node",
+      "kind": "git",
+      "note": "Loads the extension only. A broker that stays running is bounded by the probe timeout.",
+      "source": "https://github.com/nicobailon/pi-intercom.git",
+      "commit": "918f9735e823354ade0476bf952c11cab8d8125d",
+      "origin": "https://github.com/nicobailon/pi-intercom.git",
+      "entries": [
+        "/tmp/pi-extension-loader-matrix/checkouts/pi-intercom/index.ts"
+      ],
+      "runs": {
+        "jiti": {
+          "ok": true,
+          "phase": "load",
+          "loader": "jiti",
+          "importMs": 1,
+          "loadMs": 532,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/checkouts/pi-intercom/index.ts",
+              "tools": [
+                "intercom"
+              ],
+              "commands": [
+                "intercom",
+                "intercom-id",
+                "intercom-pool",
+                "alias",
+                "handover"
+              ],
+              "handlers": [
+                "session_start",
+                "session_shutdown",
+                "turn_end",
+                "agent_start",
+                "tool_execution_start",
+                "tool_execution_end",
+                "agent_end",
+                "turn_start",
+                "model_select",
+                "tool_result"
+              ],
+              "flags": []
+            }
+          ],
+          "probe": null,
+          "wallMs": 706,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        },
+        "bun-native": {
+          "ok": true,
+          "phase": "load",
+          "loader": "bun-native",
+          "importMs": 1,
+          "loadMs": 80,
+          "bun": "1.4.5",
+          "binary": true,
+          "errors": [],
+          "extensions": [
+            {
+              "path": "/tmp/pi-extension-loader-matrix/checkouts/pi-intercom/index.ts",
+              "tools": [
+                "intercom"
+              ],
+              "commands": [
+                "intercom",
+                "intercom-id",
+                "intercom-pool",
+                "alias",
+                "handover"
+              ],
+              "handlers": [
+                "session_start",
+                "session_shutdown",
+                "turn_end",
+                "agent_start",
+                "tool_execution_start",
+                "tool_execution_end",
+                "agent_end",
+                "turn_start",
+                "model_select",
+                "tool_result"
+              ],
+              "flags": []
+            }
+          ],
+          "probe": null,
+          "wallMs": 251,
+          "status": 0,
+          "stderr": "",
+          "stdout": ""
+        }
+      }
+    }
+  ]
+}
