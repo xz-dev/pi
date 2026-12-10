@@ -96,7 +96,7 @@ CLI tool options override this setting for one invocation. `--tools` with only `
 | `compaction.enabled` | boolean | `true` | Enable automatic compaction. |
 | `compaction.reserveTokens` | number | `16384` | Free context tokens below which automatic compaction starts. |
 | `compaction.keepRecentTokens` | number | `20000` | Recent tokens retained without summarization. |
-| `compaction.background` | boolean | `false` | Summarize ahead of the threshold while the agent keeps working. Requires `compaction.enabled`. |
+| `compaction.background` | boolean | `true` | Summarize ahead of the threshold while the agent keeps working. Requires `compaction.enabled`. |
 | `compaction.backgroundStartRatio` | number | `0.85` | Earliest-start guard for background summarization, as a fraction of `contextWindow - reserveTokens`; greater than 0 and less than 1. The actual start point is `threshold - min(32768, (1 - ratio) * threshold)`. |
 | `compaction.modelOverrides` | object | None | Per-model token settings keyed by exact `provider/modelId`. |
 
@@ -130,8 +130,8 @@ See [Compaction Reference](compaction.md) for trigger, summarization, and valida
 | `showHardwareCursor` | boolean | `false` | Use the terminal cursor instead of Pi's drawn cursor. Pi still positions it for input methods. |
 | `terminal.showImages` | boolean | `true` | Display inline images when supported. |
 | `terminal.imageWidthCells` | number | `60` | Preferred inline image width in terminal cells. |
-| `terminal.clearOnShrink` | boolean | `false` | Clear empty rows when rendered content shrinks. When unset, `PI_CLEAR_ON_SHRINK=1` enables it. |
-| `terminal.showTerminalProgress` | boolean | `false` | Show OSC 9;4 progress in the terminal tab. |
+| `terminal.clearOnShrink` | boolean | `true` | Clear empty rows when rendered content shrinks. Set `false` to disable. |
+| `terminal.showTerminalProgress` | boolean | `true` | Show OSC 9;4 progress in the terminal tab. |
 | `terminal.hyperlinks` | `boolean \| "auto"` | `"auto"` | Override OSC 8 hyperlink detection. |
 | `terminal.images` | `"kitty" \| "iterm2" \| "auto" \| false` | `"auto"` | Override inline-image protocol detection. |
 | `terminal.trueColor` | `boolean \| "auto"` | `"auto"` | Override true-color detection. |
@@ -230,7 +230,9 @@ Resource paths in user settings resolve from the agent directory. Paths in proje
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
-| `packages` | array | `[]` | npm, git, or local Pi package sources. See [Pi Packages](packages.md). |
+| `packages` | array | `[]` | Explicit npm, git, or local Pi package sources. These override distribution packages with the same identity. See [Pi Packages](packages.md). |
+| `enableBuiltinPackages` | boolean | `false` | Personal settings only. Enable all packages from the distribution template. Explicit packages and built-in extensions remain enabled either way. |
+| `disabledPackages` | `string[]` | `[]` | Personal settings only. Blocks distribution package sources without affecting explicit installs. |
 | `extensions` | `string[]` | `[]` | Extension files or directories. |
 | `skills` | `string[]` | `[]` | Skill files or directories. |
 | `prompts` | `string[]` | `[]` | Prompt-template files or directories. |

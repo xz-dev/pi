@@ -1050,15 +1050,21 @@ export class DefaultPackageManager implements PackageManager {
 		const currentPackages = currentSettings.packages ?? [];
 		const nextPackages = currentPackages.filter((existing) => !this.packageSourcesMatch(existing, source, scope));
 		const changed = nextPackages.length !== currentPackages.length;
-		if (!changed) {
-			return false;
-		}
 		if (scope === "project") {
-			this.settingsManager.setProjectPackages(nextPackages);
-		} else {
-			this.settingsManager.setPackages(nextPackages);
+			if (changed) this.settingsManager.setProjectPackages(nextPackages);
+			return changed;
 		}
-		return true;
+
+		const distributionPackage = this.settingsManager.distributionPackages.find((pkg) =>
+			this.packageSourcesMatch(pkg, source, "user"),
+		);
+		const disabled = currentSettings.disabledPackages ?? [];
+		const nextDisabled =
+			distributionPackage !== undefined && !disabled.some((pkg) => this.packageSourcesMatch(pkg, source, "user"))
+				? [...disabled, this.getPackageSourceString(distributionPackage)]
+				: undefined;
+		if (changed || nextDisabled) this.settingsManager.setPackages(changed ? nextPackages : undefined, nextDisabled);
+		return changed || distributionPackage !== undefined;
 	}
 
 	getInstalledPath(source: string, scope: "user" | "project"): string | undefined {
@@ -1116,6 +1122,28 @@ export class DefaultPackageManager implements PackageManager {
 		}
 	}
 
+	private getUserPackages(settings = this.settingsManager.getGlobalSettings()): readonly PackageSource[] {
+		const configured = settings.packages ?? [];
+		const distribution = this.settingsManager.distributionPackages;
+		if (distribution.length === 0 || !this.settingsManager.getEnableBuiltinPackages()) return configured;
+
+		const excluded = new Set(
+			configured.map((pkg) => this.getPackageIdentity(this.getPackageSourceString(pkg), "user")),
+		);
+		// Settings files are not validated when read.
+		if (Array.isArray(settings.disabledPackages)) {
+			for (const source of settings.disabledPackages) {
+				if (typeof source === "string") excluded.add(this.getPackageIdentity(source, "user"));
+			}
+		}
+		return [
+			...configured,
+			...distribution.filter(
+				(pkg) => !excluded.has(this.getPackageIdentity(this.getPackageSourceString(pkg), "user")),
+			),
+		];
+	}
+
 	async resolve(onMissing?: (source: string) => Promise<MissingSourceAction>): Promise<ResolvedPaths> {
 		const accumulator = this.createAccumulator();
 		const globalSettings = this.settingsManager.getGlobalSettings();
@@ -1126,7 +1154,7 @@ export class DefaultPackageManager implements PackageManager {
 		for (const pkg of projectSettings.packages ?? []) {
 			allPackages.push({ pkg, scope: "project" });
 		}
-		for (const pkg of globalSettings.packages ?? []) {
+		for (const pkg of this.getUserPackages(globalSettings)) {
 			allPackages.push({ pkg, scope: "user" });
 		}
 
@@ -1215,11 +1243,10 @@ export class DefaultPackageManager implements PackageManager {
 	}
 
 	listConfiguredPackages(): ConfiguredPackage[] {
-		const globalSettings = this.settingsManager.getGlobalSettings();
 		const projectSettings = this.settingsManager.getProjectSettings();
 		const configuredPackages: ConfiguredPackage[] = [];
 
-		for (const pkg of globalSettings.packages ?? []) {
+		for (const pkg of this.getUserPackages()) {
 			const source = typeof pkg === "string" ? pkg : pkg.source;
 			configuredPackages.push({
 				source,
@@ -1298,6 +1325,7 @@ export class DefaultPackageManager implements PackageManager {
 
 	async update(source?: string): Promise<void> {
 		const globalSettings = this.settingsManager.getGlobalSettings();
+		globalSettings.packages = [...this.getUserPackages(globalSettings)];
 		const projectSettings = this.settingsManager.getProjectSettings();
 		const identity = source ? this.getPackageIdentity(source) : undefined;
 		let matched = false;
@@ -2098,13 +2126,12 @@ export class DefaultPackageManager implements PackageManager {
 			return [];
 		}
 
-		const globalSettings = this.settingsManager.getGlobalSettings();
 		const projectSettings = this.settingsManager.getProjectSettings();
 		const allPackages: Array<{ pkg: PackageSource; scope: SourceScope }> = [];
 		for (const pkg of projectSettings.packages ?? []) {
 			allPackages.push({ pkg, scope: "project" });
 		}
-		for (const pkg of globalSettings.packages ?? []) {
+		for (const pkg of this.getUserPackages()) {
 			allPackages.push({ pkg, scope: "user" });
 		}
 
