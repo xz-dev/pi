@@ -1229,11 +1229,13 @@ export async function handlePackageCommand(
 
 	// Update result events describe a changed package, e.g. "npm:foo 1.2.0 -> 1.3.0".
 	const updatedPackages: string[] = [];
+	const updatedDependencies: string[] = [];
 	// Progress messages are warnings, e.g. npm reinstalled the old version from stale registry metadata.
 	let warningCount = 0;
 	packageManager.setProgressCallback((event) => {
 		if (event.type === "result" && event.action === "update" && event.message) {
-			updatedPackages.push(event.message);
+			if (event.subject === "dependency") updatedDependencies.push(event.message);
+			else updatedPackages.push(event.message);
 		} else if (event.type === "start") {
 			process.stdout.write(chalk.dim(`${event.message}\n`));
 		} else if (event.type === "progress" && event.message) {
@@ -1309,7 +1311,7 @@ export async function handlePackageCommand(
 					// Only claim "up to date" when the update actually checked and nothing warned.
 					if (isOfflineModeEnabled()) {
 						console.log(chalk.yellow("Skipped package updates (offline mode)"));
-					} else if (updatedPackages.length === 0 && warningCount > 0) {
+					} else if (updatedPackages.length === 0 && updatedDependencies.length === 0 && warningCount > 0) {
 						console.log(
 							chalk.yellow(
 								updateSource
@@ -1317,16 +1319,23 @@ export async function handlePackageCommand(
 									: "No packages were updated, see the warnings above",
 							),
 						);
-					} else if (updatedPackages.length === 0) {
+					} else if (updatedPackages.length === 0 && updatedDependencies.length === 0) {
 						console.log(
 							chalk.green(
 								updateSource ? `${updateSource} is already up to date` : "Packages are already up to date",
 							),
 						);
 					} else {
-						const count = updatedPackages.length;
-						console.log(chalk.green(`Updated ${count} package${count === 1 ? "" : "s"}:`));
-						for (const message of updatedPackages) {
+						const packageCount = updatedPackages.length;
+						const dependencyCount = updatedDependencies.length;
+						const summary =
+							packageCount > 0 && dependencyCount > 0
+								? `Updated ${packageCount} package${packageCount === 1 ? "" : "s"} and ${dependencyCount} dependency${dependencyCount === 1 ? "" : "s"}:`
+								: packageCount > 0
+									? `Updated ${packageCount} package${packageCount === 1 ? "" : "s"}:`
+									: `Updated ${dependencyCount} dependency${dependencyCount === 1 ? "" : "s"}:`;
+						console.log(chalk.green(summary));
+						for (const message of [...updatedPackages, ...updatedDependencies]) {
 							console.log(`  ${message}`);
 						}
 					}
