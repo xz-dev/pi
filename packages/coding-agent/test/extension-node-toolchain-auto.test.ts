@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
@@ -251,6 +251,59 @@ exit 0
 		expect(result.stdout.trim()).toBe("system-npm");
 		expect(result.stderr).not.toContain("bun-ran");
 	});
+
+	it.skipIf(process.platform === "win32")(
+		"stops the real toolchain child when the supervisor is terminated",
+		async () => {
+			// Regression: a pi-fabric daemon rerun on managed Node outlived the supervisor's SIGTERM and
+			// kept the caller's pipes open, so the caller never saw "close".
+			const root = tempDir();
+			const project = join(root, "app");
+			const bin = join(root, "bin");
+			mkdirSync(project);
+			mkdirSync(bin);
+			writeFileSync(join(project, "package.json"), '{"name":"app"}\n');
+			const cache = join(root, "cache.json");
+			writeAutoCache(cache, `npm:${project}`, { mtimeMs: packageJsonMtime(project) ?? 0, runtime: "system" });
+			const pidFile = join(root, "npm.pid");
+			writeFileSync(join(bin, "node"), "#!/bin/sh\nexit 0\n");
+			writeFileSync(join(bin, "npm"), `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 30\n`);
+			chmodSync(join(bin, "node"), 0o755);
+			chmodSync(join(bin, "npm"), 0o755);
+			const supervisor = join(root, "auto-supervisor.mjs");
+			writeFileSync(supervisor, autoSupervisorSource());
+			const child = spawn(process.execPath, [supervisor, "npm", "install"], {
+				cwd: project,
+				stdio: ["pipe", "pipe", "pipe"],
+				env: {
+					...process.env,
+					PATH: `${bin}:${process.env.PATH ?? ""}`,
+					PI_EXTENSION_NODE_TOOLCHAIN_SHIM_DIR: join(root, "missing-shim"),
+					PI_EXTENSION_NODE_TOOLCHAIN_CACHE: cache,
+					PI_EXTENSION_NODE_BUNDLED_EXEC: join(root, "missing-bundled"),
+					PI_EXTENSION_NODE_PRELOAD: "data:text/javascript,void%200",
+				},
+			});
+			child.stdin.end();
+			const closed = new Promise<void>((resolveClosed) => child.once("close", () => resolveClosed()));
+			const deadline = Date.now() + 10_000;
+			while (!existsSync(pidFile) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+			const pid = Number(readFileSync(pidFile, "utf8").trim());
+			child.kill("SIGTERM");
+			await closed;
+			const alive = () => {
+				try {
+					process.kill(pid, 0);
+					return true;
+				} catch {
+					return false;
+				}
+			};
+			const stopDeadline = Date.now() + 5_000;
+			while (alive() && Date.now() < stopDeadline) await new Promise((r) => setTimeout(r, 25));
+			expect(alive()).toBe(false);
+		},
+	);
 
 	it("does not rerun a normal non-zero npm failure", () => {
 		const root = tempDir();
