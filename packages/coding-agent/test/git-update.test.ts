@@ -226,6 +226,37 @@ describe("DefaultPackageManager git update", () => {
 		expect(updated).toEqual([`${gitSource} ${oldCommit.slice(0, 7)} -> ${newCommit.slice(0, 7)}`]);
 	});
 
+	it("reports runtime dependencies that a git source refresh updated", async () => {
+		// Regression: a git source with a generated bun.lock had ws refreshed from 8.18.0 to
+		// 8.23.2, but the CLI said "Packages are already up to date".
+		setupRemoteAndInstall();
+		const writeDependency = (name: string, version: string) => {
+			mkdirSync(join(installedDir, "node_modules", name), { recursive: true });
+			writeFileSync(join(installedDir, "node_modules", name, "package.json"), JSON.stringify({ name, version }));
+		};
+		writeDependency("ws", "8.18.0");
+		writeDependency("yaml", "2.9.1");
+		vi.spyOn(packageManager as unknown as GitDependencyUpdateInternals, "getGitDependencyUpdates").mockResolvedValue([
+			"ws",
+			"yaml",
+		]);
+		vi.spyOn(
+			packageManager as unknown as GitDependencyUpdateInternals,
+			"refreshRuntimeDependencies",
+		).mockImplementation(async () => writeDependency("ws", "8.23.2"));
+		const results: Array<{ subject?: string; message?: string }> = [];
+		const progress: string[] = [];
+		packageManager.setProgressCallback((event) => {
+			if (event.type === "result") results.push({ subject: event.subject, message: event.message });
+			if (event.type === "progress" && event.message) progress.push(event.message);
+		});
+
+		await packageManager.update();
+
+		expect(results).toEqual([{ subject: "dependency", message: `ws (dependency of ${gitSource}) 8.18.0 -> 8.23.2` }]);
+		expect(progress).toContain(`yaml (dependency of ${gitSource}) is still 2.9.1 after update`);
+	});
+
 	describe("git clean failures", () => {
 		// https://github.com/earendil-works/pi/issues/11597
 		it("should install dependencies and retry the clean later when git clean fails", async () => {
