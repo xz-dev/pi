@@ -70,7 +70,10 @@ describe("builtin providers", () => {
 			expect(list.length).toBeGreaterThan(0);
 			expect(list.every((m) => m.provider === provider.id)).toBe(true);
 		}
-		expect(getBuiltinModel("radius", "balanced")).toMatchObject({
+		const radiusModels = getBuiltinModels("radius");
+		expect(radiusModels.length).toBeGreaterThan(0);
+		// The public Radius catalog is fetched when models are generated. A pinned id such as "balanced" is not stable.
+		expect(radiusModels[0]).toMatchObject({
 			api: "pi-messages",
 			provider: "radius",
 		});

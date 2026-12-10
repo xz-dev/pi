@@ -45,10 +45,10 @@ afterEach(() => {
 describe("Radius provider catalogs", () => {
 	it("ships a static public catalog for the default gateway", () => {
 		const provider = radiusProvider();
-		expect(provider.getModels().length).toBeGreaterThan(0);
-		expect(provider.getModels()).toContainEqual(
-			expect.objectContaining({ id: "balanced", provider: "radius", api: "pi-messages" }),
-		);
+		const models = provider.getModels();
+		expect(models.length).toBeGreaterThan(0);
+		// The public Radius catalog is fetched when models are generated. Ids such as "balanced" come and go.
+		expect(models.every((model) => model.provider === "radius" && model.api === "pi-messages")).toBe(true);
 	});
 
 	it("does not apply the public Radius catalog to custom gateways", () => {
