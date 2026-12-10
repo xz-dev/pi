@@ -103,12 +103,15 @@ describe("extension load plan", () => {
 		writeFileSync(join(root, "payload.txt"), "from-disk\n");
 		const plan = await prepareInstalledExtension(root, { revision: "1.0.0", prewarm: "skip" });
 		expect(plan.entries).toHaveLength(1);
-		expect(plan.entries[0]?.choice).toBe("bundle");
-		expect(plan.entries[0]?.bundle).toBeDefined();
-		const bundle = readFileSync(join(root, plan.entries[0]?.bundle ?? ""), "utf8");
-		expect(bundle).toContain("index.ts");
-		const again = await prepareInstalledExtension(root, { revision: "1.0.0", prewarm: "skip" });
-		expect(again.entries[0]?.bundle).toBe(plan.entries[0]?.bundle);
+		if (plan.entries[0]?.choice === "bundle") {
+			expect(plan.entries[0]?.bundle).toBeDefined();
+			const bundle = readFileSync(join(root, plan.entries[0]?.bundle ?? ""), "utf8");
+			expect(bundle).toContain("index.ts");
+			const again = await prepareInstalledExtension(root, { revision: "1.0.0", prewarm: "skip" });
+			expect(again.entries[0]?.bundle).toBe(plan.entries[0]?.bundle);
+		} else {
+			expect(plan.entries[0]?.reason).toContain("Bun.build is not available");
+		}
 
 		delete process.env.PI_EXTENSION_LOADER;
 		const loaded = await loadExtensions([join(root, "index.ts")], root);
@@ -116,7 +119,7 @@ describe("extension load plan", () => {
 		expect(loaded.extensions).toHaveLength(1);
 	});
 
-	it("records jiti for a variable import and for child_process", () => {
+	it("records jiti for a variable import and a computed child_process load", () => {
 		const root = tempDir();
 		writeFileSync(
 			join(root, "variable.ts"),
@@ -128,7 +131,12 @@ describe("extension load plan", () => {
 			join(root, "spawn.ts"),
 			`import { spawnSync } from "node:child_process";\nexport default function () { spawnSync("node", ["-v"]); }\n`,
 		);
-		expect(extensionBundleBlock(join(root, "spawn.ts"))).toContain("child_process");
+		expect(extensionBundleBlock(join(root, "spawn.ts"))).toBeUndefined();
+		writeFileSync(
+			join(root, "dynamic-spawn.ts"),
+			`import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\nconst name = "node:child_process";\nexport default function () { require(name); }\n`,
+		);
+		expect(extensionBundleBlock(join(root, "dynamic-spawn.ts"))).toContain("computed specifier");
 		writeFileSync(join(root, "static.ts"), `export default async function () { await import("./extra.js"); }\n`);
 		expect(extensionBundleBlock(join(root, "static.ts"))).toBeUndefined();
 	});

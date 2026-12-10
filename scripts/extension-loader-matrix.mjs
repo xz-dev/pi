@@ -980,7 +980,7 @@ async function main() {
 			jiti: "Current compiled-binary loader: jiti with tryNative off, plus the onResolve/onLoad rewrite plugin.",
 			"bun-native": "Option A: Bun imports the extension. SDK packages are virtual modules. Source is not rewritten.",
 			prebundle:
-				"Install plan: esbuild bundle when the extension's own source can be bundled, otherwise jiti. Runtime loads the recorded choice and falls back to jiti if the bundle throws.",
+				"Install plan: Bun.build when the extension's own source can be bundled, otherwise jiti. Static child_process imports are mapped to the fallback module. Runtime loads the recorded choice and falls back to jiti if the bundle throws.",
 		},
 		startup,
 		reload,

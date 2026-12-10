@@ -34,6 +34,7 @@ import { findExtensionLoadPlan, noteExtensionLoad } from "./extension-load-plan.
 import {
 	attributeExtensionNodeFallbackEntry,
 	installExtensionNodeFallbackBunPlugin,
+	registerExtensionNodeFallbackVirtualModules,
 } from "./node-fallback-bun-plugin.ts";
 import {
 	bindExtensionNodeFallbackCallback,
@@ -701,6 +702,8 @@ async function loadWithBunNative(
 		throw new Error("PI_EXTENSION_LOADER=bun-native requires the Bun runtime");
 	}
 	// Loaded only on this path so Node keeps deferring jiti and the virtual-module graph.
+	// Bundles import the same fallback module objects jiti's rewrite selects.
+	registerExtensionNodeFallbackVirtualModules();
 	const nativeLoader = await import("./bun-native-loader.ts");
 	const factory = await nativeLoader.loadWithBunNativeExtensionLoader(extensionPath, owner);
 	if (typeof factory !== "function") return undefined;

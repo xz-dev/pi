@@ -59,8 +59,16 @@ function hasVariableImport(source: string): boolean {
 	return /\bimport\s*\(\s*[^"'`\s]/.test(source);
 }
 
-function importsChildProcess(source: string): boolean {
-	return /["'](?:node:)?child_process["']/.test(source);
+function hasDynamicChildProcess(source: string): boolean {
+	const withoutStatic = source
+		.replace(/\bfrom\s*["'](?:node:)?child_process["']/g, "")
+		.replace(/\bimport\s*["'](?:node:)?child_process["']/g, "")
+		.replace(/\brequire\(\s*["'](?:node:)?child_process["']\s*\)/g, "")
+		.replace(/\bimport\(\s*["'](?:node:)?child_process["']\s*\)/g, "")
+		.replace(/\bfrom\s*["'](?:node:)?module["']/g, "")
+		.replace(/\bimport\s*["'](?:node:)?module["']/g, "")
+		.replace(/\brequire\(\s*["'](?:node:)?module["']\s*\)/g, "");
+	return /["'](?:node:)?child_process["']/.test(withoutStatic);
 }
 
 function isRelativeSpecifier(specifier: string): boolean {
@@ -96,7 +104,7 @@ export function extensionBundleBlock(entry: string): string | undefined {
 	const pending = [entry];
 	const seen = new Set<string>();
 	let variableImport = false;
-	let childProcess = false;
+	let dynamicChildProcess = false;
 	while (pending.length > 0) {
 		const filename = pending.pop();
 		if (filename === undefined || seen.has(filename) || isDependencyPath(filename)) continue;
@@ -108,7 +116,7 @@ export function extensionBundleBlock(entry: string): string | undefined {
 			continue;
 		}
 		if (hasVariableImport(source)) variableImport = true;
-		if (importsChildProcess(source)) childProcess = true;
+		if (hasDynamicChildProcess(source)) dynamicChildProcess = true;
 		for (const specifier of extensionSourceSpecifiers(source)) {
 			if (!isRelativeSpecifier(specifier)) continue;
 			const next = resolveLocalFile(filename, specifier);
@@ -117,7 +125,7 @@ export function extensionBundleBlock(entry: string): string | undefined {
 	}
 	const reasons: string[] = [];
 	if (variableImport) reasons.push("variable import() in the extension's own source");
-	if (childProcess) reasons.push("extension source imports child_process");
+	if (dynamicChildProcess) reasons.push("extension source loads child_process from a computed specifier");
 	return reasons.length > 0 ? reasons.join("; ") : undefined;
 }
 
@@ -179,7 +187,7 @@ function bundlesExist(root: string, plan: ExtensionLoadPlan): boolean {
 
 function planIsCurrent(root: string, plan: ExtensionLoadPlan, revision: string | undefined): boolean {
 	if (!revision || plan.revision !== revision) return false;
-	if (plan.entries.some((entry) => entry.reason.startsWith("esbuild is not available"))) return false;
+	if (plan.entries.some((entry) => entry.reason.startsWith("Bun.build is not available"))) return false;
 	return bundlesExist(root, plan);
 }
 

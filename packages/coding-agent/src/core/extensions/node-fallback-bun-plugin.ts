@@ -55,6 +55,7 @@ const FALLBACK_MODULE_MARK = ".pi-node-fallback.";
 const NATIVE_MODULE_MARK_PATTERN = /\.pi-node-fallback\.[cm]?js$/i;
 const NATIVE_MODULE_EXTENSION_PATTERN = /\.[cm]?js$/i;
 
+let modulesRegistered = false;
 let installed = false;
 let installing: Promise<boolean> | undefined;
 let fallbackJitiPromise: Promise<ReturnType<typeof createJiti>> | undefined;
@@ -190,6 +191,29 @@ function requirePreparedJiti(): ReturnType<typeof createJiti> {
 }
 
 /**
+ * Bind the child_process and module fallback objects. A bundle imports these names;
+ * jiti reaches the same objects through its rewrite. The onResolve hook is separate.
+ */
+export function registerExtensionNodeFallbackVirtualModules(): void {
+	if (modulesRegistered) return;
+	if (typeof Bun === "undefined" || typeof Bun.plugin !== "function") return;
+	modulesRegistered = true;
+	Bun.plugin({
+		name: "pi-extension-node-fallback-modules",
+		setup(builder) {
+			builder.module(EXTENSION_NODE_FALLBACK_CHILD_PROCESS_MODULE, () => ({
+				exports: extensionNodeFallbackChildProcess,
+				loader: "object",
+			}));
+			builder.module(EXTENSION_NODE_FALLBACK_MODULE_MODULE, () => ({
+				exports: extensionNodeFallbackModule as unknown as Record<string, unknown>,
+				loader: "object",
+			}));
+		},
+	});
+}
+
+/**
  * Install Bun's public module hook once. The CommonJS loader is synchronous: Bun rejects
  * `require()` of a module whose onLoad returned a promise. Attribution comes from the extension
  * owner active when resolution starts, or from an importer already attributed to that load.
@@ -209,19 +233,12 @@ async function installPreparedPlugin(dependencies: ExtensionNodeFallbackBunPlugi
 	preparedJiti = await fallbackJiti(dependencies);
 	if (installed) return true;
 	installed = true;
+	registerExtensionNodeFallbackVirtualModules();
 	Bun.plugin({
 		name: "pi-extension-node-fallback",
 		setup(builder) {
 			const hooked = new Set<string>();
 			let resolving = false;
-			builder.module(EXTENSION_NODE_FALLBACK_CHILD_PROCESS_MODULE, () => ({
-				exports: extensionNodeFallbackChildProcess,
-				loader: "object",
-			}));
-			builder.module(EXTENSION_NODE_FALLBACK_MODULE_MODULE, () => ({
-				exports: extensionNodeFallbackModule as unknown as Record<string, unknown>,
-				loader: "object",
-			}));
 			builder.onResolve({ filter: /.*/ }, (args) => {
 				if (resolving || NATIVE_MODULE_MARK_PATTERN.test(args.path)) return undefined;
 				if (isNativeAddonProbe(args.path)) return undefined;
