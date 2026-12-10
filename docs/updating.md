@@ -108,6 +108,11 @@ zero:
 - `Could not verify whether dependency fake-dep ...` means Pi could not prove
   ownership or the solver result, so it did not claim success.
 
+Git sources report the same lines for their direct runtime dependencies, for
+example `ws (dependency of git:github.com/xz-dev/openai-api-extension) 8.18.0 -> 8.23.2`
+after a refresh of a Pi-generated (untracked) `bun.lock`. Older builds refreshed
+those dependencies but still printed `Packages are already up to date`.
+
 A summary such as `Updated 1 package and 2 dependencies` counts package bodies
 and dependencies separately. A partial dependency update reports the
 dependencies that changed and warns for those that did not. Do not delete or
