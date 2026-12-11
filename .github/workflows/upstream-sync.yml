@@ -81,6 +81,7 @@ jobs:
             +refs/heads/patch/codex-websocket-recovery:refs/remotes/origin/patch/codex-websocket-recovery \
             +refs/heads/patch/responses-websocket-transport:refs/remotes/origin/patch/responses-websocket-transport \
             +refs/heads/patch/request-compression:refs/remotes/origin/patch/request-compression \
+            +refs/heads/patch/llama-compression-probe:refs/remotes/origin/patch/llama-compression-probe \
             +refs/heads/patch/provider-transport-indicator:refs/remotes/origin/patch/provider-transport-indicator \
             +refs/heads/patch/model-selector-refresh-selection:refs/remotes/origin/patch/model-selector-refresh-selection \
             +refs/heads/patch/ai-drop-empty-messages:refs/remotes/origin/patch/ai-drop-empty-messages \
@@ -158,6 +159,7 @@ jobs:
             codex-websocket-recovery \
             responses-websocket-transport \
             request-compression \
+            llama-compression-probe \
             provider-transport-indicator \
             model-selector-refresh-selection \
             ai-drop-empty-messages \
