@@ -9,8 +9,10 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import chalk from "chalk";
 import { APP_NAME, CONFIG_DIR_NAME } from "../../config.ts";
+import { allowsMcpNodeFallback } from "../../core/extension-node-fallback-policy.ts";
 import { validateMcpServerConfig } from "../../core/mcp-servers.ts";
 import { ModelRuntime } from "../../core/model-runtime.ts";
+import { SettingsManager } from "../../core/settings-manager.ts";
 import { ProjectTrustStore } from "../../core/trust-manager.ts";
 import { openBrowser } from "../../utils/open-browser.ts";
 import { questionTerminal } from "../../utils/terminal-question.ts";
@@ -22,6 +24,7 @@ import {
 	type McpServerEntry,
 	removeMcpServerConfig,
 } from "./config.ts";
+import { type McpLaunchEntry, mcpLaunchEntry } from "./launch.ts";
 import {
 	createDefaultTransport,
 	McpOAuthCredentialStore,
@@ -127,7 +130,7 @@ function getAuthProvider(entry: McpServerEntry): string | undefined {
 }
 
 function createConnection(
-	entry: McpServerEntry,
+	entry: McpLaunchEntry,
 	options: McpCommandOptions,
 	credentials: McpOAuthCredentialStore,
 	providerToken: (provider: string) => Promise<string | undefined>,
@@ -254,7 +257,19 @@ export async function runMcpCommand(args: string[], options: McpCommandOptions):
 				error(`Usage: ${APP_NAME} mcp list [--json]\n${HELP_HINT}`);
 				return 1;
 			}
-			return list(loaded, parsed.values.has("json"), untrustedNote, options, credentials, providerToken, log);
+			const exclusions = SettingsManager.create(options.cwd, options.agentDir, {
+				projectTrusted,
+			}).getExtensionNodeFallbackExclude();
+			return list(
+				loaded,
+				parsed.values.has("json"),
+				untrustedNote,
+				options,
+				credentials,
+				providerToken,
+				log,
+				exclusions,
+			);
 		}
 		case "login":
 		case "logout": {
@@ -515,6 +530,7 @@ async function list(
 	credentials: McpOAuthCredentialStore,
 	providerToken: (provider: string) => Promise<string | undefined>,
 	log: (line: string) => void,
+	exclusions: readonly string[],
 ): Promise<number> {
 	const reports = await Promise.all(
 		loaded.servers.map(async (entry): Promise<ServerReport> => {
@@ -532,7 +548,12 @@ async function list(
 				tools: [],
 			};
 			if (!report.enabled) return report;
-			const connection = createConnection(entry, options, credentials, providerToken);
+			const connection = createConnection(
+				mcpLaunchEntry(entry, (name) => allowsMcpNodeFallback(exclusions, name)),
+				options,
+				credentials,
+				providerToken,
+			);
 			try {
 				await connection.getClient();
 			} catch {
