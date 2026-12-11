@@ -131,6 +131,7 @@ PATCH_ORDER=(
 	responses-websocket-transport
 	request-compression
 	llama-compression-probe
+	radius-intro-quit
 	provider-transport-indicator
 	model-selector-refresh-selection
 	ai-drop-empty-messages
