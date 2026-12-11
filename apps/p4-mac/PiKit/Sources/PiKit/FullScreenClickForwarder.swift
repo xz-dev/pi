@@ -54,7 +54,10 @@ final class FullScreenClickForwarder {
 			forwarding.removeAll()
 			return event
 		}
-		guard let source = event.window, source !== window, window.standardWindowButton(.closeButton)?.window === source
+		// An event made from a CGEvent can carry a window number and no window (macOS 26.7). The bar's
+		// window is the one with that number.
+		guard let source = event.window ?? NSApp.window(withWindowNumber: event.windowNumber),
+			source !== window, window.standardWindowButton(.closeButton)?.window === source
 		else { return event }
 		let inWindow = window.convertPoint(fromScreen: source.convertPoint(toScreen: event.locationInWindow))
 		switch event.type {
