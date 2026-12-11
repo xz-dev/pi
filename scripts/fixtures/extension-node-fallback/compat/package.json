@@ -1,0 +1,7 @@
+{
+  "name": "repro-cjs-require",
+  "type": "module",
+  "pi": {
+    "extensions": ["./index.js"]
+  }
+}
