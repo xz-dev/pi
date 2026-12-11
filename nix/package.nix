@@ -60,7 +60,10 @@ let
 
   # pi writes startup state under HOME; builders set HOME=/homeless-shelter, read-only on Darwin.
   installCheckPhase = ''
-    HOME="$(mktemp -d)"
+    # Explicit template path: bare `mktemp -d` does not reliably honor TMPDIR on
+    # BSD/macos, so HOME would leak out of the private build tmp. TMPDIR is always
+    # set in nix builders; if it is ever empty, mktemp fails loudly at the root.
+    HOME="$(mktemp -d "$TMPDIR/pi-install-check.XXXXXX")"
     export HOME
     runHook preInstallCheck
     test "$("$out/bin/pi" --version)" = "${version}"
