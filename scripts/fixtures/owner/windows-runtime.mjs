@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -211,6 +211,10 @@ test("shipped CLI help and console/ConPTY Ctrl-C", { timeout: 30000 }, async () 
 	assert.equal(help.code, 0, help.stderr.toString());
 	const consoleProbe = await run(fixture, ["conpty", owner]);
 	assert.equal(consoleProbe.code, 0, consoleProbe.stderr.toString() + consoleProbe.stdout.toString());
+	// Start the TUI probe as a returning user: the first-run Radius splash owns every key,
+	// so it would swallow the Ctrl-C this probe drives through the ConPTY.
+	mkdirSync(join(root, "config"), { recursive: true });
+	writeFileSync(join(root, "config", "settings.json"), JSON.stringify({ radiusIntroShown: true }));
 	const tui = await run(fixture, ["tui", cli], {
 		cwd: root,
 		env: { ...process.env, PI_CODING_AGENT_DIR: join(root, "config"), PI_OFFLINE: "1" },
