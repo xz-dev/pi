@@ -112,6 +112,9 @@ try {
 	mkdirSync(isolatedTmp, { recursive: true });
 	const env = { ...process.env, NODE_ENV: "production", PI_OFFLINE: "1", PI_CODING_AGENT_DIR: join(work, "isolated-agent"), HOME: join(work, "home"), USERPROFILE: join(work, "home"), TMPDIR: isolatedTmp, TEMP: isolatedTmp, TMP: isolatedTmp, TERM: "xterm-256color", PI_XZ_TUI_TIMEOUT_MS: String(SMOKE_LIMITS.interactiveMs) };
 	mkdirSync(env.PI_CODING_AGENT_DIR, { recursive: true });
+	// Start as a returning user: the first-run Radius splash owns every key, so it would swallow the ctrl-v paste
+	// probe that materializes the embedded native helper tree this smoke asserts on.
+	writeFileSync(join(env.PI_CODING_AGENT_DIR, "settings.json"), JSON.stringify({ radiusIntroShown: true }));
 	mkdirSync(join(work, "home"), { recursive: true });
 	const tuiEnv = { ...env, PI_XZ_TUI_PASTE_PROBE: "1", PI_XZ_TUI_DIAGNOSTICS: tuiEvidencePath, ...(target.os === "windows" ? { PI_STARTUP_BENCHMARK: "1" } : {}) };
 	const coldVersion = run("cold-version", executable, ["--version"], { env, maxMs: SMOKE_LIMITS.coldVersionMs });
