@@ -215,6 +215,7 @@ export type {
 	WorkingIndicatorOptions,
 	WriteToolCallEvent,
 	WriteToolResultEvent,
+	SlowExtensionHookEntry,
 } from "./types.ts";
 // Type guards
 export {
