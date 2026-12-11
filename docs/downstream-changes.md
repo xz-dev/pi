@@ -171,6 +171,10 @@ The same settings decide automatic backgrounding and explicit `long_turn`. Unset
 
 Interactive input, layout, selectors, thinking display, and startup screen.
 
+- Ctrl-D during the one-time Radius startup animation quits. Ctrl-C still only leaves the animation. The splash was swallowing Ctrl-D, including while its leave animation was playing, so the empty editor never saw the quit key.
+  - Use case: Leave a fresh `pi` with Ctrl-C then Ctrl-D, the same sequence a terminal smoke test sends, without waiting out the intro.
+  - Patch branch: [`patch/radius-intro-quit`](https://github.com/xz-dev/pi/tree/patch/radius-intro-quit)
+
 - Extensions can subscribe with `ctx.ui.onIdleInterrupt` when `app.interrupt` reaches the main editor while the agent is idle. The user's keybinding is honored. A focused overlay, open autocomplete, or bash mode does not notify. Return `{ action: "handled" }` to suppress double-Escape on an empty editor; otherwise that behavior stays. Feature-detect with `typeof ctx.ui.onIdleInterrupt === "function"`.
   - Use case: Cancel a private idle decision without taking Escape away from `/model`, selectors, or the editor's own autocomplete.
   - Limits: Streaming, a running `!` command, compaction, retry, and branch summary still abort and do not notify. RPC, print, and JSON expose the method and never call it. This is not `onUnconsumedTerminalInput`, which still delivers raw bytes the focused UI did not consume.
