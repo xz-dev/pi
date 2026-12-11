@@ -130,6 +130,7 @@ PATCH_ORDER=(
 	codex-websocket-recovery
 	responses-websocket-transport
 	request-compression
+	llama-compression-probe
 	provider-transport-indicator
 	model-selector-refresh-selection
 	ai-drop-empty-messages
