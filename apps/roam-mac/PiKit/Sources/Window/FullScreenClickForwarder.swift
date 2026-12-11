@@ -56,7 +56,10 @@ final class FullScreenClickForwarder {
 			forwarding.removeAll()
 			return event
 		}
-		guard let source = event.window, source !== window, window.standardWindowButton(.closeButton)?.window === source
+		// An event made from a CGEvent can carry a window number and no window (macOS 26.7). The bar's
+		// window is the one with that number.
+		guard let source = event.window ?? NSApp.window(withWindowNumber: event.windowNumber),
+			source !== window, window.standardWindowButton(.closeButton)?.window === source
 		else { return event }
 		// The mouse's side buttons go through the page's history instead (SideButtons.swift).
 		if event.type.isOtherMouse, SideButtons.direction(of: event.buttonNumber) != nil { return event }
