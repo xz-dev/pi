@@ -150,13 +150,13 @@ export default function testProvider(pi: ExtensionAPI): void {
 			return capture(session);
 		};
 
-		const enabled = runCase("on", { slowAsyncHookThresholdMs: 0 }, true);
+		const enabled = runCase("on", { slowAsyncHookThresholdMs: 0, radiusIntroShown: true }, true);
 		expect(enabled).toContain("Slow async extension hook:");
 		expect(enabled).toContain("slow-input.ts#0");
 		expect(enabled).toContain("input");
 		expect(enabled).toMatch(/\d+ ms/);
 
-		const disabled = runCase("off", {}, false);
+		const disabled = runCase("off", { radiusIntroShown: true }, false);
 		expect(disabled).not.toContain("Slow async extension hook:");
 	});
 });
