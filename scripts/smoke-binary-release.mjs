@@ -145,7 +145,9 @@ try {
 	mkdirSync(codemodeCwd, { recursive: true });
 	run("codemode", process.execPath, [join(import.meta.dirname, "smoke-test-codemode-binary.mjs"), executable], { env, cwd: codemodeCwd, timeout: 45_000 });
 	// The owner probe provisions a standard CI user when this host token is privileged.
-	if (PROCESS_OWNER_ENABLED) {
+	// PI_OWNER_LIFECYCLE=off is the fixture opt-out: hosted macOS runners offer no unprivileged
+	// invoking user, and fixture resources in the invoking user's private temp cannot survive the drop.
+	if (PROCESS_OWNER_ENABLED && process.env.PI_OWNER_LIFECYCLE !== "off") {
 		const ownerStarted = performance.now();
 		const ownerResult = spawnSync(process.execPath, [join(import.meta.dirname, "smoke-owner-lifecycle.mjs"), executable, targetId, ownerEvidencePath], { encoding: "utf8", env, timeout: target.os === "windows" ? 1_250_000 : (target.emulated ? 1_100_000 : 460_000) });
 		try { ownerLifecycle = JSON.parse(ownerResult.stdout.trim().split(/\r?\n/).at(-1)); } catch {}
