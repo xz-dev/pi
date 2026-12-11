@@ -4,6 +4,10 @@ set -euo pipefail
 # Isolate user resources, credentials, temporary files, and tool configuration.
 temp_parent="${TMPDIR:-/tmp}"
 temp_parent="${temp_parent%/}"
+# Canonicalize the temp root: on macOS /var symlinks to /private/var, the product resolves
+# the real path of the directories it creates, and tests build expectations from TMPDIR
+# verbatim — the two sides only agree when the root is canonical from the start.
+temp_parent="$(cd "$temp_parent" && pwd -P)"
 test_root="$(mktemp -d "$temp_parent/pi-test.XXXXXX")"
 git_askpass="$(type -P false)"
 readonly temp_parent test_root git_askpass
