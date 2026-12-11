@@ -41,9 +41,11 @@ describe("cold-start retry", () => {
 		state: "started" | "finished" | "aborted" | "legacy" = "started",
 		extensionFactories?: HarnessOptions["extensionFactories"],
 	) {
+		// radiusIntroShown: cold-start recovery can only exist for a returning user, and the
+		// first-run Radius splash would own (swallow) the keys these tests send once it mounts.
 		const original = await createHarness({
 			sessionManagerFactory: (dir) => SessionManager.create(dir, dir),
-			settings: { retry: { enabled: false }, theme: "dark" },
+			settings: { retry: { enabled: false }, theme: "dark", radiusIntroShown: true },
 		});
 		harnesses.push(original);
 		original.sessionManager.appendMessage({ role: "user", content: "unfinished task", timestamp: Date.now() });
@@ -56,7 +58,7 @@ describe("cold-start retry", () => {
 		const restored = await createHarness({
 			sessionManager: manager,
 			extensionFactories,
-			settings: { retry: { enabled: false }, theme: "dark" },
+			settings: { retry: { enabled: false }, theme: "dark", radiusIntroShown: true },
 		});
 		harnesses.push(restored);
 		restored.session.refreshContext();
@@ -459,7 +461,7 @@ describe("cold-start retry", () => {
 	it("reopens and recovers after Ctrl+D when extensions record state and model selection", async () => {
 		const harness = await createHarness({
 			sessionManagerFactory: (dir) => SessionManager.create(dir, dir),
-			settings: { retry: { enabled: false }, theme: "dark" },
+			settings: { retry: { enabled: false }, theme: "dark", radiusIntroShown: true },
 			extensionFactories: [
 				(pi) => {
 					pi.on("agent_settled", () => {
@@ -510,7 +512,7 @@ describe("cold-start retry", () => {
 		]);
 		const restored = await createHarness({
 			sessionManager: manager,
-			settings: { retry: { enabled: false }, theme: "dark" },
+			settings: { retry: { enabled: false }, theme: "dark", radiusIntroShown: true },
 			extensionFactories: [
 				(pi) => {
 					pi.on("session_start", async (_event, ctx) => {
@@ -564,7 +566,7 @@ describe("cold-start retry", () => {
 			});
 			const harness = await createHarness({
 				sessionManagerFactory: (dir) => SessionManager.create(dir, dir),
-				settings: { retry: { enabled: false }, theme: "dark" },
+				settings: { retry: { enabled: false }, theme: "dark", radiusIntroShown: true },
 				extensionFactories: [
 					(pi) => {
 						pi.on("message_end", async (event) => {
@@ -595,7 +597,7 @@ describe("cold-start retry", () => {
 				if (operation === "retry") expect(reopened.getLeafId()).not.toBe(previousLeaf);
 				// The aborted record's working-end closes the run: no auto recovery.
 				expect(reopened.hasUnfinishedWork()).toBe(false);
-				const restored = await createHarness({ sessionManager: reopened, settings: { retry: { enabled: false } } });
+				const restored = await createHarness({ sessionManager: reopened, settings: { retry: { enabled: false }, radiusIntroShown: true } });
 				harnesses.push(restored);
 				restored.session.refreshContext();
 				expect(restored.session.canRetry).toBe(true);
@@ -613,7 +615,7 @@ describe("cold-start retry", () => {
 	it("keeps the veto after running another branch and navigating back", async () => {
 		const harness = await createHarness({
 			sessionManagerFactory: (dir) => SessionManager.create(dir, dir),
-			settings: { retry: { enabled: false }, theme: "dark" },
+			settings: { retry: { enabled: false }, theme: "dark", radiusIntroShown: true },
 		});
 		harnesses.push(harness);
 		const m = harness.sessionManager;
@@ -750,7 +752,7 @@ describe("cold-start retry", () => {
 			mode.stop();
 			const restored = await createHarness({
 				sessionManager: SessionManager.open(harness.sessionManager.getSessionFile()!, harness.tempDir),
-				settings: { retry: { enabled: false }, theme: "dark" },
+				settings: { retry: { enabled: false }, theme: "dark", radiusIntroShown: true },
 			});
 			harnesses.push(restored);
 			restored.session.refreshContext();
