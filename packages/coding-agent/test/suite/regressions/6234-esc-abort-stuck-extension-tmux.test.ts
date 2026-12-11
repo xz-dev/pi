@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +23,14 @@ function mustRun(command: string, args: string[], options: { cwd?: string } = {}
 
 function sleep(ms: number): void {
 	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Fresh agent dir whose one-time Radius intro has already played, so it cannot take the test's keys. */
+function agentDirWithIntroSeen(tempDir: string): string {
+	const agentDir = join(tempDir, "agent");
+	mkdirSync(agentDir, { recursive: true });
+	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ radiusIntroShown: true }));
+	return agentDir;
 }
 
 function capture(session: string): string {
@@ -71,6 +79,7 @@ describe("Esc abort stuck extension integration", () => {
 
 		const tempDir = mkdtempSync(join(tmpdir(), "pi-esc-abort-tmux-"));
 		tempDirs.push(tempDir);
+		const agentDir = agentDirWithIntroSeen(tempDir);
 		const stuckExtension = join(tempDir, "stuck-context.ts");
 		const providerExtension = join(tempDir, "test-provider.ts");
 		writeFileSync(
@@ -110,6 +119,7 @@ export default function testProvider(pi: ExtensionAPI): void {
 		const session = `pi-esc-abort-${process.pid}-${Date.now()}`;
 		sessions.push(session);
 		const command = [
+			`PI_CODING_AGENT_DIR=${JSON.stringify(agentDir)}`,
 			"./pi-test.sh",
 			"--no-env",
 			"--no-extensions",
@@ -150,12 +160,16 @@ export default function testProvider(pi: ExtensionAPI): void {
 			throw new Error("tmux is required for this integration regression test");
 		}
 
+		const tempDir = mkdtempSync(join(tmpdir(), "pi-esc-bash-tmux-"));
+		tempDirs.push(tempDir);
+		const agentDir = agentDirWithIntroSeen(tempDir);
 		const session = `pi-esc-bash-${process.pid}-${Date.now()}`;
 		const marker = `PI_ESC_BASH_SLEEP_${process.pid}_${Date.now()}`;
 		sessions.push(session);
 		processMarkers.push(marker);
 
 		const command = [
+			`PI_CODING_AGENT_DIR=${JSON.stringify(agentDir)}`,
 			"./pi-test.sh",
 			"--no-env",
 			"--no-extensions",
