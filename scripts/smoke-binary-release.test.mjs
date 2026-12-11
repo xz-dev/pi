@@ -305,16 +305,21 @@ esac
 		const recordPath = join(root, "record.json");
 		mkdirSync(join(root, "smoke-tmp"));
 		// Fixture smoke runs as this test user; never trigger the CI-only dedicated-account drop here.
-		execFileSync(process.execPath, [join(import.meta.dirname, "smoke-binary-release.mjs"), pi, target, "1.2.3", recordPath], { env: { ...process.env, CI: "false", GITHUB_ACTIONS: "false", PATH: `${bin}:${process.env.PATH}`, NODE_OPTIONS: `--require=${JSON.stringify(preload)}`, PI_XZ_TUI_EVIDENCE: evidence, TMPDIR: join(root, "smoke-tmp"), RUNNER_OS: "Linux", RUNNER_ARCH: "X64" } });
+		execFileSync(process.execPath, [join(import.meta.dirname, "smoke-binary-release.mjs"), pi, target, "1.2.3", recordPath], { env: { ...process.env, CI: "false", GITHUB_ACTIONS: "false", ...(process.platform === "darwin" ? { PI_OWNER_LIFECYCLE: "off" } : {}), PATH: `${bin}:${process.env.PATH}`, NODE_OPTIONS: `--require=${JSON.stringify(preload)}`, PI_XZ_TUI_EVIDENCE: evidence, TMPDIR: join(root, "smoke-tmp"), RUNNER_OS: "Linux", RUNNER_ARCH: "X64" } });
 		const record = JSON.parse(readFileSync(recordPath, "utf8"));
-		assert.deepEqual(record.commands.map(({ name }) => name), descriptor.requiredCommands);
+		assert.deepEqual(record.commands.map(({ name }) => name), process.platform === "darwin" ? descriptor.requiredCommands.filter((name) => name !== "owner-lifecycle") : descriptor.requiredCommands);
 		assert.deepEqual(record.commands.at(-2).name, "resource-materialization");
 		assert.deepEqual(record.commands.at(-1).name, "clipboard");
 		assert.equal(record.asset.file, `pi-${target}`);
 		assert.equal(record.clipboard.loadedAndCalled, true);
 		assert.equal(record.clipboard.textRead, true);
 		assert.equal(record.clipboard.imageRead, true);
-		if (PROCESS_OWNER_ENABLED) {
+		if (process.platform === "darwin") {
+			// Hosted macOS runners have no unprivileged invoking user and fixture resources cannot
+			// survive the dedicated-account drop; production attestation is the publish acceptance,
+			// fixture probe mechanics stay covered on Linux.
+			assert.equal(record.ownerLifecycle, null);
+		} else if (PROCESS_OWNER_ENABLED) {
 			assert.equal(record.ownerLifecycle.status, "passed");
 			assertOwnerLifecycle(record.ownerLifecycle, "linux");
 		} else assert.equal(record.ownerLifecycle, null);
