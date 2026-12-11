@@ -1660,11 +1660,16 @@ export interface EntryRenderOptions extends KeybindingHints {
 	expanded: boolean;
 }
 
+type RenderedMessage = Component & {
+	/** Whether collapsed and expanded content differ for this message. Omit for the default toggle behavior. */
+	canExpand?: boolean;
+};
+
 export type MessageRenderer<T = unknown> = (
 	message: CustomMessage<T>,
 	options: MessageRenderOptions,
 	theme: Theme,
-) => Component | undefined;
+) => RenderedMessage | undefined;
 
 export type EntryRenderer<T = unknown> = (
 	entry: CustomEntry<T>,
