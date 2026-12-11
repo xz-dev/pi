@@ -172,6 +172,8 @@ PATCH_ORDER=(
 	distribution-default-settings
 	stabilize-extension-message-clicks
 	tui-unconsumed-input
+	p4-mac-xcode-26
+	extension-prebundle
 )
 
 # Dependent chains: the descendant patch must keep the predecessor patch tip
@@ -216,6 +218,7 @@ CHAIN_EDGES=(
 	async-compaction:distribution-default-settings
 	process-ownership:extension-node-fallback
 	extension-node-fallback:node-fallback-pi-fabric-compat
+	node-fallback-pi-fabric-compat:extension-prebundle
 )
 
 print_marker() {
@@ -643,7 +646,7 @@ merge_squash() {
 			mapfile -t ci_conflicts < <(git diff --name-only --diff-filter=U)
 			for f in "${ci_conflicts[@]}"; do
 				case "$f" in
-				README.md|AGENTS.md|.github/APPROVED_CONTRIBUTORS|.github/workflows/publish-model-catalog.yml) ;;
+				README.md|AGENTS.md|.github/APPROVED_CONTRIBUTORS|.github/workflows/publish-model-catalog.yml|.github/workflows/ci.yml|.github/workflows/p4-mac.yml|test.sh) ;;
 				*) die "Unexpected $msg squash conflict: $f — rebase patch/$name onto upstream and rerun" ;;
 				esac
 			done
@@ -651,6 +654,15 @@ merge_squash() {
 				git checkout --theirs -- README.md
 				git add README.md
 			fi
+			# ci owns the merged text of these files (upstream's current behavior plus the fork's
+			# catalog-drift filter, changelog check, and p4-mac runner chain). A later upstream edit
+			# of the same lines conflicts again until that text is updated on ci.
+			for owned in .github/workflows/ci.yml .github/workflows/p4-mac.yml test.sh; do
+				if git diff --name-only --diff-filter=U | grep -qx "$owned"; then
+					git checkout --theirs -- "$owned"
+					git add "$owned"
+				fi
+			done
 			if git diff --name-only --diff-filter=U | grep -qx 'AGENTS.md'; then
 				git checkout --theirs -- AGENTS.md
 				git add AGENTS.md
@@ -846,10 +858,10 @@ run_replay() {
 	git reset --hard "$UPSTREAM_SHA"
 	git checkout -q -B rebuilt-main "$UPSTREAM_SHA"
 
-	# 1 ci — README.md, AGENTS.md, and .github/APPROVED_CONTRIBUTORS are the
-	# only tolerated squash conflicts (fork-owned files maintained on ci; the
-	# approvals file is deleted downstream and re-deleted after each upstream
-	# modify/delete conflict).
+	# 1 ci — README.md, AGENTS.md, .github/APPROVED_CONTRIBUTORS, and the fork-owned
+	# copies of ci.yml, p4-mac.yml and test.sh are the tolerated squash conflicts.
+	# The approvals file is deleted downstream and re-deleted after each upstream
+	# modify/delete conflict. The three owned copies are taken from ci.
 	CURRENT_STEP=ci
 	merge_squash ci "merge ci branch" readme-ok,skip-check
 
