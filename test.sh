@@ -83,18 +83,35 @@ for name in CI GITHUB_ACTIONS; do
 	[[ -z "$value" ]] || test_env+=("$name=$value")
 done
 
-echo "Running tests without API keys in isolated home: $test_root/home"
-# Downstream (ci): exclude upstream tests pinned to models that the live
-# catalog dropped; the list is scripts/catalog-drift-test-skips.txt.
+# Downstream: vitest skips names in scripts/catalog-drift-test-skips.txt.
+# CI passes `scripts/test-suite.sh <suite>` (upstream's entry). That command is run here so the
+# skip applies on Linux and macOS. PI_TEST_WORKSPACE_GROUP is the upstream-sync grouping.
 skip_pattern="$(node scripts/catalog-drift-test-pattern.mjs)"
+echo "Running tests without API keys in isolated home: $test_root/home"
+if [[ "${1-}" == scripts/test-suite.sh && $# -eq 2 ]]; then
+	suite="$2"
+	if [[ "$suite" != other ]]; then
+		exec env -i "${test_env[@]}" npm run test --workspace "packages/$suite" -- --testNamePattern="$skip_pattern"
+	fi
+	args=()
+	for dir in packages/*/; do
+		case "$dir" in packages/coding-agent/ | packages/durable/ | packages/chord/) continue ;; esac
+		args+=(--workspace "${dir%/}")
+	done
+	env -i "${test_env[@]}" npm run test:scripts
+	exec env -i "${test_env[@]}" npm run test --if-present "${args[@]}" -- --testNamePattern="$skip_pattern"
+fi
+if [[ $# -gt 0 ]]; then
+	exec env -i "${test_env[@]}" "$@"
+fi
 workspace_args=(--workspaces)
 case "${PI_TEST_WORKSPACE_GROUP-}" in
 	"") ;;
-	coding-agent|durable) workspace_args=(--workspace "packages/$PI_TEST_WORKSPACE_GROUP") ;;
+	coding-agent|durable|chord) workspace_args=(--workspace "packages/$PI_TEST_WORKSPACE_GROUP") ;;
 	other)
 		workspace_args=()
 		for dir in packages/*/; do
-			case "$dir" in packages/coding-agent/|packages/durable/) continue ;; esac
+			case "$dir" in packages/coding-agent/|packages/durable/|packages/chord/) continue ;; esac
 			workspace_args+=(--workspace "${dir%/}")
 		done
 		;;
@@ -103,4 +120,4 @@ esac
 if [[ -z "${PI_TEST_WORKSPACE_GROUP-}" || "$PI_TEST_WORKSPACE_GROUP" == other ]]; then
 	env -i "${test_env[@]}" npm run test:scripts
 fi
-env -i "${test_env[@]}" npm run test "${workspace_args[@]}" --if-present -- --testNamePattern="$skip_pattern"
+exec env -i "${test_env[@]}" npm run test "${workspace_args[@]}" --if-present -- --testNamePattern="$skip_pattern"

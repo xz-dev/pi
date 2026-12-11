@@ -43,6 +43,14 @@ on:
         description: "sha256 of Pi.dmg, for verify"
         type: string
         default: ""
+      signed:
+        description: "true on the signed path, so the unsigned app carries the update feed"
+        type: string
+        default: ""
+      feed:
+        description: "Sparkle feed URL for a signed build"
+        type: string
+        default: ""
     outputs:
       started:
         description: "true once a runner was acquired"
@@ -61,6 +69,8 @@ env:
   # into DEVELOPMENT_TEAM, so its signature stays ad hoc.
   RELEASE_TEAM: ZRL6J4P42H
   RELEASE_IDENTITY: Developer ID Application
+  # The public half of the channels' Sparkle key. build-app.sh writes it when the caller marks the build signed.
+  RELEASE_SPARKLE_PUBLIC_KEY: VMcqfx9djaeJP4JHdhzAgHXtP0pvvbVKfVmkaItWXpU=
 
 defaults:
   run:
@@ -130,26 +140,31 @@ jobs:
             echo "| xcodebuild | $(xcodebuild -version | tr '\n' ' ') |"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # swift test alone can exit 0 with tests left unrun; the script fails unless Swift Testing reported a passed run.
       - name: PiKit's tests
         if: inputs.role == 'test'
-        working-directory: apps/p4-mac/PiKit
-        run: swift test
+        run: ./scripts/test-pikit.sh
 
-      # The Node the payload carries also installs the checkout: one Node in the build. Smoke and
-      # verify use the same version for the release test's checkout; the app's Pi uses its own.
+      # The Node the payload carries also installs the checkout: one Node in the build. Test runs the
+      # release scripts on it. Smoke and verify use the same version; the app's Pi uses its own.
       - name: Read the payload's Node version
-        if: inputs.role == 'build' || inputs.role == 'smoke' || inputs.role == 'verify'
+        if: inputs.role == 'test' || inputs.role == 'build' || inputs.role == 'smoke' || inputs.role == 'verify'
         id: node
         run: |
           source scripts/node.env
           echo "version=${NODE_VERSION#v}" >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js
-        if: inputs.role == 'build' || inputs.role == 'smoke' || inputs.role == 'verify'
+        if: inputs.role == 'test' || inputs.role == 'build' || inputs.role == 'smoke' || inputs.role == 'verify'
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: ${{ steps.node.outputs.version }}
           package-manager-cache: false
+
+      # The contents report's tests run scripts/contents.ts on the payload's Node, as build and verify do.
+      - name: The release scripts' tests
+        if: inputs.role == 'test'
+        run: ./scripts/test-scripts.sh
 
       - name: Install the checkout
         if: inputs.role == 'build'
@@ -176,9 +191,30 @@ jobs:
         if: inputs.role == 'build'
         run: ./scripts/payload.sh
 
+      # The update channel only for the signed path: a pull request's build has no updater.
       - name: Build the app, unsigned
         if: inputs.role == 'build'
+        env:
+          PI_FEED_URL: ${{ inputs.signed == 'true' && inputs.feed || '' }}
+          PI_SPARKLE_PUBLIC_KEY: ${{ inputs.signed == 'true' && env.RELEASE_SPARKLE_PUBLIC_KEY || '' }}
         run: ./scripts/build-app.sh
+
+      # Native code no list pins, or a component over its budget, stops the run before anything is signed or uploaded.
+      - name: Report the contents
+        if: inputs.role == 'build'
+        id: contents
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/contents.sh build/Pi.app "$RUNNER_TEMP/contents" Pi-contents-build
+
+      - name: Upload the contents report
+        if: inputs.role == 'build' && !cancelled() && steps.contents.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Pi-contents-build-${{ inputs.runner }}
+          path: ${{ runner.temp }}/contents
+          retention-days: ${{ inputs.signed == 'true' && 90 || 30 }}
+          if-no-files-found: warn
 
       - name: Pack the app
         if: inputs.role == 'build'
@@ -271,6 +307,23 @@ jobs:
         env:
           DEVELOPMENT_TEAM: ${{ env.RELEASE_TEAM }}
         run: ./scripts/smoke-app.sh "$RUNNER_TEMP/app/Pi.app"
+
+      - name: Report the release contents
+        if: inputs.role == 'verify' && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ./scripts/contents.sh "$RUNNER_TEMP/app/Pi.app" "$RUNNER_TEMP/contents" Pi-contents \
+            "$RUNNER_TEMP/in/Pi.dmg" "$RUNNER_TEMP/in/Pi.zip"
+
+      - name: Upload the release contents report
+        if: inputs.role == 'verify' && !cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Pi-contents-${{ inputs.runner }}
+          path: ${{ runner.temp }}/contents
+          retention-days: 90
+          if-no-files-found: warn
 
       - name: Report the sizes
         if: inputs.role == 'verify'

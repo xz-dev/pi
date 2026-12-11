@@ -45,17 +45,16 @@ jobs:
           git fetch --depth=1 "$UPSTREAM" "refs/tags/$tag:refs/tags/$tag"
           npm run check:released-changelogs -- "$tag"
 
-  # Tests are split across parallel jobs so the slowest suites do not run back to back.
+  # Tests are split across parallel jobs. macOS runs the same suites through test.sh (isolated home).
+  # chord is its own suite, as upstream. test.sh applies the catalog-drift skip on every suite.
   test:
-    name: test (${{ matrix.name }})
-    runs-on: ubuntu-latest
+    name: test (${{ matrix.name }}${{ matrix.os == 'macos-latest' && ', macos' || '' }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: coding-agent
-          - name: durable
-          - name: other
+        os: [ubuntu-latest, macos-latest]
+        name: [coding-agent, durable, chord, other]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,11 +67,15 @@ jobs:
 
       # fd and ripgrep are used by coding-agent tools tests and tui autocomplete tests.
       - name: Install system dependencies
-        if: matrix.name != 'durable'
+        if: runner.os == 'Linux' && matrix.name != 'durable' && matrix.name != 'chord'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends fd-find ripgrep
           sudo ln -s $(which fdfind) /usr/local/bin/fd
+
+      - name: Install system dependencies (macOS)
+        if: runner.os == 'macOS' && matrix.name != 'durable' && matrix.name != 'chord'
+        run: brew install fd ripgrep
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
@@ -85,9 +88,7 @@ jobs:
         run: npm run build:daemon --workspace packages/env
 
       - name: Test
-        env:
-          PI_TEST_WORKSPACE_GROUP: ${{ matrix.name }}
-        run: ./test.sh
+        run: ./test.sh scripts/test-suite.sh "${{ matrix.name }}"
 
   mcp-conformance:
     runs-on: ubuntu-latest
