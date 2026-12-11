@@ -289,6 +289,13 @@ Extension tooling, skills, and subprocess environment.
   - Stopping: SIGTERM, SIGINT and SIGHUP sent to a shimmed command reach the Bun process or the real/managed Node it reran, so a stopped pi-fabric daemon no longer outlives its caller and holds its pipes open; SIGKILL cannot be forwarded.
   - Details: [Extension Node fallback](extension-node-fallback.md)
   - Patch branch: [`patch/extension-node-fallback`](https://github.com/xz-dev/pi/tree/patch/extension-node-fallback), toolchain and CommonJS loader on [`patch/node-fallback-pi-fabric-compat`](https://github.com/xz-dev/pi/tree/patch/node-fallback-pi-fabric-compat)
+- Bundle an installed extension at `pi install` and `pi update` with `Bun.build` inside the compiled binary, and record the choice in `.pi-extension-load.json`. The loader imports that bundle. jiti loads the original source when the choice is jiti, the bundle is missing or throws, or the install revision no longer matches. The revision is the git commit or package version plus lockfile digests, so a dependency refresh that does not move HEAD does not keep a bundle built for the previous lockfile.
+  - Use case: Extensions that use conditional `exports` or circular CommonJS (semver, minimatch 11, pi-hermes-skill-memory) load from one bundle instead of jiti's resolver.
+  - Limits: A variable `import()`, a directory entry, or a missing dependency stays on jiti. Node has no `Bun.build` and records jiti. A dependency refresh uses jiti until the next install prepare. esbuild stays a repository tool and is not on the install path.
+  - Details: [Extension loading](extension-loading.md)
+  - Patch branch: [`patch/extension-prebundle`](https://github.com/xz-dev/pi/tree/patch/extension-prebundle)
+- p4-mac CI tries `macos-26` with Xcode 26.6 first and `xcode-27` with Xcode 27.2 only when the first job was cancelled before any step. A failure after a runner was acquired is not run again. The app's floor remains `MACOSX_DEPLOYMENT_TARGET` 26.2. Automatic p4-mac triggers stay paused; a dispatch runs the chain.
+  - Patch branch: [`patch/p4-mac-xcode-26`](https://github.com/xz-dev/pi/tree/patch/p4-mac-xcode-26) for the Swift compile fixes. The workflow lives on `ci`.
 - Set `LC_ALL=C.UTF-8`, `LANG=C.UTF-8`, `LANGUAGE=en` at startup so tools, MCP servers, and extension subprocesses run with an English locale while Pi's own UI locale stays unchanged. Override with global `envOverrides` (`KEY=VALUE` list, replaces the default); `[]` disables.
   - Use case: Keep tool output the model reads in English on a non-English desktop.
   - Patch branch: [`patch/env-overrides`](https://github.com/xz-dev/pi/tree/patch/env-overrides)
