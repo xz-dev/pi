@@ -147,13 +147,15 @@ pub fn follow(
     );
 
     // Like a full pipe: reading from the holder waits while the link is behind; the holder skips ahead if it must.
+    // The relay has no silence deadline, so it stays on the running allowance and delivers the kept program's output.
     let gate = Gate::new(output);
     let mut exit = None;
     while let Ok(Some(frame)) = frame::read_frame(&mut reader) {
         match (frame.kind, frame.json["kind"].as_str()) {
             (EVENT, Some("output")) => {
                 let json = json!({ "kind": "output", "offset": frame.json["offset"] });
-                gate.pass(&stop, || {
+                let len = frame.payload.len();
+                gate.pass(&stop, len, || {
                     output.bulk(Frame::with_payload(EVENT, id, json, frame.payload), None);
                     true
                 });
