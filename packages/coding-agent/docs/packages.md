@@ -30,6 +30,14 @@ If a configured package fails to install at startup, for example because npm can
 
 Personal installs are written to `~/.pi/agent/settings.json`. Add `--local` or `-l` to write the package declaration to `.pi/settings.json`. Pi reads declarations from that file only after project trust is granted.
 
+This distribution reads `src/core/distribution-defaults.json` at runtime to get its default packages and distribution-specific settings. It does not copy the template into your settings. To install, load, and update the distribution packages, set `"enableBuiltinPackages": true` in your personal `settings.json`. The switch defaults to `false`, so the distribution does not install, load, or update those packages automatically. Explicit packages, built-in extensions, and the per-package `disabledPackages` list are unaffected either way. An explicit personal install of the same npm package or Git repository replaces the whole default declaration, including any resource filters. `pi remove <source>` also records a distribution package in the personal `disabledPackages` list, so it will not be reinstalled on startup. You can edit that list directly, for example:
+
+```json
+{ "disabledPackages": ["git:github.com/mattpocock/skills"] }
+```
+
+This list only suppresses distribution defaults, not explicit installs. You can reinstall a package without changing the list. To restore the distribution declaration, remove the source from `disabledPackages` and leave it out of your personal `packages`.
+
 Project packages are installed and loaded only after project trust is resolved. Packages can execute extension code and can include skills that instruct the model to run programs. Review third-party package source before installing it. Review project package declarations before granting project trust.
 
 Use `--extension` or `-e` to try a package for one invocation without adding it to settings:
