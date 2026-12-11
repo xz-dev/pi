@@ -54,6 +54,7 @@ import { stripBom } from "../utils/text.ts";
 import { retryUpdateOperation, UPDATE_RETRY_DELAYS_MS } from "../utils/update-retry.ts";
 import { withBunGitIntegrityCompatibility } from "./bun-git-integrity.ts";
 import { isStdoutTakenOver } from "./output-guard.ts";
+import { extensionInstallRevision } from "./extensions/extension-load-plan.ts";
 import { type PiManifest, readPiManifest } from "./pi-manifest.ts";
 import type { PackageSource, SettingsManager } from "./settings-manager.ts";
 import { BUILTIN_PATH_PREFIX, getResourcePathKey } from "./source-info.ts";
@@ -1182,6 +1183,7 @@ export class DefaultPackageManager implements PackageManager {
 				if (!existsSync(resolved)) {
 					throw new Error(`Path does not exist: ${resolved}`);
 				}
+				await this.prepareInstalledPackage(resolved);
 				return;
 			}
 			throw new Error(`Unsupported install source: ${source}`);
@@ -1431,6 +1433,9 @@ export class DefaultPackageManager implements PackageManager {
 			}
 		});
 
+		for (const entry of sources) {
+			await this.prepareInstalledPackage(this.getNpmInstallPath(entry.parsed, scope));
+		}
 		this.reportUnchangedNpmUpdates(sources, scope);
 	}
 
@@ -1455,6 +1460,43 @@ export class DefaultPackageManager implements PackageManager {
 				message: `${entry.source} is still ${versionAfter} (registry reports ${entry.targetVersion}); npm registry metadata may be stale, try again in a few minutes`,
 			});
 		}
+	}
+
+	/** Bundle installed extensions and record the load plan. A failure here does not fail install. */
+	private async prepareInstalledPackage(dir: string): Promise<void> {
+		try {
+			const { prepareInstalledExtension } = await import("./extensions/extension-load-plan.ts");
+			await prepareInstalledExtension(dir, { revision: this.installedPackageRevision(dir) });
+			this.excludeExtensionLoadMetadata(dir);
+		} catch (error) {
+			if (process.env.PI_EXTENSION_LOAD_DEBUG === "1") {
+				const message = error instanceof Error ? error.message : String(error);
+				process.stderr.write(`pi: extension-load prepare failed ${dir} ${message}\n`);
+			}
+		}
+	}
+
+	/** Pi's load plan is not package source. A git checkout should not show it as untracked. */
+	private excludeExtensionLoadMetadata(dir: string): void {
+		const gitDir = join(dir, ".git");
+		if (!existsSync(gitDir)) return;
+		const excludePath = join(gitDir, "info", "exclude");
+		mkdirSync(dirname(excludePath), { recursive: true });
+		let text = "";
+		try {
+			text = readFileSync(excludePath, "utf8");
+		} catch {
+			text = "";
+		}
+		const lines = [".pi-extension-load.json", ".pi-bundles/"];
+		const missing = lines.filter((line) => !text.split("\n").includes(line));
+		if (missing.length === 0) return;
+		const prefix = text.length === 0 || text.endsWith("\n") ? text : `${text}\n`;
+		writeFileSync(excludePath, `${prefix}${missing.join("\n")}\n`);
+	}
+
+	private installedPackageRevision(dir: string): string | undefined {
+		return extensionInstallRevision(dir);
 	}
 
 	private async installNpmBatch(specs: string[], scope: InstalledSourceScope): Promise<void> {
@@ -2203,6 +2245,7 @@ export class DefaultPackageManager implements PackageManager {
 		const installRoot = this.getNpmInstallRoot(scope, temporary);
 		this.ensureNpmProject(installRoot);
 		await this.runNpmCommand(this.getNpmInstallArgs([source.spec], installRoot));
+		await this.prepareInstalledPackage(this.getNpmInstallPath(source, scope));
 	}
 
 	private async uninstallNpm(source: NpmSource, scope: SourceScope): Promise<void> {
@@ -2234,10 +2277,12 @@ export class DefaultPackageManager implements PackageManager {
 					"FETCH_HEAD",
 					update,
 				);
+				await this.prepareInstalledPackage(targetDir);
 				return;
 			}
 			const target = await this.getLocalGitUpdateTarget(targetDir);
 			await this.ensureGitRef(targetDir, target.fetchArgs, target.ref, update);
+			await this.prepareInstalledPackage(targetDir);
 			return;
 		}
 		const gitRoot = this.getGitInstallRoot(scope);
@@ -2281,6 +2326,7 @@ export class DefaultPackageManager implements PackageManager {
 			if (existsSync(packageJsonPath)) {
 				await this.runNpmCommand(this.getGitDependencyInstallArgs(), { cwd: targetDir, update });
 			}
+			await this.prepareInstalledPackage(targetDir);
 		} catch (error) {
 			rmSync(targetDir, { recursive: true, force: true });
 			this.pruneEmptyGitParents(targetDir, gitRoot);
@@ -2403,12 +2449,14 @@ export class DefaultPackageManager implements PackageManager {
 			} else {
 				await this.repairMissingGitDependencies(targetDir, update);
 			}
+			await this.prepareInstalledPackage(targetDir);
 			return;
 		}
 
 		writeFileSync(markerPath, "", "utf-8");
 		await this.runCommand("git", ["reset", "--hard", commitRef], { cwd: targetDir });
 		await this.cleanAndInstallGitDependencies(targetDir, markerPath, update);
+		await this.prepareInstalledPackage(targetDir);
 	}
 
 	private async refreshTemporaryGitSource(source: GitSource, sourceStr: string, installedPath: string): Promise<void> {
