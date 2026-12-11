@@ -184,13 +184,14 @@ export default function testProvider(pi: ExtensionAPI): void {
 
 		mustRun("tmux", ["new-session", "-d", "-s", session, "-x", "100", "-y", "32", command], { cwd: repoRoot });
 		waitFor(session, (output) => output.includes("to run bash") || output.includes("bash"), "interactive startup");
-		mustRun("tmux", ["send-keys", "-t", session, `!printf '${marker} started\\n'; sleep inf`, "Enter"]);
+		// A finite long sleep: BSD/macOS sleep rejects `inf` and exits instantly, leaving nothing to cancel.
+		mustRun("tmux", ["send-keys", "-t", session, `!printf '${marker} started\\n'; sleep 86400`, "Enter"]);
 		waitFor(session, (output) => output.includes(`${marker} started`), "sleep inf bash output");
 		mustRun("tmux", ["send-keys", "-t", session, "Escape"]);
 		const cancelledOutput = waitFor(session, (output) => output.includes("(cancelled)"), "bash cancellation");
 
 		expect(cancelledOutput).toContain("$ printf");
-		expect(cancelledOutput).toContain("sleep inf");
+		expect(cancelledOutput).toContain("sleep 86400");
 		expect(cancelledOutput).toContain(`${marker} started`);
 		expect(cancelledOutput).not.toContain("Running...");
 
