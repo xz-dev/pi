@@ -309,6 +309,9 @@ Extension tooling, skills, and subprocess environment.
 
 Patches with no direct user-facing surface: test stability, fork CI plumbing, benchmark bounds.
 
+- The llama.cpp chat-completions mock answers a compressed probe with HTTP 400 and checks the original JSON the client resends. The assertions on that body are unchanged.
+  - Patch branch: [`patch/llama-compression-probe`](https://github.com/xz-dev/pi/tree/patch/llama-compression-probe)
+
 - Retired `patch/chord-registry-gc-observation`: upstream `cd5e3d2a6242250db693d1a3e49bb7a3184c76c9` captures test WeakRefs before releasing readers, and `7e713da291119a91bdf91b0f8bba1bb801782fc9` gives file-summary fixtures deterministic timestamps. The upstream collection and exact ordering assertions remain; no skip is added.
 
 

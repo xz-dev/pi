@@ -60,7 +60,9 @@ test("workflow fetch and explicit replay vector include every declared patch exa
 	const supplied = [...workflow.match(/          for ref in \\\n([\s\S]*?)          ; do/)[1].matchAll(/^\s+([\w-]+) \\$/gm)].map(match => match[1]);
 	assert.deepEqual(fetched.map(match => match[1]).sort(), [...order].sort());
 	assert.deepEqual(supplied.sort(), [...order].sort());
-	assert.equal(order.at(-1), "tui-unconsumed-input");
+	assert.equal(order.at(-1), "extension-prebundle");
+	assert.equal(order[order.indexOf("request-compression") + 1], "llama-compression-probe");
+	assert.equal(order[order.indexOf("tui-unconsumed-input") + 1], "p4-mac-xcode-26");
 	assert.match(workflow, /rebuild_args\+=\(--patch "\$ref=\$\(git rev-parse "origin\/patch\/\$ref"\)"\)/);
 });
 
