@@ -77,6 +77,9 @@ export class StatusIndicatorGroup implements Component, StatusIndicatorRenderer 
 }
 
 export class WorkingStatusIndicator extends StatusIndicator {
+	private baseMessage: string;
+	private decorateMessage?: (message: string) => string;
+
 	constructor(ui: TUI, message: string, indicator?: WorkingIndicatorOptions, colorFn?: (text: string) => string) {
 		super(
 			"working",
@@ -86,6 +89,21 @@ export class WorkingStatusIndicator extends StatusIndicator {
 			message,
 			indicator,
 		);
+		this.baseMessage = message;
+	}
+
+	setMessageDecorator(decorateMessage: (message: string) => string): void {
+		this.decorateMessage = decorateMessage;
+		this.refreshMessage();
+	}
+
+	override setMessage(message: string): void {
+		this.baseMessage = message;
+		this.refreshMessage();
+	}
+
+	refreshMessage(): void {
+		super.setMessage(this.decorateMessage?.(this.baseMessage) ?? this.baseMessage);
 	}
 }
 
