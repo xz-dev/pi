@@ -1294,12 +1294,12 @@ export class InteractiveMode {
 		await this.updateAvailableProviderCount();
 
 		// Flush the completed startup state before loading the remaining syntax grammars.
+		this.setupEditorSubmitHandler();
 		this.ui.renderNow();
 		// The Pi to Radius morph plays once. It needs fullscreen mode, so other modes leave it for a later start.
 		if (RADIUS_INTRO_ENABLED && !this.settingsManager.getRadiusIntroShown() && this.playRadius()) {
 			this.settingsManager.setRadiusIntroShown();
 		}
-		this.setupEditorSubmitHandler();
 		void loadAllHighlightLanguages().then(() => {
 			if (!this.isInitialized) return;
 			this.ui.invalidate();
