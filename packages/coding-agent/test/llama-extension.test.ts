@@ -286,6 +286,12 @@ describe("llama.cpp extension", () => {
 						return;
 					}
 					if (request.url === "/v1/chat/completions") {
+						// llama.cpp does not decode Content-Encoding. A compressed probe is invalid JSON
+						// to it; answering 400 lets the client judge the probe and resend the original body.
+						if (request.headers["content-encoding"]) {
+							response.writeHead(400).end("invalid json");
+							return;
+						}
 						bodies.push(JSON.parse(body) as Record<string, unknown>);
 						response.writeHead(200, { "Content-Type": "text/event-stream" });
 						response.end(
