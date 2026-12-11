@@ -7,6 +7,8 @@ import { spawn } from "node:child_process";
 import { constants as osConstants } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 import { waitForChildProcess } from "../utils/child-process.ts";
+import { ownedChildEnv, prepareSessionSpawn, type SessionSpawnProvenance } from "./process-ownership.ts";
+import type { OwnedCompletion, OwnedSession } from "./process-registry.ts";
 
 const DEFAULT_EXEC_MAX_BUFFER = Math.min(256 * 1024 * 1024, bufferConstants.MAX_STRING_LENGTH);
 const FORCE_KILL_DELAY_MS = 5000;
@@ -40,6 +42,11 @@ export interface ExecResult {
 	killed: boolean;
 	/** Output exceeded `maxBuffer`; stdout and stderr are incomplete and `code` is nonzero. */
 	truncated: boolean;
+	/** Present only when the primary result could not be paired with confirmed tree cleanup. */
+	cleanup?: {
+		readonly status: "unconfirmed";
+		readonly primaryExitCode?: number;
+	};
 }
 
 /**
@@ -51,17 +58,28 @@ export async function execCommand(
 	args: string[],
 	cwd: string,
 	options?: ExecOptions,
+	ownership?: { registry: OwnedSession | undefined; purpose: string; provenance: SessionSpawnProvenance },
 ): Promise<ExecResult> {
 	const maxBuffer = options?.maxBuffer ?? DEFAULT_EXEC_MAX_BUFFER;
 	if (!Number.isInteger(maxBuffer) || maxBuffer < 0 || maxBuffer > bufferConstants.MAX_STRING_LENGTH) {
 		throw new RangeError(`maxBuffer must be an integer between 0 and ${bufferConstants.MAX_STRING_LENGTH} bytes`);
 	}
 
-	const proc = spawn(command, args, {
-		cwd,
-		shell: false,
-		stdio: ["ignore", "pipe", "pipe"],
-	});
+	const owned =
+		ownership && prepareSessionSpawn(ownership.registry, command, args, ownership.purpose, ownership.provenance);
+	const proc = owned
+		? spawn(owned.command, owned.args, {
+				cwd,
+				shell: false,
+				stdio: owned.stdio,
+				env: ownedChildEnv(process.env),
+			})
+		: spawn(command, args, {
+				cwd,
+				shell: false,
+				stdio: ["ignore", "pipe", "pipe"],
+			});
+	owned?.finalize(proc);
 
 	let stdout = "";
 	let stderr = "";
@@ -72,11 +90,33 @@ export async function execCommand(
 	let outputBytes = 0;
 	let truncated = false;
 	let killed = false;
+	let primaryExited = false;
 	let timeoutId: NodeJS.Timeout | undefined;
 	let forceKillId: NodeJS.Timeout | undefined;
 
+	if (owned) {
+		void owned.primaryExit.then((code) => {
+			if (code === undefined) return;
+			primaryExited = true;
+			// A timeout measures ongoing foreground work. Once X starts native cleanup,
+			// completion evidence has its own bound instead of extending that timeout.
+			if (timeoutId) {
+				clearTimeout(timeoutId);
+				timeoutId = undefined;
+			}
+		});
+	}
+
 	const killProcess = () => {
 		if (killed) return;
+		if (owned) {
+			// Cleanup already started with the primary's own result; a late abort or
+			// timeout must not rewrite that cause or start a second cancellation.
+			if (primaryExited) return;
+			killed = true;
+			void owned.cancel();
+			return;
+		}
 		killed = true;
 		proc.kill("SIGTERM");
 		forceKillId = setTimeout(() => {
@@ -127,9 +167,10 @@ export async function execCommand(
 	});
 
 	let code: number | null;
+	let completion: OwnedCompletion | undefined;
 	try {
-		// Do not hang on inherited stdio handles held open by detached descendants.
-		code = await waitForChildProcess(proc);
+		// Do not hang on inherited stdio handles held open by descendants during bounded cleanup.
+		code = await waitForChildProcess(proc, owned?.primaryExit);
 	} catch (error) {
 		if (!(error instanceof Error)) throw error;
 		// Child-process errors (e.g. ENOENT) are failed executions, not host failures.
@@ -139,6 +180,9 @@ export async function execCommand(
 		clearTimeout(timeoutId);
 		clearTimeout(forceKillId);
 		options?.signal?.removeEventListener("abort", killProcess);
+		// X is not tree completion. Always pair the primary result with C, control EOF
+		// and helper close; the owned transcript bounds this wait after cleanup starts.
+		if (owned) completion = await owned.completion;
 	}
 
 	// On truncation, discard any incomplete UTF-8 suffix buffered by either decoder.
@@ -151,12 +195,23 @@ export async function execCommand(
 	// A signal-killed command has no exit code. Use the shell convention, as the bash tool does, so a
 	// timeout, an abort or a crash does not read as success (#12088).
 	const exitCode = code ?? (proc.signalCode ? 128 + (osConstants.signals[proc.signalCode] ?? 0) : 1);
+	const unconfirmed = completion?.unconfirmed === true;
+	const primaryExitCode = completion?.exitCode;
 	return {
 		stdout,
 		stderr,
-		// A truncated result must never read as success.
-		code: truncated && exitCode === 0 ? 1 : exitCode,
+		// A truncated or cleanup-unconfirmed result must never read as success. Keep a
+		// meaningful nonzero primary code; otherwise report the execution failure as 1.
+		code: (truncated || unconfirmed) && exitCode === 0 ? 1 : exitCode,
 		killed,
 		truncated,
+		...(unconfirmed
+			? {
+					cleanup: {
+						status: "unconfirmed" as const,
+						...(primaryExitCode === undefined ? {} : { primaryExitCode }),
+					},
+				}
+			: {}),
 	};
 }
