@@ -936,6 +936,28 @@
         "*"
       ]
     },
+    "extensionNodeToolchain": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "type": "string",
+          "const": "bundled"
+        },
+        {
+          "type": "string",
+          "const": "system"
+        },
+        {
+          "type": "string",
+          "const": "off"
+        }
+      ],
+      "description": "How the standalone binary exposes node/npm/npx/corepack to extensions. \"auto\" prepends the Bun toolchain and reruns a fast Bun-incompatibility failure on a real Node. \"bundled\" prepends the toolchain and never reruns. \"system\" appends it so a real Node wins. \"off\" injects nothing. PI_EXTENSION_NODE_TOOLCHAIN accepts the same four values and overrides this for one process.",
+      "default": "auto"
+    },
     "queueMode": {
       "anyOf": [
         {
