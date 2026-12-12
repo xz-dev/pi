@@ -260,7 +260,10 @@ export function extensionInstallRevision(directory: string): string | undefined 
 	}
 	for (const name of LOCKFILE_NAMES) {
 		try {
-			const digest = createHash("sha256").update(readFileSync(join(root, name))).digest("hex").slice(0, 16);
+			const digest = createHash("sha256")
+				.update(readFileSync(join(root, name)))
+				.digest("hex")
+				.slice(0, 16);
 			parts.push(`${name}:${digest}`);
 		} catch {
 			// That lockfile is not in this install.
