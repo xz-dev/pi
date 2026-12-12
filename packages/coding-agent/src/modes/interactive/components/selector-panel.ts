@@ -31,6 +31,22 @@ export abstract class SelectorPanel extends Container {
 	}
 }
 
+/** Keep the retry key visible before spending scarce rows on general model selector help. */
+export function compactModelFooter(
+	width: number,
+	height: number,
+	status: Component | undefined,
+	help: Component,
+): Component[] {
+	if (!status) return [help];
+	const rows = height - 2; // Reserve the search field and one model.
+	if (rows <= 0) return [];
+	const lines = status.render(width);
+	if (lines.length < rows) return [status, help];
+	// compactSelector would replace the last status line with its resize hint.
+	return [{ render: () => lines.slice(-rows), invalidate: () => {} }];
+}
+
 /** Compose essential headers and a height-aware list; footer content is supplemental help. */
 export function compactSelector(
 	width: number,

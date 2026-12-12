@@ -100,6 +100,25 @@ describe("responsive sibling selectors", () => {
 		},
 	);
 
+	it("prioritizes scoped catalog status over optional help without hiding the selected row", async () => {
+		harness = await createHarness({ models: [{ id: "cached" }] });
+		const selector = new ScopedModelsSelectorComponent(
+			{ allModels: [...harness.models], enabledModelIds: null, refreshStatus: "Refreshing model catalogs…" },
+			{ onChange: () => {}, onPersist: () => {}, onCancel: () => {} },
+		);
+		const screen = () => stripAnsi(selector.renderInBounds(30, 6).join("\n"));
+		expect(screen()).toContain("Refreshing model catalogs");
+		selector.setRefreshStatus("Catalog unavailable.\nPress Ctrl+G to retry.", "warning");
+		expect(screen()).toContain("Press Ctrl+G to retry.");
+		const short = stripAnsi(selector.renderInBounds(30, 3).join("\n"));
+		expect(short).toContain("Press Ctrl+G to retry.");
+		expect(short).toMatch(/→.*cached/);
+		expect(screen()).toMatch(/→.*cached/);
+		selector.setRefreshStatus("Model catalogs refreshed.", "success");
+		expect(screen()).toContain("Model catalogs refreshed.");
+		expect(screen()).not.toContain("retry");
+	});
+
 	it("does not confirm a permission choice while its explanation cannot fit", () => {
 		const selected: string[] = [];
 		const selector = new ExtensionSelectorComponent(

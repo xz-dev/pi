@@ -16,7 +16,7 @@ import { getDistinctModelName, getModelSearchPenalty, getModelSearchText } from 
 import { theme } from "../theme/theme.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
 import { keyDisplayText } from "./keybinding-hints.ts";
-import { compactSelector, SelectorPanel } from "./selector-panel.ts";
+import { compactModelFooter, compactSelector, SelectorPanel } from "./selector-panel.ts";
 
 // EnabledIds: null = all enabled (no filter), string[] = explicit ordered list
 type EnabledIds = string[] | null;
@@ -260,7 +260,7 @@ export class ScopedModelsSelectorComponent extends SelectorPanel implements Focu
 			height,
 			[this.searchInput],
 			(rowsAvailable) => renderSelectionWindow(rows, this.selectedIndex - this.getStartIndex(), rowsAvailable).lines,
-			[help, ...(this.refreshStatusText ? [this.refreshStatusText] : [])],
+			compactModelFooter(width, height, this.refreshStatusText, help),
 		);
 	}
 

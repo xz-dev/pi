@@ -17,7 +17,7 @@ import { getDistinctModelName, getModelSearchPenalty, getModelSelectorSearchText
 import { theme } from "../theme/theme.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
 import { keyDisplayText, keyHint } from "./keybinding-hints.ts";
-import { compactSelector, SelectorPanel } from "./selector-panel.ts";
+import { compactModelFooter, compactSelector, SelectorPanel } from "./selector-panel.ts";
 
 interface ModelItem {
 	provider: string;
@@ -352,22 +352,35 @@ export class ModelSelectorComponent extends SelectorPanel implements Focusable {
 			0,
 			0,
 		);
-		const header = [
-			...(this.errorMessage ? [new Text(theme.fg("error", this.errorMessage), 0, 0)] : []),
-			this.searchInput,
-		];
+		const status = new Text(
+			this.errorMessage
+				? theme.fg("error", this.errorMessage)
+				: theme.fg(this.refreshStatusSuccess ? "success" : "muted", this.refreshStatusMessage),
+			0,
+			0,
+		);
+		// When only the error and retry instruction fit, do not confirm an invisible model.
+		if (this.errorMessage && height <= 3) {
+			this.selectionVisible = false;
+			const view = new Container();
+			const lines = status.render(width);
+			const visible = lines.length > height && height > 1 ? [lines[0], ...lines.slice(1 - height)] : lines;
+			view.addChild({ render: () => visible, invalidate: () => {} });
+			if (visible.length < height) view.addChild(this.searchInput);
+			return view;
+		}
 		const items = this.filteredModels.map((item, index) => this.createModelRow(item, index).render(width));
 		return compactSelector(
 			width,
 			height,
-			header,
+			[this.searchInput],
 			(rows) => {
 				this.selectionVisible = rows > 0;
 				return items.length > 0
 					? renderSelectionWindow(items, this.selectedIndex, rows).lines
 					: new Text(theme.fg("muted", "  No matching models"), 0, 0).render(width).slice(0, rows);
 			},
-			[help],
+			compactModelFooter(width, height, status, help),
 		);
 	}
 
