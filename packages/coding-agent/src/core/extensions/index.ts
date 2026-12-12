@@ -106,6 +106,9 @@ export type {
 	GetThinkingLevelHandler,
 	GrepToolCallEvent,
 	GrepToolResultEvent,
+	IdleInterruptEvent,
+	IdleInterruptHandler,
+	IdleInterruptResult,
 	InlineExtension,
 	// Events - Input
 	InputEvent,

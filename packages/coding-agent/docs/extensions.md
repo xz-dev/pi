@@ -59,6 +59,7 @@ See [examples/extensions/](../examples/extensions/) for working implementations.
   - [Dynamic Tool Loading](#dynamic-tool-loading)
 - [MCP Servers](#mcp-servers)
 - [Custom UI](#custom-ui)
+  - [Idle interrupt](#idle-interrupt)
 - [Error Handling](#error-handling)
 - [Mode Behavior](#mode-behavior)
 - [Examples Reference](#examples-reference)
@@ -3029,6 +3030,33 @@ const current = ctx.ui.getEditorText();
 // Paste into editor (triggers paste handling, including collapse for large content)
 ctx.ui.pasteToEditor("pasted content");
 
+```
+
+<a id="idle-interrupt"></a>
+
+### Idle interrupt
+
+`ctx.ui.onIdleInterrupt` fires when the user's interrupt key reaches the main editor while the agent is idle. The key is resolved with `app.interrupt` (Escape by default). A rebound key is the one that fires; raw Escape is not special.
+
+It does not fire when an overlay, selector, or dialog has focus, when autocomplete consumes the key, or when the editor leaves bash mode (`!...`). A streaming turn, a running `!` command, compaction, retry, and branch summary still abort on that key and do not notify listeners.
+
+Every listener runs. Return `{ action: "handled" }` to suppress the default idle behavior: on an empty editor, a second press within 500ms opens the session tree or fork selector (`doubleEscapeAction`). Return nothing to leave that behavior in place. Editor text is not cleared either way. The handler must be synchronous. Call the returned function to unsubscribe.
+
+Interactive mode delivers the event. RPC, print, and JSON still have the method, and it never fires, so an extension can feature-detect stock Pi with `typeof ctx.ui.onIdleInterrupt === "function"` and no-op when it is missing. Do not use `onTerminalInput` for this: that listener runs before overlay focus and will steal the key from selectors.
+
+```typescript
+if (typeof ctx.ui.onIdleInterrupt === "function") {
+  const unsubscribe = ctx.ui.onIdleInterrupt((event) => {
+    // event.keybinding === "app.interrupt"
+    // event.data is the terminal bytes that matched the binding
+    if (!decisionPending) return;
+    cancelPendingDecision();
+    return { action: "handled" };
+  });
+}
+```
+
+```typescript
 // Stack custom autocomplete behavior on top of the built-in provider
 ctx.ui.addAutocompleteProvider((current) => ({
   triggerCharacters: ["#"],
@@ -3344,7 +3372,7 @@ const highlighted = highlightCode(code, lang);
 | JSON (`--mode json`) | `"json"` | `false` | Event stream to stdout; UI methods are no-ops |
 | Print (`-p`) | `"print"` | `false` | Extensions run but can't prompt |
 
-Use `ctx.mode === "tui"` before TUI-specific features (`custom()`, component factories, terminal input). Use `ctx.hasUI` before dialog and notification methods that work in both TUI and RPC modes.
+Use `ctx.mode === "tui"` before TUI-specific features (`custom()`, component factories, terminal input). Use `ctx.hasUI` before dialog and notification methods that work in both TUI and RPC modes. `onIdleInterrupt` is delivered only in interactive mode; the method exists in every mode so extensions can feature-detect it, and it never fires in RPC, print, or JSON.
 
 <a id="use-examples-as-the-implementation-reference"></a>
 
