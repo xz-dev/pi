@@ -11,6 +11,7 @@ import {
 	Spacer,
 	Text,
 } from "@earendil-works/pi-tui";
+import { modelRefreshStatus } from "../model-catalog-refresh.ts";
 import { getDistinctModelName, getModelSearchPenalty, getModelSearchText } from "../model-search.ts";
 import { theme } from "../theme/theme.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
@@ -84,6 +85,7 @@ export interface ModelsConfig {
 }
 
 export interface ModelsCallbacks {
+	onRefresh?: () => void;
 	/** Called whenever the enabled model set or order changes (session-only, no persist) */
 	onChange: (enabledModelIds: string[] | null) => void | Promise<void>;
 	/** Called when user wants to persist current selection to settings */
@@ -183,7 +185,8 @@ export class ScopedModelsSelectorComponent extends Container implements Focusabl
 	}
 
 	setRefreshStatus(message: string, kind: "muted" | "success" | "warning"): void {
-		this.refreshStatusText?.setText(theme.fg(kind, `  ${message}`));
+		const status = kind === "muted" || !this.callbacks.onRefresh ? message : modelRefreshStatus(message, kind);
+		this.refreshStatusText?.setText(theme.fg(kind, `  ${status}`));
 	}
 
 	private buildItems(): ModelItem[] {
@@ -385,6 +388,11 @@ export class ScopedModelsSelectorComponent extends Container implements Focusabl
 			this.callbacks.onPersist(this.enabledIds === null ? null : [...this.enabledIds]);
 			this.isDirty = false;
 			this.footerText.setText(this.getFooterText());
+			return;
+		}
+
+		if (this.callbacks.onRefresh && kb.matches(data, "app.models.refresh")) {
+			this.callbacks.onRefresh();
 			return;
 		}
 

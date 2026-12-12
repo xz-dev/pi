@@ -43,6 +43,16 @@ export function keyHint(keybinding: Keybinding, description: string): string {
 	return theme.fg("dim", keyText(keybinding)) + theme.fg("muted", ` ${description}`);
 }
 
+export function modelRefreshKey(): string {
+	const kb = getKeybindings();
+	// A user may already have rebound Save to the new default refresh key.
+	const saveKeys = kb.getKeys("app.models.save");
+	return formatKeys(
+		kb.getKeys("app.models.refresh").filter((key) => !saveKeys.includes(key)),
+		{ capitalize: true },
+	);
+}
+
 export function rawKeyHint(key: string, description: string): string {
 	return theme.fg("dim", formatKeyText(key)) + theme.fg("muted", ` ${description}`);
 }
