@@ -165,7 +165,14 @@ import { ExtensionEditorComponent } from "./components/extension-editor.ts";
 import { ExtensionInputComponent } from "./components/extension-input.ts";
 import { ExtensionSelectorComponent } from "./components/extension-selector.ts";
 import { FooterComponent, formatTokens } from "./components/footer.ts";
-import { formatKeyText, keyDisplayText, keyHint, keyText, rawKeyHint } from "./components/keybinding-hints.ts";
+import {
+	formatKeyText,
+	keyDisplayText,
+	keyHint,
+	keyText,
+	modelRefreshKey,
+	rawKeyHint,
+} from "./components/keybinding-hints.ts";
 import { LoginDialogComponent } from "./components/login-dialog.ts";
 import { createMarkdownTransform } from "./components/markdown-transform.ts";
 import { createMermaidMarkdownTransformer } from "./components/mermaid.ts";
@@ -5760,18 +5767,53 @@ export class InteractiveMode {
 			this.ui.requestRender();
 		};
 
-		this.showSelector((done) => {
-			let disposed = false;
-			let timedOut = false;
+		let active: AbortController | undefined;
+		const refresh = async (selector: ScopedModelsSelectorComponent, source?: "manual"): Promise<void> => {
+			if (active) return;
 			const controller = new AbortController();
+			active = controller;
 			const timeoutMs = this.session.settingsManager.getModelRefreshTimeoutMs();
-			const timeout =
-				timeoutMs === undefined
-					? undefined
-					: setTimeout(() => {
-							timedOut = true;
-							controller.abort();
-						}, timeoutMs);
+			const timeout = timeoutMs === undefined ? undefined : setTimeout(() => controller.abort(), timeoutMs);
+			selector.setRefreshStatus("Refreshing model catalogs…", "muted");
+			this.ui.requestRender();
+			try {
+				const result = await refreshModelCatalogs(this.session.modelRuntime, controller.signal, source);
+				if (!active) return;
+				availableModels = [...this.session.modelRuntime.getAvailableSnapshot()];
+				availableModelIds = new Set(availableModels.map((model) => `${model.provider}/${model.id}`));
+				if (!selectionChanged && sessionScopedModels.length === 0) {
+					currentEnabledIds = configuredEnabledIds(availableModels);
+					selector.updateModels(availableModels, currentEnabledIds);
+				} else {
+					selector.updateModels(availableModels);
+				}
+				if (currentEnabledIds !== null) updateSessionModels(currentEnabledIds);
+				if (result.aborted && controller.signal.aborted) {
+					selector.setRefreshStatus("Model refresh timed out; showing cached models.", "warning");
+				} else if (result.errors.size > 0) {
+					selector.setRefreshStatus(
+						`Could not refresh ${[...result.errors.keys()].join(", ")}; showing cached models.`,
+						"warning",
+					);
+				} else {
+					selector.setRefreshStatus("Model catalogs refreshed.", "success");
+				}
+			} catch (error) {
+				if (!active) return;
+				selector.setRefreshStatus(
+					controller.signal.aborted
+						? "Model refresh timed out; showing cached models."
+						: `Could not refresh model catalogs: ${error instanceof Error ? error.message : String(error)}`,
+					"warning",
+				);
+			} finally {
+				clearTimeout(timeout);
+				active = undefined;
+			}
+			this.ui.requestRender();
+		};
+
+		this.showSelector((done) => {
 			const selector = new ScopedModelsSelectorComponent(
 				{
 					allModels: availableModels,
@@ -5779,6 +5821,7 @@ export class InteractiveMode {
 					refreshStatus: "Refreshing model catalogs…",
 				},
 				{
+					onRefresh: () => void refresh(selector, "manual"),
 					onChange: (enabledIds) => {
 						selectionChanged = true;
 						updateSessionModels(enabledIds);
@@ -5798,48 +5841,13 @@ export class InteractiveMode {
 					},
 				},
 			);
-			void refreshModelCatalogs(this.session.modelRuntime, controller.signal)
-				.then((result) => {
-					if (disposed) return;
-					availableModels = [...this.session.modelRuntime.getAvailableSnapshot()];
-					availableModelIds = new Set(availableModels.map((model) => `${model.provider}/${model.id}`));
-					if (!selectionChanged && sessionScopedModels.length === 0) {
-						currentEnabledIds = configuredEnabledIds(availableModels);
-						selector.updateModels(availableModels, currentEnabledIds);
-					} else {
-						selector.updateModels(availableModels);
-					}
-					if (currentEnabledIds !== null) updateSessionModels(currentEnabledIds);
-					if (result.aborted && timedOut) {
-						selector.setRefreshStatus("Model refresh timed out; showing cached models.", "warning");
-					} else if (result.errors.size > 0) {
-						selector.setRefreshStatus(
-							`Could not refresh ${[...result.errors.keys()].join(", ")}; showing cached models.`,
-							"warning",
-						);
-					} else {
-						selector.setRefreshStatus("Model catalogs refreshed.", "success");
-					}
-					this.ui.requestRender();
-				})
-				.catch((error: unknown) => {
-					if (disposed) return;
-					selector.setRefreshStatus(
-						timedOut
-							? "Model refresh timed out; showing cached models."
-							: `Could not refresh model catalogs: ${error instanceof Error ? error.message : String(error)}`,
-						"warning",
-					);
-					this.ui.requestRender();
-				})
-				.finally(() => clearTimeout(timeout));
+			void refresh(selector);
 			return {
 				component: selector,
 				focus: selector,
 				dispose: () => {
-					disposed = true;
-					clearTimeout(timeout);
-					controller.abort();
+					active?.abort();
+					active = undefined;
 				},
 			};
 		});
@@ -6514,13 +6522,18 @@ export class InteractiveMode {
 		const controller = new AbortController();
 		const timeoutMs = session.settingsManager.getModelRefreshTimeoutMs();
 		const timeout = timeoutMs === undefined ? undefined : setTimeout(() => controller.abort(), timeoutMs);
+		const warnRefresh = (reason: string) => {
+			const key = modelRefreshKey();
+			const retry = key ? ` Open /model and press ${key} to retry.` : " Open /model to retry.";
+			this.showWarning(`${actionLabel}, but its model catalog ${reason}${retry}`);
+		};
 		void session.modelRuntime
 			.refresh({ providers: [providerId], signal: controller.signal })
 			.then(async (result) => {
 				if (result.aborted) {
-					this.showWarning(`${actionLabel}, but its model catalog refresh timed out; using cached models.`);
+					warnRefresh("refresh timed out; using cached models.");
 				} else if (result.errors.size > 0) {
-					this.showWarning(`${actionLabel}, but its model catalog could not be refreshed; using cached models.`);
+					warnRefresh("could not be refreshed; using cached models.");
 				}
 				// Do not replace a model or session selected while the refresh was running.
 				if (deferSelection && this.session === session && session.model === previousModel) {
@@ -6531,9 +6544,7 @@ export class InteractiveMode {
 				this.ui.requestRender();
 			})
 			.catch((error: unknown) => {
-				this.showWarning(
-					`${actionLabel}, but its model catalog could not be refreshed: ${error instanceof Error ? error.message : String(error)}`,
-				);
+				warnRefresh(`could not be refreshed: ${error instanceof Error ? error.message : String(error)}.`);
 			})
 			.finally(() => clearTimeout(timeout));
 	}
