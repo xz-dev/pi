@@ -156,7 +156,6 @@ PATCH_ORDER=(
 	env-connection-close-windows
 	chord-sync-test-timeout
 	env-windows-rename-retry
-	ai-gc-weakref-settle
 	preserve-tool-arguments-json
 	codemode-standalone-worker
 	idle-interrupt-hook
