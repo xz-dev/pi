@@ -1267,6 +1267,26 @@ pi.on("tool_result", async (event, ctx) => {
 
 Control flow helpers. `ctx.isIdle()` is false while Pi is processing an agent run, automatic retry, auto-compaction retry, or queued continuation.
 
+### ctx.getSessionActivity() / ctx.onSessionActivityChange(listener)
+
+`ctx.isIdle()` describes the foreground. It can be true while `Working | 1 long-turn task` is visible. Use `ctx.getSessionActivity()` to read a snapshot of the current session, even in headless mode or with the indicator hidden.
+
+- `state` is the first applicable value: `branchSummary`, `compaction` (foreground), `retry`, `working` (an active run or managed task), then `idle`.
+- `runActive` reports an active agent run. `backgroundCompaction` reports concurrent background compaction independently of `state`.
+- `ordinaryTasks` and `longTurnTasks` count active managed tasks, including tasks awaiting renewal or still stopping. Retained results don't count. The snapshot contains no task IDs, arguments or output.
+
+`ctx.onSessionActivityChange(listener)` returns an unsubscribe function. Subscribe first, then read the initial snapshot. Changes arrive synchronously in order, including when a task ends without a new agent turn. Keep listeners brief. The supplied value describes that transition; read again before acting if you need the latest state. Reload and session replacement remove the old subscription. Neither method requests a turn or changes how Pi delivers task notices.
+
+```typescript
+pi.on("session_start", (_event, ctx) => {
+  const update = (activity: SessionActivity) => ctx.ui.setStatus("activity", activity.state);
+  ctx.onSessionActivityChange(update);
+  update(ctx.getSessionActivity());
+});
+```
+
+Import `SessionActivity` as a type from `@earendil-works/pi-coding-agent`. Use `agent_settled` for a run's outcome, not a change to `idle`.
+
 ### ctx.shutdown()
 
 Request a graceful shutdown of pi.
