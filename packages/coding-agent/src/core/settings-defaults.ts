@@ -1,3 +1,5 @@
+import { BASE_EXTENSION_DEFAULTS } from "./extension-node-fallback-policy.ts";
+export { BASE_EXTENSION_DEFAULTS };
 import { DEFAULT_MAX_AGENT_RETRY_DELAY_MS } from "@earendil-works/pi-ai/utils/retry";
 
 /** Runtime defaults shared by settings accessors and the published JSON Schema. */
@@ -73,6 +75,8 @@ export const SETTINGS_DEFAULTS = {
 		refreshTimeoutMs: 60_000,
 	},
 	cacheWarming: "idle",
+	// Distribution defaults override these base values with explicit properties later in the object.
+	...BASE_EXTENSION_DEFAULTS,
 	tuiMode: "fullscreen",
 	fullscreenExitOutput: "transcript",
 	fullscreenScrollbar: "auto",
