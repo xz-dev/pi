@@ -439,6 +439,7 @@ export class ExtensionRunner {
 	private getModel: () => Model<any> | undefined = () => undefined;
 	private getScopedModels: () => readonly ScopedModel[] = () => [];
 	private isIdleFn: () => boolean = () => true;
+	private activityActions: Pick<ExtensionContextActions, "getSessionActivity" | "onSessionActivityChange"> | undefined;
 	private isProjectTrustedFn: () => boolean = () => true;
 	private getSignalFn: () => AbortSignal | undefined = () => undefined;
 	private waitForIdleFn: () => Promise<void> = async () => {};
@@ -535,6 +536,7 @@ export class ExtensionRunner {
 		this.getModel = contextActions.getModel;
 		this.getScopedModels = contextActions.getScopedModels;
 		this.isIdleFn = contextActions.isIdle;
+		this.activityActions = contextActions;
 		this.isProjectTrustedFn = contextActions.isProjectTrusted;
 		this.getSignalFn = contextActions.getSignal;
 		this.abortFn = contextActions.abort;
@@ -823,6 +825,12 @@ export class ExtensionRunner {
 		}
 	}
 
+	private getActivityActions() {
+		this.assertActive();
+		if (!this.activityActions) throw new Error("Session activity is not available before bindCore()");
+		return this.activityActions;
+	}
+
 	private assertActive(): void {
 		if (this.staleMessage) {
 			throw new Error(this.staleMessage);
@@ -1033,6 +1041,9 @@ export class ExtensionRunner {
 				runner.assertActive();
 				return runner.isIdleFn();
 			},
+			getSessionActivity: () => runner.getActivityActions().getSessionActivity(),
+			onSessionActivityChange: (listener) =>
+				runner.runtime.trackEventBusSubscription(runner.getActivityActions().onSessionActivityChange(listener)),
 			isProjectTrusted: () => {
 				runner.assertActive();
 				return runner.isProjectTrustedFn();
