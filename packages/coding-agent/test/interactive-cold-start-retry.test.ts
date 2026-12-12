@@ -597,7 +597,10 @@ describe("cold-start retry", () => {
 				if (operation === "retry") expect(reopened.getLeafId()).not.toBe(previousLeaf);
 				// The aborted record's working-end closes the run: no auto recovery.
 				expect(reopened.hasUnfinishedWork()).toBe(false);
-				const restored = await createHarness({ sessionManager: reopened, settings: { retry: { enabled: false }, radiusIntroShown: true } });
+				const restored = await createHarness({
+					sessionManager: reopened,
+					settings: { retry: { enabled: false }, radiusIntroShown: true },
+				});
 				harnesses.push(restored);
 				restored.session.refreshContext();
 				expect(restored.session.canRetry).toBe(true);

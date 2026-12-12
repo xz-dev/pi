@@ -181,6 +181,7 @@ export type {
 	SetLabelHandler,
 	SetModelHandler,
 	SetThinkingLevelHandler,
+	SlowExtensionHookEntry,
 	SystemPromptModel,
 	TerminalInputHandler,
 	ThinkingLevelSelectEvent,
@@ -221,7 +222,6 @@ export type {
 	WorkingIndicatorOptions,
 	WriteToolCallEvent,
 	WriteToolResultEvent,
-	SlowExtensionHookEntry,
 } from "./types.ts";
 // Type guards
 export {
