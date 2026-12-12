@@ -600,12 +600,20 @@ class ResourceList implements Component, Focusable {
 			scope === "project" ? this.settingsManager.getProjectSettings() : this.settingsManager.getGlobalSettings();
 
 		const packages = [...(settings.packages ?? [])] as PackageSource[];
-		const pkgIndex = packages.findIndex((pkg) => {
+		let pkgIndex = packages.findIndex((pkg) => {
 			const source = typeof pkg === "string" ? pkg : pkg.source;
 			return source === item.metadata.source;
 		});
 
-		if (pkgIndex === -1) return;
+		if (pkgIndex === -1) {
+			if (scope === "project") return;
+			const inherited = this.settingsManager.distributionPackages.find(
+				(pkg) => (typeof pkg === "string" ? pkg : pkg.source) === item.metadata.source,
+			);
+			if (!inherited) return;
+			// Write only the package the user changed, preserving its other resource filters.
+			pkgIndex = packages.push(typeof inherited === "string" ? inherited : { ...inherited }) - 1;
+		}
 
 		let pkg = packages[pkgIndex];
 
