@@ -113,6 +113,18 @@ function extractQuotedPrefix(text: string): string | null {
 	return text.slice(quoteStart);
 }
 
+// Extract the attachment token before the cursor, with the same quoting and wrappers as file completion.
+export function extractAtPrefix(text: string): string | null {
+	const quotedPrefix = extractQuotedPrefix(text);
+	if (quotedPrefix?.startsWith('@"')) {
+		return quotedPrefix;
+	}
+
+	const lastDelimiterIndex = findLastDelimiter(text);
+	const token = stripLeadingWrappers(lastDelimiterIndex === -1 ? text : text.slice(lastDelimiterIndex + 1));
+	return token.startsWith("@") ? token : null;
+}
+
 function parsePathPrefix(prefix: string): { rawPrefix: string; isAtPrefix: boolean; isQuotedPrefix: boolean } {
 	if (prefix.startsWith('@"')) {
 		return { rawPrefix: prefix.slice(2), isAtPrefix: true, isQuotedPrefix: true };
@@ -318,7 +330,7 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 		const currentLine = lines[cursorLine] || "";
 		const textBeforeCursor = currentLine.slice(0, cursorCol);
 
-		const atPrefix = this.extractAtPrefix(textBeforeCursor);
+		const atPrefix = extractAtPrefix(textBeforeCursor);
 		if (atPrefix) {
 			const { rawPrefix, isQuotedPrefix } = parsePathPrefix(atPrefix);
 			const suggestions = await this.getFuzzyFileSuggestions(rawPrefix, {
@@ -375,7 +387,7 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 			}
 
 			const commandName = commandText.slice(1, spaceIndex);
-			const argumentText = commandText.slice(spaceIndex + 1);
+			const argumentText = commandText.slice(spaceIndex + 1).replace(/^ +/, "");
 
 			const command = this.commands.find((cmd) => {
 				const name = "name" in cmd ? cmd.name : cmd.value;
@@ -495,23 +507,6 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 			cursorLine,
 			cursorCol: beforePrefix.length + cursorOffset,
 		};
-	}
-
-	// Extract @ prefix for fuzzy file suggestions
-	private extractAtPrefix(text: string): string | null {
-		const quotedPrefix = extractQuotedPrefix(text);
-		if (quotedPrefix?.startsWith('@"')) {
-			return quotedPrefix;
-		}
-
-		const lastDelimiterIndex = findLastDelimiter(text);
-		const token = stripLeadingWrappers(lastDelimiterIndex === -1 ? text : text.slice(lastDelimiterIndex + 1));
-
-		if (token.startsWith("@")) {
-			return token;
-		}
-
-		return null;
 	}
 
 	// Extract a path-like prefix from the text before cursor
