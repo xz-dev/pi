@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { streamSimple as streamGoogleGenerativeAI } from "../src/api/google-generative-ai.ts";
 import { streamSimple as streamGoogleVertex } from "../src/api/google-vertex.ts";
-import type { Api, FetchFunction, Model } from "../src/types.ts";
+import type { Api, FetchFunction, Model, SimpleStreamOptions } from "../src/types.ts";
 import { isRetryableAssistantError } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
@@ -46,8 +46,12 @@ const adapters = [
 		expectedBlockError:
 			"Google prompt blocked: PROHIBITED_CONTENT. Safety rating: HARM_CATEGORY_SEXUALLY_EXPLICIT (HIGH)",
 		expectedEmptyError: "Google stream ended without a finish reason after receiving 0 chunks",
-		createStream: (fetch: FetchFunction) =>
-			streamGoogleGenerativeAI(createModel("google-generative-ai"), context, { apiKey: "test-key", fetch }),
+		createStream: (fetch: FetchFunction, options: Partial<SimpleStreamOptions> = {}) =>
+			streamGoogleGenerativeAI(createModel("google-generative-ai"), context, {
+				apiKey: "test-key",
+				fetch,
+				...options,
+			}),
 	},
 	{
 		name: "Google Vertex",
@@ -55,12 +59,23 @@ const adapters = [
 		expectedBlockError:
 			"Google Vertex prompt blocked: PROHIBITED_CONTENT. Blocked by policy. Safety rating: HARM_CATEGORY_SEXUALLY_EXPLICIT (HIGH)",
 		expectedEmptyError: "Google Vertex stream ended without a finish reason after receiving 0 chunks",
-		createStream: (fetch: FetchFunction) =>
-			streamGoogleVertex(createModel("google-vertex"), context, { apiKey: "test-key", fetch }),
+		createStream: (fetch: FetchFunction, options: Partial<SimpleStreamOptions> = {}) =>
+			streamGoogleVertex(createModel("google-vertex"), context, { apiKey: "test-key", fetch, ...options }),
 	},
 ];
 
 describe("Google stream errors", () => {
+	it.each(adapters)("reports onRequestSent for a successful $name response", async ({ createStream }) => {
+		const onRequestSent = vi.fn();
+		const chunk = {
+			candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "STOP" }],
+			usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
+		};
+		const result = await createStream(createFetch(`data: ${JSON.stringify(chunk)}\n\n`), { onRequestSent }).result();
+		expect(result.stopReason).toBe("stop");
+		expect(onRequestSent).toHaveBeenCalledTimes(1);
+	});
+
 	// Regression for #12330.
 	it.each(adapters)(
 		"distinguishes a blocked prompt from an empty $name stream",
