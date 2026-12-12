@@ -1,9 +1,10 @@
 import type { ManagedExecutionOutcome, ManagedExecutionRegistry } from "@earendil-works/pi-agent-core";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import type { AgentSessionEvent } from "../src/core/agent-session.ts";
 import type { AgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
-import type { ExtensionUIContext } from "../src/core/extensions/index.ts";
+import type { ExtensionContext, ExtensionUIContext } from "../src/core/extensions/index.ts";
 import { CustomEditor } from "../src/modes/interactive/components/custom-editor.ts";
 import type { WorkingStatusIndicator } from "../src/modes/interactive/components/status-indicator.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
@@ -84,6 +85,46 @@ async function setup(options?: Parameters<typeof createHarness>[0]) {
 }
 
 describe("interactive managed tasks", () => {
+	it("keeps the foreground idle at settlement while a long-turn task is still working", async () => {
+		let settled: ExtensionContext | undefined;
+		const ui = await setup({
+			extensionFactories: [
+				(pi) => {
+					pi.on("agent_settled", (_event, ctx) => {
+						settled = ctx;
+					});
+				},
+			],
+		});
+		try {
+			await ui.mode.init();
+			const task = registerTask(ui.registry, "long_turn");
+			ui.harness.setResponses([fauxAssistantMessage("Waiting for the build.")]);
+			await ui.harness.session.prompt("start");
+			expect(settled?.isIdle()).toBe(true);
+			expect(settled?.getSessionActivity()).toEqual({
+				state: "working",
+				runActive: false,
+				backgroundCompaction: false,
+				ordinaryTasks: 0,
+				longTurnTasks: 1,
+			});
+			expect(ui.status()?.renderInBorder(110)).toContain("Working | 1 long-turn task");
+			const transitions: string[] = [];
+			const unsubscribe = settled?.onSessionActivityChange(({ state }) => transitions.push(state));
+			settled?.ui.setWorkingVisible(false);
+			expect(settled?.getSessionActivity().state).toBe("working");
+			settled?.ui.setWorkingVisible(true);
+			await task.finish();
+			await Promise.resolve();
+			expect(transitions).toEqual(["idle"]);
+			unsubscribe?.();
+			expect(settled?.getSessionActivity()).toMatchObject({ state: "idle", longTurnTasks: 0 });
+			expect(ui.status()).toBeUndefined();
+		} finally {
+			ui.cleanup();
+		}
+	});
 	it("counts both kinds on the existing label and stays Working after the foreground ends", async () => {
 		const ui = await setup();
 		try {
