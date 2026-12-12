@@ -109,8 +109,12 @@ test("upstream sync integrates and tests managed tool execution compatibility", 
   assertChainEdge(script, "esc-abort", "manual-retry");
   assert.match(script, /require_ancestor "\$pred" "\$name"/);
   assert.doesNotMatch(script, /resolve-(?:agent-run-failure-seam|managed-tool|esc-abort|manual-retry)/);
-  assert.match(syncWorkflowText, /test\/managed-tool-executions\.test\.ts/);
-  assert.match(syncWorkflowText, /test\/managed-tool-executions-esc-abort\.test\.ts/);
+  const steps = syncWorkflow.jobs["sync-main-with-squash-branches"].steps;
+  const focused = steps.find((step) => step.name === "Run focused integration tests").run;
+  assert.match(focused, /test\/managed-tool-executions\.test\.ts/);
+  assert.match(focused, /test\/managed-tool-executions-esc-abort\.test\.ts/);
+  assert.match(focused, /test\/suite\/session-activity\.test\.ts/);
+  assert.match(focused, /test\/interactive-tool-call-tasks\.test\.ts/);
   assert.match(readFileSync(join(ROOT, "docs", "downstream-changes.md"), "utf8"), /patch\/managed-tool-executions/);
   assert.match(readFileSync(join(ROOT, "MAINTAIN.md"), "utf8"), /declared ancestry edges only where a descendant's range truly depends on the predecessor/);
 });
