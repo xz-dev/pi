@@ -29,8 +29,8 @@ function writeChangelog(root, text) {
 	writeFileSync(join(root, "packages", "ai", "CHANGELOG.md"), text);
 }
 
-function check(root) {
-	return spawnSync(process.execPath, [script], { cwd: root, encoding: "utf8" });
+function check(root, ...args) {
+	return spawnSync(process.execPath, [script, ...args], { cwd: root, encoding: "utf8" });
 }
 
 test("passes when new entries are under [Unreleased]", (t) => {
@@ -39,6 +39,22 @@ test("passes when new entries are under [Unreleased]", (t) => {
 	const result = check(root);
 	assert.equal(result.status, 0, result.stderr);
 	assert.match(result.stdout, /match v1\.0\.0/);
+});
+
+test("checks the selected release even when a newer tag is present", (t) => {
+	const root = releasedRepository(t);
+	const git = (...args) => execFileSync("git", args, { cwd: root, stdio: "ignore" });
+	writeChangelog(root, `# Changelog\n\n## [2.0.0] - 2026-02-01\n\n- New release\n\n${RELEASED}`);
+	git("add", "packages/ai/CHANGELOG.md");
+	git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--quiet", "-m", "Release v2.0.0");
+	git("tag", "v2.0.0");
+	writeChangelog(root, `# Changelog\n\n${RELEASED}`);
+
+	assert.equal(check(root).status, 1);
+	const pinned = check(root, "v1.0.0");
+	assert.equal(pinned.status, 0, pinned.stderr);
+	assert.match(pinned.stdout, /match v1\.0\.0/);
+	assert.notEqual(check(root, "v9.0.0").status, 0);
 });
 
 // Entries of PR #11975, merged after v1.5.1, landed under [1.5.1].

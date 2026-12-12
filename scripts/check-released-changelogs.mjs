@@ -6,7 +6,7 @@
  * A branch that adds an entry under `## [Unreleased]` and is merged after a release lands the entry under the release's
  * heading: the diff anchors on the lines around it, which the release left under `## [x.y.z]`. The newest tag's file
  * holds every released section as released, so one comparison per changelog covers them all.
- * CI runs this after fetching the newest tag; `npm run check` does not.
+ * CI can supply the release tag matching a rebuilt upstream snapshot.
  */
 
 import { execFileSync } from "node:child_process";
@@ -16,9 +16,9 @@ import { getPublicWorkspacePackages } from "./release-packages.mjs";
 
 const RELEASED_HEADING = /^## \[\d+\.\d+\.\d+\]/m;
 
-const tag = git(["tag", "--list", "v*.*.*", "--sort=-v:refname"]).split("\n")[0];
-if (!tag) {
-	console.error("No release tag found. Fetch the newest one: git fetch --depth=1 origin refs/tags/<tag>:refs/tags/<tag>");
+const tag = process.argv[2] ?? git(["tag", "--list", "v*.*.*", "--sort=-v:refname"]).split("\n")[0];
+if (!tag || (process.argv[2] !== undefined && (!/^v\d+\.\d+\.\d+$/.test(tag) || git(["tag", "--list", tag]) !== tag))) {
+	console.error(`Release tag ${tag || "(none selected)"} not found. Fetch the matching upstream release tag.`);
 	process.exit(1);
 }
 
