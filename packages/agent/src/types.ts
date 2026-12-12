@@ -15,7 +15,8 @@ import type {
 	Usage,
 } from "@earendil-works/pi-ai";
 import type { Static } from "@earendil-works/pi-schema";
-import type { BackgroundToolCalls, ManagedExecutionRegistry } from "./managed-executions.ts";
+import type { BackgroundExecutionCoordinator } from "./background-executions.ts";
+import type { BackgroundToolCallRule, BackgroundToolCalls, ManagedExecutionRegistry } from "./managed-executions.ts";
 
 /**
  * Stream function used by the agent loop. `Models.streamSimple` satisfies
@@ -288,6 +289,9 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 */
 	prepareRequest?: PrepareRequest;
 
+	/** Observe the projected input immediately before calling the conversational stream function. */
+	beforeModelRequest?: (messages: readonly AgentMessage[], projected: readonly Message[]) => void;
+
 	/**
 	 * Called after `turn_end` when the loop will continue, immediately before the next turn starts.
 	 * Return replacement context/model/thinking state or messages to append to affect that turn.
@@ -335,6 +339,13 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	toolExecution?: ToolExecutionMode;
 	/** Per-tool rules for detaching long-running executions from the active agent loop. */
 	backgroundToolCalls?: BackgroundToolCalls;
+	/**
+	 * Dynamic replacement for `backgroundToolCalls`. When present, it alone decides whether a tool
+	 * has a detach rule, so callers can answer for tools registered after startup.
+	 */
+	getBackgroundToolCallRule?: (toolName: string) => BackgroundToolCallRule | undefined;
+	/** Execution ancestry shared with nested tool dispatch. */
+	backgroundExecutions?: BackgroundExecutionCoordinator;
 	/** Registry owned by the current Agent instance. */
 	managedExecutions?: ManagedExecutionRegistry;
 
