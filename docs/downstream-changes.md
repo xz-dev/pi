@@ -229,6 +229,12 @@ Show pending changes in the message list: `Model: old → new` and `Thinking lev
 
 Model catalog refresh, selection, and provider-facing fixes.
 
+- Press `Ctrl+R` in `/model` (`Ctrl+L`) or `/scoped-models` to refresh after a successful check or retry after a failure. The picker shows the configured shortcut (`app.models.refresh`).
+  - Use case: Check for a newly enabled model or retry a timeout without losing your search, highlighted model or unsaved scope edits.
+  - Limits: Pi ignores repeated presses during a refresh. It rechecks fresh catalogs online; `PI_OFFLINE` limits it to local configuration and cached models.
+  - Details: [Select a model](../packages/coding-agent/docs/models.md#select-a-model), [keybindings](../packages/coding-agent/docs/keybindings.md#models-and-thinking)
+  - Patch branches: [`patch/model-refresh`](https://github.com/xz-dev/pi/tree/patch/model-refresh), [`patch/responsive-selectors`](https://github.com/xz-dev/pi/tree/patch/responsive-selectors)
+
 - Wait for extension-provider registration refreshes before startup resolves configured models, while preserving synchronous registration and caller-owned cancellation.
   - Use case: Start with models an extension registered asynchronously instead of resolving a stale catalog.
   - Patch branch: [`patch/model-refresh`](https://github.com/xz-dev/pi/tree/patch/model-refresh)
