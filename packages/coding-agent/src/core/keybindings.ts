@@ -117,6 +117,10 @@ const APP_KEYBINDINGS = {
 		defaultKeys: "ctrl+backspace",
 		description: "Delete session when query is empty",
 	},
+	"app.models.refresh": {
+		defaultKeys: "ctrl+r",
+		description: "Refresh model catalogs",
+	},
 	"app.models.save": {
 		defaultKeys: "ctrl+s",
 		description: "Save model selection",
