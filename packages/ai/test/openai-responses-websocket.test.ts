@@ -5,6 +5,7 @@ import {
 	type OpenAIResponsesOptions,
 	resetOpenAIResponsesWebSocketDebugStats,
 	stream,
+	streamSimple,
 } from "../src/api/openai-responses.ts";
 import type { Model, TranscriptContext } from "../src/types.ts";
 import { type RetryPolicy, retryAssistantCall } from "../src/utils/retry.ts";
@@ -48,6 +49,7 @@ interface SentFrame {
 }
 
 function mockTransport() {
+	let sendFailure: Error | undefined;
 	const sent: SentFrame[] = [];
 	const sockets: MockWebSocket[] = [];
 	const connectHeaders: Record<string, string>[] = [];
@@ -87,6 +89,7 @@ function mockTransport() {
 			queueMicrotask(() => this.dispatchEvent(new Event("open")));
 		}
 		send(data: string): void {
+			if (sendFailure) throw sendFailure;
 			sent.push({ ...JSON.parse(data), connection: this.connection, url: connectUrls.at(-1)!, headers: {} });
 			queueMicrotask(() => onSend(this));
 		}
@@ -121,7 +124,19 @@ function mockTransport() {
 		stream(model, input, { apiKey, sessionId, ...options }).result();
 	const recover = (options: Partial<OpenAIResponsesOptions> = {}, input: TranscriptContext = context) =>
 		retryAssistantCall(() => run(options, input), { enabled: false, maxRetries: 0, baseDelayMs: 0 }, options.signal);
-	return { run, recover, onSend, fetchMock, sent, sockets, connectHeaders, connectUrls };
+	return {
+		run,
+		recover,
+		onSend,
+		fetchMock,
+		sent,
+		sockets,
+		connectHeaders,
+		connectUrls,
+		setSendFailure(error: Error | undefined) {
+			sendFailure = error;
+		},
+	};
 }
 
 describe("openai-responses WebSocket transport", () => {
@@ -565,16 +580,58 @@ describe("openai-responses WebSocket transport", () => {
 		expect(sent).toHaveLength(1);
 	});
 
+	it("reports onRequestSent after a successful socket send through simple options", async () => {
+		const { sent } = mockTransport();
+		let calls = 0;
+		let sendAlreadyRecorded = false;
+		const result = await streamSimple(model, context, {
+			apiKey,
+			sessionId,
+			responseCheckpointExclude: ["*"],
+			onRequestSent: () => {
+				calls++;
+				sendAlreadyRecorded = sent.length === 1;
+			},
+		}).result();
+		expect(result.stopReason).toBe("stop");
+		expect(calls).toBe(1);
+		expect(sendAlreadyRecorded).toBe(true);
+	});
+
+	it("does not report onRequestSent when socket.send throws", async () => {
+		const { run, sent, setSendFailure } = mockTransport();
+		setSendFailure(new Error("send boom"));
+		const onRequestSent = vi.fn();
+		const result = await run({ transport: "websocket", responseCheckpointExclude: ["*"], onRequestSent });
+		expect(result.stopReason).toBe("error");
+		expect(sent).toHaveLength(0);
+		expect(onRequestSent).not.toHaveBeenCalled();
+	});
+
+	it("a throwing onRequestSent hook does not become a transport failure", async () => {
+		const { run, sent } = mockTransport();
+		const result = await run({
+			responseCheckpointExclude: ["*"],
+			onRequestSent: () => {
+				throw new Error("hook boom");
+			},
+		});
+		expect(result.stopReason).toBe("stop");
+		expect(sent).toHaveLength(1);
+	});
+
 	it("does not treat an unserializable caller payload as a transport failure", async () => {
 		const { run, sent, fetchMock } = mockTransport();
 		const inject = (params: unknown) => ({
 			...(params as Record<string, unknown>),
 			badValue: 10n,
 		});
-		const result = await run({ onPayload: inject });
+		const onRequestSent = vi.fn();
+		const result = await run({ onPayload: inject, onRequestSent });
 		expect(result.stopReason).toBe("error");
 		expect(sent).toHaveLength(0);
 		expect(fetchMock).not.toHaveBeenCalled();
+		expect(onRequestSent).not.toHaveBeenCalled();
 		expect(result.diagnostics?.some((d) => d.type === "provider_transport_failure")).not.toBe(true);
 		expect(getOpenAIResponsesWebSocketDebugStats(sessionId)?.websocketFailures ?? 0).toBe(0);
 		expect(getOpenAIResponsesWebSocketDebugStats(sessionId)?.websocketFallbackActive ?? false).toBe(false);
