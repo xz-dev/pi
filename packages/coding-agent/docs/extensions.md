@@ -3042,6 +3042,9 @@ ctx.ui.setHiddenThinkingLabel();  // Restore default
 // Raw terminal input (interactive mode only); return { consume: true } to swallow it
 const unsubscribe = ctx.ui.onTerminalInput((data) => undefined);
 
+// Input the focused UI did not consume. A focused overlay, including Escape that closes it, gets the key first.
+const stopWatching = ctx.ui.onUnconsumedTerminalInput((data) => undefined);
+
 // Terminal title
 ctx.ui.setTitle("pi - my-project");
 
