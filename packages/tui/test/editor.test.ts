@@ -3128,6 +3128,213 @@ describe("Editor component", () => {
 			assert.strictEqual(editor.getText(), "/model gpt-4o-mini");
 		});
 
+		describe("empty slash command arguments", () => {
+			async function openModelCommandMenu(models = ["sonnet", "opus"], basePath = process.cwd()): Promise<Editor> {
+				const editor = new Editor(createTestTUI(), defaultEditorTheme);
+				editor.setAutocompleteProvider(
+					new CombinedAutocompleteProvider(
+						[
+							{
+								name: "model",
+								getArgumentCompletions: (prefix) =>
+									models.filter((model) => model.startsWith(prefix)).map((value) => ({ value, label: value })),
+							},
+						],
+						basePath,
+					),
+				);
+				for (const char of "/model") editor.handleInput(char);
+				await flushAutocomplete();
+				assert.equal(editor.isShowingAutocomplete(), true);
+				return editor;
+			}
+
+			it("keeps first Tab followed by Enter as a no-argument submission", async () => {
+				const editor = await openModelCommandMenu();
+				const submitted: string[] = [];
+				editor.onSubmit = (text) => submitted.push(text);
+
+				editor.handleInput("\t");
+				await flushAutocomplete();
+				assert.equal(editor.getText(), "/model ");
+				assert.equal(editor.isShowingAutocomplete(), false);
+				assert.deepEqual(submitted, []);
+
+				editor.handleInput("\r");
+				assert.deepEqual(submitted, ["/model"]);
+			});
+
+			// Regressions for #5593 and #7479.
+			for (const [trigger, keys, draft] of [
+				["Space after dismissing the command menu", ["\x1b", " "], "/model "],
+				["a second Tab", ["\t", "\t"], "/model "],
+				["Space after Tab", ["\t", " "], "/model  "],
+			] as const) {
+				it(`lists empty arguments on ${trigger}`, async () => {
+					const editor = await openModelCommandMenu();
+					const submitted: string[] = [];
+					editor.onSubmit = (text) => submitted.push(text);
+					for (const key of keys) {
+						editor.handleInput(key);
+						await flushAutocomplete();
+					}
+
+					assert.equal(editor.getText(), draft);
+					assert.equal(editor.isShowingAutocomplete(), true);
+					const visible = editor.render(80).map(stripVTControlCharacters).join("\n");
+					assert.match(visible, /sonnet/);
+					assert.match(visible, /opus/);
+					assert.deepEqual(submitted, []);
+				});
+			}
+
+			it("keeps a single suggestion selectable and filters after multiple spaces", async () => {
+				const editor = await openModelCommandMenu(["sonnet"]);
+				editor.handleInput("\t");
+				editor.handleInput(" ");
+				await flushAutocomplete();
+				assert.equal(editor.isShowingAutocomplete(), true);
+				assert.equal(editor.getText(), "/model  ");
+
+				editor.handleInput("s");
+				await flushAutocomplete();
+				assert.equal(editor.isShowingAutocomplete(), true);
+				editor.handleInput("\t");
+				assert.equal(editor.getText(), "/model  sonnet");
+			});
+
+			for (const entry of ["typing @", "moving past @ with Right", "moving past @ with End"] as const) {
+				it(`does not apply a stale empty argument on immediate Tab after ${entry}`, async () => {
+					const editor = await openModelCommandMenu();
+					if (entry === "typing @") {
+						editor.handleInput("\t");
+						await flushAutocomplete();
+					} else {
+						editor.setText("/model @");
+						editor.handleInput("\x1b[D");
+					}
+					editor.handleInput("\t");
+					await flushAutocomplete();
+					assert.equal(editor.isShowingAutocomplete(), true);
+
+					editor.handleInput(entry === "typing @" ? "@" : entry.endsWith("Right") ? "\x1b[C" : "\x05");
+					editor.handleInput("\t");
+					await flushAutocomplete();
+
+					assert.equal(editor.getText(), "/model @");
+				});
+			}
+
+			for (const [prefix, matching, filename] of [
+				["s", "sonnet", "sample.txt"],
+				["#", "#release", "#notes.txt"],
+			] as const) {
+				it(`keeps immediate Tabs after ${prefix} on the argument filter rather than a matching file`, async (t) => {
+					const baseDir = mkdtempSync(join(tmpdir(), "pi-editor-autocomplete-"));
+					t.after(() => rmSync(baseDir, { recursive: true, force: true }));
+					writeFileSync(join(baseDir, filename), "");
+					const editor = await openModelCommandMenu([matching, "opus"], baseDir);
+					editor.handleInput("\t");
+					editor.handleInput("\t");
+					await flushAutocomplete();
+					assert.equal(editor.isShowingAutocomplete(), true);
+
+					editor.handleInput(prefix);
+					editor.handleInput("\t");
+					editor.handleInput("\t");
+					await flushAutocomplete();
+
+					assert.equal(editor.getText(), `/model ${prefix}`);
+					const visible = editor.render(80).map(stripVTControlCharacters).join("\n");
+					assert.ok(visible.includes(matching));
+					assert.ok(!visible.includes("opus") && !visible.includes(filename));
+				});
+			}
+
+			for (const prefix of ["./sam", "sam"] as const) {
+				it(`falls back to file completion when a stale menu has no matching arguments for ${prefix}`, async (t) => {
+					const baseDir = mkdtempSync(join(tmpdir(), "pi-editor-autocomplete-"));
+					t.after(() => rmSync(baseDir, { recursive: true, force: true }));
+					writeFileSync(join(baseDir, "sample.txt"), "");
+					const editor = await openModelCommandMenu(["sonnet", "opus"], baseDir);
+					editor.setText(`/model ${prefix}`);
+					for (let i = 0; i < prefix.length; i++) editor.handleInput("\x1b[D");
+					editor.handleInput("\t");
+					await flushAutocomplete();
+					assert.deepEqual(editor.getCursor(), { line: 0, col: "/model ".length });
+					assert.equal(editor.isShowingAutocomplete(), true);
+					if (prefix === "sam") {
+						editor.handleInput("\x1b[C");
+						await flushAutocomplete();
+						const visible = editor.render(80).map(stripVTControlCharacters).join("\n");
+						assert.match(visible, /sonnet/);
+						assert.doesNotMatch(visible, /opus/);
+					}
+
+					editor.handleInput("\x05");
+					editor.handleInput("\t");
+					await flushAutocomplete();
+
+					assert.equal(editor.getText(), prefix === "sam" ? "/model sample.txt" : "/model ./sample.txt");
+					assert.equal(editor.isShowingAutocomplete(), false);
+				});
+			}
+
+			it("does not submit when Enter arrives during a slash argument refresh", async () => {
+				const editor = await openModelCommandMenu();
+				const submitted: string[] = [];
+				editor.onSubmit = (text) => submitted.push(text);
+				editor.handleInput("\t");
+				editor.handleInput("\t");
+				await flushAutocomplete();
+				editor.handleInput("s");
+				await flushAutocomplete();
+				assert.equal(editor.isShowingAutocomplete(), true);
+
+				editor.handleInput("o");
+				editor.handleInput("\r");
+				await flushAutocomplete();
+
+				assert.deepEqual(submitted, []);
+				assert.equal(editor.getText(), "/model so");
+				assert.equal(editor.isShowingAutocomplete(), true);
+			});
+
+			it("does not accept an empty argument suggested for a different command", async () => {
+				const editor = new Editor(createTestTUI(), defaultEditorTheme);
+				editor.setAutocompleteProvider(
+					new CombinedAutocompleteProvider(
+						[
+							{ name: "model", getArgumentCompletions: () => [{ value: "sonnet", label: "sonnet" }] },
+							{ name: "models", getArgumentCompletions: () => [{ value: "list", label: "list" }] },
+						],
+						process.cwd(),
+					),
+				);
+				editor.setText("/model ");
+				editor.handleInput("\t");
+				await flushAutocomplete();
+				assert.equal(editor.isShowingAutocomplete(), true);
+
+				for (const key of ["\x1b[D", "s", "\x05", "\t"]) editor.handleInput(key);
+				await flushAutocomplete();
+
+				assert.equal(editor.getText(), "/models ");
+				const visible = editor.render(80).map(stripVTControlCharacters).join("\n");
+				assert.match(visible, /list/);
+				assert.doesNotMatch(visible, /sonnet/);
+			});
+
+			it("does not open an argument menu when there are no candidates", async () => {
+				const editor = await openModelCommandMenu([]);
+				editor.handleInput("\t");
+				editor.handleInput("\t");
+				await flushAutocomplete();
+				assert.equal(editor.isShowingAutocomplete(), false);
+				assert.equal(editor.getText(), "/model ");
+			});
+		});
+
 		it("awaits async slash command argument completions", async () => {
 			const editor = new Editor(createTestTUI(), defaultEditorTheme);
 			const provider = new CombinedAutocompleteProvider(
