@@ -112,6 +112,14 @@ describe("ExtensionRunner", () => {
 	const extensionContextActions: ExtensionContextActions = {
 		getModel: () => undefined,
 		isIdle: () => true,
+		onSessionActivityChange: () => () => {},
+		getSessionActivity: () => ({
+			state: "idle",
+			runActive: false,
+			backgroundCompaction: false,
+			ordinaryTasks: 0,
+			longTurnTasks: 0,
+		}),
 		isProjectTrusted: () => true,
 		getSignal: () => undefined,
 		abort: () => {},
