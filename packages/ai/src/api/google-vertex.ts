@@ -48,7 +48,7 @@ import {
 	toGoogleThinkingLevel,
 	usesGoogleThinkingLevel,
 } from "./google-shared.ts";
-import { buildBaseOptions } from "./simple-options.ts";
+import { buildBaseOptions, emitRequestSent } from "./simple-options.ts";
 
 export interface GoogleVertexOptions extends StreamOptions {
 	toolChoice?: "auto" | "none" | "any";
@@ -118,6 +118,9 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 				model,
 				options,
 			);
+			// The SDK resolves this promise only after an OK response arrives, but exposes no
+			// response metadata for `onResponse`; this is the earliest response-backed proof.
+			emitRequestSent(options?.onRequestSent);
 
 			await emitTransport(options?.onTransport, "HTTP-Stream", model);
 			stream.push({ type: "start", partial: output });
