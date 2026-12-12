@@ -41,6 +41,7 @@ Features:
 - Custom fail-fast patterns for terminal gateway errors
 - Actual connection and request mode beside Working (`SSE`, `WS/full`, `WS/continuation`, or another reported protocol)
 - Detach long tool calls, keep chatting (`tool_task`). Use `long_turn` only when the call must run asynchronously and is expected to take more than a minute; otherwise call the tool directly
+- [Session activity for extensions](docs/downstream-changes.md#session-activity-for-extensions): detect ordinary and long-turn tasks still running after the foreground accepts input
 - [Session disk compression](docs/downstream-changes.md#session-disk-compression): sessions stay plain JSONL; `/session-disk-compression` helps set up transparent OS or filesystem compression
 - Optional background compaction: keep working while summarizing (`/settings`, off by default)
 - Thinking shown as one preview line (`Ctrl+T` to expand)
