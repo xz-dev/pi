@@ -58,7 +58,7 @@ Features:
 - [Update extension dependencies](docs/updating.md#extension-dependencies) (available only in builds containing `patch/plugin-dependency-updates`; older binaries lack dependency refresh): compatible registry updates and eligible Git HEAD/branch changes even when the extension itself has not changed; manager-specific limits apply
 - English locale for tools, keeps your UI language
 - Quieter startup screen
-- Refresh provider catalogs from CLI (`pi --list-models --refresh`)
+- [Refresh model catalogs](docs/downstream-changes.md#models-and-providers) with `Ctrl+R` in `/model` or `/scoped-models`, or from the CLI with `pi --list-models --refresh`
 - Per-model thinking level picker, sorted and preselected
 - [Model and thinking switch hints](docs/downstream-changes.md#model-and-thinking-switches) (`old → new` until the next request starts)
 - Per-skill automatic invocation controls; manual `/skill:<name>` stays available
