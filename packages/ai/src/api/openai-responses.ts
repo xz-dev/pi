@@ -56,7 +56,7 @@ import {
 	resolveCheckpointCooldown,
 	responsesCheckpointScopeHash,
 } from "./openai-responses-websocket.ts";
-import { buildBaseOptions, resolveSamplingParams } from "./simple-options.ts";
+import { buildBaseOptions, emitRequestSent, resolveSamplingParams } from "./simple-options.ts";
 
 const OPENAI_TOOL_CALL_PROVIDERS = new Set(["openai", "openai-codex", "opencode"]);
 // OpenAI Responses rejects max_output_tokens below 16: https://github.com/earendil-works/pi/issues/6265
@@ -475,6 +475,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 								websocketSent = true;
 								if (checkpointProbe && params.store === true) checkpointProbe.attempted = true;
 								fullHistory = completeHistory;
+								emitRequestSent(options?.onRequestSent);
 							},
 							onStart: () => {
 								websocketStarted = true;

@@ -242,6 +242,14 @@ export interface StreamOptions extends ProviderRequestOptions<Model<Api>> {
 	 */
 	onResponse?: (response: ProviderResponse, model: Model<Api>) => void | Promise<void>;
 	/**
+	 * Optional observer invoked when the adapter has evidence that the request was sent.
+	 * WebSocket adapters invoke it after `socket.send` returns successfully. HTTP callers should
+	 * prefer `onResponse`; adapters that cannot expose response metadata may invoke this after
+	 * response headers arrive. It is not invoked for serialization, connection, or other pre-send
+	 * failures. Hook failures are swallowed; they are not transport failures.
+	 */
+	onRequestSent?: () => void;
+	/**
 	 * Optional observer for each parsed provider stream event before Pi normalization.
 	 * Event data is adapter-owned and must be treated as read-only.
 	 * Adapter support is explicit; unsupported adapters do not invoke it.
