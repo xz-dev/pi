@@ -3943,9 +3943,11 @@ export class InteractiveMode {
 				}
 				break;
 
+			case "request_sent":
+				this.showRequestSwitches(event);
+				break;
+
 			case "turn_start":
-				if (this.pendingModelSwitch) this.settlePendingModelSwitch();
-				if (this.pendingThinkingLevelSwitch) this.settlePendingThinkingLevelSwitch();
 				if (this.settingsManager.getShowTerminalProgress()) {
 					this.ui.terminal.setProgress(true);
 				}
@@ -4400,61 +4402,44 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
-	private pendingModelSwitch: { newModel: Model<any>; text: ThemedText; label: { value: string } } | undefined;
+	private pendingModelSwitch?: { from: { provider: string; id: string }; to: { provider: string; id: string } };
+	private pendingThinkingLevelSwitch?: { from: ThinkingLevel; to: ThinkingLevel };
 
-	private setPendingModelSwitch(oldModel: Model<any>, newModel: Model<any>): void {
-		// Model selection can reset effort even when the model itself is reselected.
-		if (this.pendingThinkingLevelSwitch) {
-			this.setPendingThinkingLevelSwitch(this.pendingThinkingLevelSwitch.newLevel, this.session.thinkingLevel);
-		}
-		// A no-op reselection (A → A) is not a switch.
+	private setPendingModelSwitch(oldModel: Model<string>, newModel: Model<string>): void {
+		// Reselecting a model can reset a pending effort to its per-model default.
+		if (this.pendingThinkingLevelSwitch) this.pendingThinkingLevelSwitch.to = this.session.thinkingLevel;
 		if (modelsAreEqual(oldModel, newModel)) return;
-		// A switch that never got a request is still a completed switch; settle it before tracking the next one.
-		this.settlePendingModelSwitch();
-		const label = { value: `Model: ${oldModel.id} → ${newModel.id}` };
-		const spacer = new Spacer(1);
-		const text = new ThemedText(() => theme.fg("dim", label.value), 1, 0);
-		this.chatContainer.addChild(spacer);
-		this.chatContainer.addChild(text);
-		this.pendingModelSwitch = { newModel, text, label };
-		this.ui.requestRender();
+		this.pendingModelSwitch = { from: this.pendingModelSwitch?.from ?? oldModel, to: newModel };
 	}
-
-	/** Confirm the pending switch in place (`old → new` becomes `Model: new`) once a request actually starts. */
-	private settlePendingModelSwitch(): void {
-		const pending = this.pendingModelSwitch;
-		if (!pending) return;
-		this.pendingModelSwitch = undefined;
-		pending.label.value = `Model: ${pending.newModel.id}`;
-		pending.text.invalidate();
-		this.ui.requestRender();
-	}
-
-	private pendingThinkingLevelSwitch:
-		| { newLevel: ThinkingLevel; text: ThemedText; label: { value: string } }
-		| undefined;
 
 	private setPendingThinkingLevelSwitch(oldLevel: ThinkingLevel, newLevel: ThinkingLevel): void {
-		// A no-op reselection (A → A) is not a switch.
 		if (oldLevel === newLevel) return;
-		// A switch that never got a request is still a completed switch; settle it before tracking the next one.
-		this.settlePendingThinkingLevelSwitch();
-		const label = { value: `Thinking level: ${oldLevel} → ${newLevel}` };
-		const spacer = new Spacer(1);
-		const text = new ThemedText(() => theme.fg("dim", label.value), 1, 0);
-		this.chatContainer.addChild(spacer);
-		this.chatContainer.addChild(text);
-		this.pendingThinkingLevelSwitch = { newLevel, text, label };
-		this.ui.requestRender();
+		this.pendingThinkingLevelSwitch = { from: this.pendingThinkingLevelSwitch?.from ?? oldLevel, to: newLevel };
 	}
 
-	/** Confirm the pending switch in place (`old → new` becomes `Thinking level: new`) once a request actually starts. */
-	private settlePendingThinkingLevelSwitch(): void {
-		const pending = this.pendingThinkingLevelSwitch;
-		if (!pending) return;
-		this.pendingThinkingLevelSwitch = undefined;
-		pending.label.value = `Thinking level: ${pending.newLevel}`;
-		pending.text.invalidate();
+	private showRequestSwitches(event: Extract<AgentSessionEvent, { type: "request_sent" }>): void {
+		const { selection } = event;
+		const model = this.pendingModelSwitch;
+		const level = this.pendingThinkingLevelSwitch;
+		// The user may already have chosen the next request's settings while this one was in flight.
+		if (model) {
+			if (model.from.provider !== selection.provider || model.from.id !== selection.id) {
+				this.addSwitchNotice(`Model: ${event.model}`);
+			}
+			if (model.to.provider === selection.provider && model.to.id === selection.id)
+				this.pendingModelSwitch = undefined;
+			else model.from = selection;
+		}
+		if (level) {
+			if (level.from !== selection.thinkingLevel) this.addSwitchNotice(`Thinking level: ${event.thinkingLevel}`);
+			if (level.to === selection.thinkingLevel) this.pendingThinkingLevelSwitch = undefined;
+			else level.from = selection.thinkingLevel;
+		}
+	}
+
+	private addSwitchNotice(message: string): void {
+		this.chatContainer.addChild(new Spacer(1));
+		this.chatContainer.addChild(new ThemedText(() => theme.fg("dim", message), 1, 0));
 		this.ui.requestRender();
 	}
 
@@ -4856,6 +4841,8 @@ export class InteractiveMode {
 	}
 
 	renderInitialMessages(): void {
+		this.pendingModelSwitch = undefined;
+		this.pendingThinkingLevelSwitch = undefined;
 		const entries = this.sessionManager.buildContextEntries();
 		this.renderSessionEntries(entries, {
 			updateFooter: true,
