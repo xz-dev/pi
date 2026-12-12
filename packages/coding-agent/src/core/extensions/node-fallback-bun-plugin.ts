@@ -1,0 +1,215 @@
+/** Let Bun evaluate native ESM while routing attributed child-process imports to Pi's scoped binding. */
+
+import { readFileSync } from "node:fs";
+import { dirname, extname, isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { createJiti, ModuleCache } from "jiti";
+import { canonicalizePath } from "../../utils/paths.ts";
+import { extensionNodeFallbackChildProcess } from "./node-fallback-child-process.ts";
+import { extensionNodeFallbackModule } from "./node-fallback-module.ts";
+import { currentExtensionNodeFallbackOwner } from "./node-fallback-owner.ts";
+import {
+	EXTENSION_NODE_FALLBACK_CHILD_PROCESS_MODULE,
+	EXTENSION_NODE_FALLBACK_MODULE_MODULE,
+	extensionNodeFallbackLoaderOptions,
+	nativeExtensionModuleSource,
+} from "./node-fallback-transform.ts";
+
+interface BunResolveArguments {
+	path: string;
+	importer?: string;
+	namespace?: string;
+}
+
+interface BunLoadArguments {
+	path: string;
+}
+
+interface BunPluginBuilder {
+	onResolve(options: { filter: RegExp }, callback: (args: BunResolveArguments) => { path: string } | undefined): void;
+	module(name: string, callback: () => { exports: Record<string, unknown>; loader: "object" }): void;
+	onLoad(
+		options: { filter: RegExp },
+		callback: (
+			args: BunLoadArguments,
+		) => Promise<{ exports: Record<string, unknown>; loader: "object" } | { contents: string; loader: "js" }>,
+	): void;
+}
+
+interface BunRuntime {
+	resolveSync(specifier: string, base: string): string;
+	plugin(plugin: { name: string; setup(builder: BunPluginBuilder): void }): void;
+}
+
+declare const Bun: BunRuntime | undefined;
+
+export interface ExtensionNodeFallbackBunPluginDependencies {
+	createJiti: () => Promise<typeof createJiti>;
+	virtualModules: () => Promise<Record<string, unknown>>;
+}
+
+const FALLBACK_MODULE_MARK = ".pi-node-fallback.";
+const NATIVE_MODULE_MARK_PATTERN = /\.pi-node-fallback\.[cm]?js$/i;
+const NATIVE_MODULE_EXTENSION_PATTERN = /\.[cm]?js$/i;
+
+let installed = false;
+let fallbackJitiPromise: Promise<ReturnType<typeof createJiti>> | undefined;
+const fallbackModuleCache: ModuleCache = {};
+
+function markedModulePath(path: string): string {
+	return path.replace(/\.([cm]?js)$/i, `${FALLBACK_MODULE_MARK}$1`);
+}
+
+function unmarkedModulePath(path: string): string {
+	return path.replace(/\.pi-node-fallback\.([cm]?js)$/i, ".$1");
+}
+
+function moduleSpecifierPath(specifier: string, importer: string | undefined): string | undefined {
+	if (specifier.startsWith("node:") || specifier.startsWith("data:")) return undefined;
+	let path = specifier;
+	if (path.startsWith("file:")) {
+		try {
+			path = fileURLToPath(path);
+		} catch {
+			return undefined;
+		}
+	}
+	if (!isAbsolute(path)) {
+		if (!importer || typeof Bun === "undefined") return undefined;
+		try {
+			const importerPath = importer.startsWith("file:") ? fileURLToPath(importer) : importer;
+			path = Bun.resolveSync(specifier, dirname(unmarkedModulePath(importerPath)));
+		} catch {
+			// Normal Bun resolution reports the original error when this hook does not claim the specifier.
+			return undefined;
+		}
+	}
+	return canonicalizePath(path);
+}
+
+function nearestPackageIsModule(filename: string): boolean {
+	let directory = dirname(filename);
+	for (;;) {
+		let manifestText: string;
+		try {
+			manifestText = readFileSync(join(directory, "package.json"), "utf8");
+		} catch {
+			const parent = dirname(directory);
+			if (parent === directory) return false;
+			directory = parent;
+			continue;
+		}
+		try {
+			return (JSON.parse(manifestText) as { type?: unknown }).type === "module";
+		} catch {
+			return false;
+		}
+	}
+}
+
+function objectLoaderExports(value: unknown): Record<string, unknown> {
+	const exportsRecord: Record<string, unknown> = { default: value };
+	if ((typeof value === "object" && value !== null) || typeof value === "function") {
+		for (const key of Object.keys(value)) exportsRecord[key] = Reflect.get(value, key);
+	}
+	return exportsRecord;
+}
+
+async function fallbackJiti(
+	dependencies: ExtensionNodeFallbackBunPluginDependencies,
+): Promise<ReturnType<typeof createJiti>> {
+	if (!fallbackJitiPromise) {
+		fallbackJitiPromise = (async () => {
+			const [createJitiImpl, hostVirtualModules] = await Promise.all([
+				dependencies.createJiti(),
+				dependencies.virtualModules(),
+			]);
+			const fallbackLoader = extensionNodeFallbackLoaderOptions();
+			return createJitiImpl(import.meta.url, {
+				moduleCache: false,
+				// This evaluator is the only writer to its transform results. A filesystem cache key does
+				// not include the child_process rewrite, so sharing jiti's default cache would corrupt either
+				// this output or an untransformed host load of the same file.
+				fsCache: false,
+				tryNative: false,
+				transformOptions: fallbackLoader.transformOptions,
+				virtualModules: { ...hostVirtualModules, ...fallbackLoader.virtualModule },
+			});
+		})();
+	}
+	return fallbackJitiPromise;
+}
+
+/**
+ * Install Bun's public module hook once. Attribution comes from the extension owner active when
+ * resolution starts; the hook never changes global spawn behavior, PATH, or unrelated module loads.
+ */
+export function installExtensionNodeFallbackBunPlugin(
+	dependencies: ExtensionNodeFallbackBunPluginDependencies,
+): boolean {
+	if (installed) return true;
+	if (typeof Bun === "undefined" || typeof Bun.plugin !== "function") return false;
+	installed = true;
+	Bun.plugin({
+		name: "pi-extension-node-fallback",
+		setup(builder) {
+			const hooked = new Set<string>();
+			let resolving = false;
+			builder.module(EXTENSION_NODE_FALLBACK_CHILD_PROCESS_MODULE, () => ({
+				exports: extensionNodeFallbackChildProcess,
+				loader: "object",
+			}));
+			builder.module(EXTENSION_NODE_FALLBACK_MODULE_MODULE, () => ({
+				exports: extensionNodeFallbackModule as unknown as Record<string, unknown>,
+				loader: "object",
+			}));
+			builder.onResolve({ filter: /.*/ }, (args) => {
+				if (resolving || NATIVE_MODULE_MARK_PATTERN.test(args.path)) return undefined;
+				// Bun links static imports after the JS callback returns. The importing module still identifies this dependency.
+				if (!currentExtensionNodeFallbackOwner() && !(args.importer && hooked.has(args.importer))) return undefined;
+				// resolveSync re-enters onResolve; let Bun resolve our own lookup normally.
+				let resolvedPath: string | undefined;
+				resolving = true;
+				try {
+					resolvedPath = moduleSpecifierPath(args.path, args.importer);
+				} finally {
+					resolving = false;
+				}
+				if (!resolvedPath || !NATIVE_MODULE_EXTENSION_PATTERN.test(resolvedPath)) return undefined;
+				const extension = extname(resolvedPath).toLowerCase();
+				if (extension === ".mjs" || (extension === ".js" && nearestPackageIsModule(resolvedPath))) {
+					// Use the original filename: redirecting to a new one would split the module cache and change import.meta.url.
+					if (!hooked.has(resolvedPath)) {
+						hooked.add(resolvedPath);
+						const filter = new RegExp(`^${resolvedPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+						builder.onLoad({ filter }, async ({ path }) => {
+							const source = readFileSync(path, "utf8");
+							const contents =
+								source.includes("child_process") || source.includes("module") || source.includes("\\")
+									? nativeExtensionModuleSource(await fallbackJiti(dependencies), path, source)
+									: source;
+							return { contents, loader: "js" };
+						});
+					}
+					return undefined;
+				}
+				return { path: markedModulePath(resolvedPath) };
+			});
+			builder.onLoad({ filter: NATIVE_MODULE_MARK_PATTERN }, async (args) => {
+				const filename = unmarkedModulePath(args.path);
+				const extension = extname(filename).toLowerCase();
+				const source = readFileSync(filename, "utf8");
+				const jiti = await fallbackJiti(dependencies);
+				const evaluated = jiti.evalModule(source, {
+					filename,
+					ext: extension,
+					cache: fallbackModuleCache,
+					async: false,
+					forceTranspile: true,
+				});
+				return { exports: objectLoaderExports(evaluated), loader: "object" };
+			});
+		},
+	});
+	return true;
+}
