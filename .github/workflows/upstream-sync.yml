@@ -389,6 +389,8 @@ jobs:
             node ../../node_modules/vitest/dist/cli.js --run \
               test/suite/agent-session-background-compaction.test.ts \
               test/suite/background-compaction-boundaries.test.ts \
+              test/suite/session-activity.test.ts \
+              test/interactive-tool-call-tasks.test.ts \
               test/background-compaction-status.test.ts \
               test/interactive-mode-compaction.test.ts \
               test/status-indicator.test.ts \
