@@ -3,9 +3,10 @@
 import { readFileSync } from "node:fs";
 import { dirname, extname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { createJiti, ModuleCache } from "jiti";
+import type { createJiti } from "jiti";
 import { canonicalizePath } from "../../utils/paths.ts";
 import { extensionNodeFallbackChildProcess } from "./node-fallback-child-process.ts";
+import { loadFallbackCommonJS } from "./node-fallback-commonjs.ts";
 import { extensionNodeFallbackModule } from "./node-fallback-module.ts";
 import { currentExtensionNodeFallbackOwner } from "./node-fallback-owner.ts";
 import {
@@ -32,7 +33,10 @@ interface BunPluginBuilder {
 		options: { filter: RegExp },
 		callback: (
 			args: BunLoadArguments,
-		) => Promise<{ exports: Record<string, unknown>; loader: "object" } | { contents: string; loader: "js" }>,
+		) =>
+			| Promise<{ exports: Record<string, unknown>; loader: "object" } | { contents: string; loader: "js" }>
+			| { exports: Record<string, unknown>; loader: "object" }
+			| { contents: string; loader: "js" },
 	): void;
 }
 
@@ -53,8 +57,10 @@ const NATIVE_MODULE_MARK_PATTERN = /\.pi-node-fallback\.[cm]?js$/i;
 const NATIVE_MODULE_EXTENSION_PATTERN = /\.[cm]?js$/i;
 
 let installed = false;
+let installing: Promise<boolean> | undefined;
 let fallbackJitiPromise: Promise<ReturnType<typeof createJiti>> | undefined;
-const fallbackModuleCache: ModuleCache = {};
+let preparedJiti: ReturnType<typeof createJiti> | undefined;
+const attributedImporters = new Set<string>();
 
 function markedModulePath(path: string): string {
 	return path.replace(/\.([cm]?js)$/i, `${FALLBACK_MODULE_MARK}$1`);
@@ -107,8 +113,14 @@ function nearestPackageIsModule(filename: string): boolean {
 	}
 }
 
+/**
+ * Bun's object loader is an ES module. `require()` of it returns the namespace object unless a
+ * `module.exports` export is set, and jiti then wraps that namespace in a proxy that cannot be
+ * constructed (`ProxyObject is not a constructor`). The value here is already the live CommonJS
+ * `module.exports`. Publishing it under that name is what makes Bun's `require()` return it.
+ */
 function objectLoaderExports(value: unknown): Record<string, unknown> {
-	const exportsRecord: Record<string, unknown> = { default: value };
+	const exportsRecord: Record<string, unknown> = { default: value, "module.exports": value };
 	if ((typeof value === "object" && value !== null) || typeof value === "function") {
 		for (const key of Object.keys(value)) exportsRecord[key] = Reflect.get(value, key);
 	}
@@ -140,15 +152,51 @@ async function fallbackJiti(
 	return fallbackJitiPromise;
 }
 
+/** Treat imports from this extension entry as attributed, including native `.js` graphs jiti does not transform. */
+export function attributeExtensionNodeFallbackEntry(filename: string): void {
+	attributedImporters.add(canonicalizePath(filename));
+}
+
+function importerIsAttributed(importer: string | undefined, hooked: Set<string>): boolean {
+	if (!importer) return false;
+	if (hooked.has(importer) || attributedImporters.has(importer)) return true;
+	let path = importer;
+	if (path.startsWith("file:")) {
+		try {
+			path = fileURLToPath(path);
+		} catch {
+			return false;
+		}
+	}
+	path = unmarkedModulePath(path);
+	const canonical = canonicalizePath(path);
+	return hooked.has(path) || hooked.has(canonical) || attributedImporters.has(canonical);
+}
+
+function requirePreparedJiti(): ReturnType<typeof createJiti> {
+	if (!preparedJiti) throw new Error("extension node fallback runtime is not prepared");
+	return preparedJiti;
+}
+
 /**
- * Install Bun's public module hook once. Attribution comes from the extension owner active when
- * resolution starts; the hook never changes global spawn behavior, PATH, or unrelated module loads.
+ * Install Bun's public module hook once. The CommonJS loader is synchronous: Bun rejects
+ * `require()` of a module whose onLoad returned a promise. Attribution comes from the extension
+ * owner active when resolution starts, or from an importer already attributed to that load.
  */
-export function installExtensionNodeFallbackBunPlugin(
+export async function installExtensionNodeFallbackBunPlugin(
 	dependencies: ExtensionNodeFallbackBunPluginDependencies,
-): boolean {
+): Promise<boolean> {
 	if (installed) return true;
+	if (!installing) {
+		installing = installPreparedPlugin(dependencies);
+	}
+	return installing;
+}
+
+async function installPreparedPlugin(dependencies: ExtensionNodeFallbackBunPluginDependencies): Promise<boolean> {
 	if (typeof Bun === "undefined" || typeof Bun.plugin !== "function") return false;
+	preparedJiti = await fallbackJiti(dependencies);
+	if (installed) return true;
 	installed = true;
 	Bun.plugin({
 		name: "pi-extension-node-fallback",
@@ -166,7 +214,7 @@ export function installExtensionNodeFallbackBunPlugin(
 			builder.onResolve({ filter: /.*/ }, (args) => {
 				if (resolving || NATIVE_MODULE_MARK_PATTERN.test(args.path)) return undefined;
 				// Bun links static imports after the JS callback returns. The importing module still identifies this dependency.
-				if (!currentExtensionNodeFallbackOwner() && !(args.importer && hooked.has(args.importer))) return undefined;
+				if (!currentExtensionNodeFallbackOwner() && !importerIsAttributed(args.importer, hooked)) return undefined;
 				// resolveSync re-enters onResolve; let Bun resolve our own lookup normally.
 				let resolvedPath: string | undefined;
 				resolving = true;
@@ -182,31 +230,32 @@ export function installExtensionNodeFallbackBunPlugin(
 					if (!hooked.has(resolvedPath)) {
 						hooked.add(resolvedPath);
 						const filter = new RegExp(`^${resolvedPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
-						builder.onLoad({ filter }, async ({ path }) => {
+						builder.onLoad({ filter }, ({ path }) => {
 							const source = readFileSync(path, "utf8");
 							const contents =
 								source.includes("child_process") || source.includes("module") || source.includes("\\")
-									? nativeExtensionModuleSource(await fallbackJiti(dependencies), path, source)
+									? nativeExtensionModuleSource(requirePreparedJiti(), path, source)
 									: source;
 							return { contents, loader: "js" };
 						});
 					}
 					return undefined;
 				}
-				return { path: markedModulePath(resolvedPath) };
+				const marked = markedModulePath(resolvedPath);
+				hooked.add(resolvedPath);
+				hooked.add(marked);
+				return { path: marked };
 			});
-			builder.onLoad({ filter: NATIVE_MODULE_MARK_PATTERN }, async (args) => {
+			builder.onLoad({ filter: NATIVE_MODULE_MARK_PATTERN }, (args) => {
+				// Relative requires stay inside the CommonJS evaluator. Sending them back through this
+				// object loader while it is still running makes Bun return the unfinished namespace:
+				// on Windows the in-progress binding and the finished one are different path strings,
+				// so a circular `require()` observed that namespace (`new Comparator(value)`).
 				const filename = unmarkedModulePath(args.path);
-				const extension = extname(filename).toLowerCase();
-				const source = readFileSync(filename, "utf8");
-				const jiti = await fallbackJiti(dependencies);
-				const evaluated = jiti.evalModule(source, {
-					filename,
-					ext: extension,
-					cache: fallbackModuleCache,
-					async: false,
-					forceTranspile: true,
-				});
+				const evaluated = loadFallbackCommonJS(
+					filename.startsWith("file:") ? fileURLToPath(filename) : filename,
+					requirePreparedJiti(),
+				);
 				return { exports: objectLoaderExports(evaluated), loader: "object" };
 			});
 		},
