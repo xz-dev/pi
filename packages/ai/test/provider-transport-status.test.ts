@@ -205,6 +205,26 @@ const cases: Case[] = [
 ];
 
 describe("onTransport SSE reporting", () => {
+	it("confirms HTTP only on response, not during transport selection or upload probes", async () => {
+		const events: string[] = [];
+		vi.stubGlobal("fetch", async () => {
+			events.push("fetch");
+			return new Response(responsesSse(), { headers: { "content-type": "text/event-stream" } });
+		});
+		const result = await streamResponses(responsesModel, context, {
+			apiKey: "sk-http-test",
+			transport: "sse",
+			onTransport: (label) => {
+				if (label?.includes("try")) events.push("probe");
+			},
+			onRequestSent: () => events.push("sent"),
+			onResponse: ({ status }) => {
+				events.push(`response ${status}`);
+			},
+		}).result();
+		expect(result.stopReason).toBe("stop");
+		expect(events).toEqual(events.includes("probe") ? ["probe", "fetch", "response 200"] : ["fetch", "response 200"]);
+	});
 	for (const testCase of cases) {
 		it(`reports SSE for a valid ${testCase.name} stream`, async () => {
 			const transports: Array<string | undefined> = [];

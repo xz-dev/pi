@@ -59,7 +59,7 @@ import {
 	resetResponsesWebSocketDebugStats,
 	type WebSocketRequestBody,
 } from "./openai-responses-websocket.ts";
-import { buildBaseOptions } from "./simple-options.ts";
+import { buildBaseOptions, emitRequestSent } from "./simple-options.ts";
 
 // ============================================================================
 // Configuration
@@ -332,6 +332,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 									stream.push({ type: "start", partial: output });
 								}
 							},
+							onSent: () => emitRequestSent(options?.onRequestSent),
 							onTransport: options?.onTransport,
 							idleTimeoutMs: httpTimeoutMs,
 							connectTimeoutMs: websocketConnectTimeoutMs,
