@@ -117,23 +117,23 @@ final class Observers<Owner: AnyObject> {
 	private func observe(_ followed: Followed, _ action: @escaping @MainActor (Owner) -> Void) {
 		// Xcode 26's SDK lacks these AppKit identifiers even inside a runtime availability check.
 		#if compiler(>=6.4)
-		if #available(macOS 27, *) {
-			switch followed {
-			case .window(.didMove, let window): observeMessage(.didMove, of: window, action)
-			case .window(.didResize, let window): observeMessage(.didResize, of: window, action)
-			case .window(.willClose, let window): observeMessage(.willClose, of: window, action)
-			case .window(.willEnterFullScreen, let window): observeMessage(.willEnterFullScreen, of: window, action)
-			case .window(.didEnterFullScreen, let window): observeMessage(.didEnterFullScreen, of: window, action)
-			case .window(.willExitFullScreen, let window): observeMessage(.willExitFullScreen, of: window, action)
-			case .window(.didExitFullScreen, let window): observeMessage(.didExitFullScreen, of: window, action)
-			case .window(.willBeginSheet, let window): observeMessage(.willBeginSheet, of: window, action)
-			case .window(.didEndSheet, let window): observeMessage(.didEndSheet, of: window, action)
-			case .app(.menuDidBeginTracking): observeMessage(.didBeginTracking, of: NSMenu.self, action)
-			case .app(.menuDidEndTracking): observeMessage(.didEndTracking, of: NSMenu.self, action)
-			case .app(.didBecomeActive): observeMessage(.didBecomeActive, of: NSApplication.self, action)
+			if #available(macOS 27, *) {
+				switch followed {
+				case .window(.didMove, let window): observeMessage(.didMove, of: window, action)
+				case .window(.didResize, let window): observeMessage(.didResize, of: window, action)
+				case .window(.willClose, let window): observeMessage(.willClose, of: window, action)
+				case .window(.willEnterFullScreen, let window): observeMessage(.willEnterFullScreen, of: window, action)
+				case .window(.didEnterFullScreen, let window): observeMessage(.didEnterFullScreen, of: window, action)
+				case .window(.willExitFullScreen, let window): observeMessage(.willExitFullScreen, of: window, action)
+				case .window(.didExitFullScreen, let window): observeMessage(.didExitFullScreen, of: window, action)
+				case .window(.willBeginSheet, let window): observeMessage(.willBeginSheet, of: window, action)
+				case .window(.didEndSheet, let window): observeMessage(.didEndSheet, of: window, action)
+				case .app(.menuDidBeginTracking): observeMessage(.didBeginTracking, of: NSMenu.self, action)
+				case .app(.menuDidEndTracking): observeMessage(.didEndTracking, of: NSMenu.self, action)
+				case .app(.didBecomeActive): observeMessage(.didBecomeActive, of: NSApplication.self, action)
+				}
+				return
 			}
-			return
-		}
 		#endif
 
 		// macOS 26
