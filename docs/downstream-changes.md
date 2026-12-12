@@ -167,6 +167,17 @@ The same settings decide automatic backgrounding and explicit `long_turn`. Unset
 - Details: [Manage long-running tool calls](../packages/coding-agent/docs/usage.md#manage-long-running-tool-calls), [spec](../openspec/specs/long-turn-runner/spec.md)
 - Patch branch: [`patch/long-turn-runner`](https://github.com/xz-dev/pi/tree/patch/long-turn-runner)
 
+### Session activity for extensions
+
+`ctx.isIdle()` can be true while Pi still shows `Working | 1 long-turn task`. The foreground can accept input, but a build is still running. For example, [pi-continue-watchdog](https://github.com/xz-dev/pi-continue-watchdog/blob/master/docs/behavior-contract.md#ownership-and-aggregate-idle) waits for managed tasks to finish before starting its idle countdown.
+
+Subscribe with `ctx.onSessionActivityChange(listener)`, then read `ctx.getSessionActivity()` for the initial snapshot. `ordinaryTasks` and `longTurnTasks` count active tasks even during retry or foreground compaction. Tasks awaiting renewal or cancellation still count; retained results do not. Background compaction is reported separately.
+
+Notifications work without a TUI, even when the last task ends without starting a turn. Use `agent_settled` for the outcome of a run, not the transition to `idle`. On older hosts, check for both methods before using them; `ctx.isIdle()` alone cannot tell you whether detached work remains.
+
+- Details: [Session activity API and example](../packages/coding-agent/docs/extensions.md#ctxgetsessionactivity--ctxonsessionactivitychangelistener)
+- Patch branch: [`patch/long-turn-runner`](https://github.com/xz-dev/pi/tree/patch/long-turn-runner)
+
 ## TUI and display
 
 Interactive input, layout, selectors, thinking display, and startup screen.
