@@ -1,6 +1,8 @@
 import type { Api, Model, Provider } from "@earendil-works/pi-ai";
+import { setKeybindings } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthStorage } from "../../../src/core/auth-storage.ts";
+import { KeybindingsManager } from "../../../src/core/keybindings.ts";
 import { defaultModelPerProvider } from "../../../src/core/model-resolver.ts";
 import { ModelRuntime } from "../../../src/core/model-runtime.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
@@ -86,42 +88,64 @@ describe("issues #7027 and #7113 credential refresh hang", () => {
 		await expect(stalledRefresh).resolves.toMatchObject({ aborted: false });
 	});
 
-	it("completes interactive login before its bounded background refresh", async () => {
-		harness = await createHarness();
-		vi.useFakeTimers();
-		const runtime = harness.session.modelRuntime;
-		vi.spyOn(runtime, "refresh").mockImplementation(
-			(options) =>
-				new Promise((resolve) => {
-					options?.signal?.addEventListener("abort", () => resolve({ aborted: true, errors: new Map() }), {
-						once: true,
-					});
-				}),
-		);
-		const showWarning = vi.fn();
-		const context = {
-			session: harness.session,
-			updateAvailableProviderCount: vi.fn(),
-			footer: { invalidate: vi.fn() },
-			updateEditorBorderColor: vi.fn(),
-			showStatus: vi.fn(),
-			showError: vi.fn(),
-			showWarning,
-			maybeWarnAboutAnthropicSubscriptionAuth: vi.fn(),
-			ui: { requestRender: vi.fn() },
-		};
-		await complete.call(context, dynamicModel.provider, "Stalled Login", "api_key", harness.getModel());
-		expect(runtime.refresh).toHaveBeenCalledWith({
-			providers: [dynamicModel.provider],
-			signal: expect.any(AbortSignal),
-		});
-		expect(showWarning).not.toHaveBeenCalled();
-
-		await vi.advanceTimersByTimeAsync(15_000);
-		expect(showWarning).toHaveBeenCalledWith(
-			"Saved API key for Stalled Login, but its model catalog refresh timed out; using cached models.",
-		);
-	});
+	it.each(["timeout", "provider error", "exception"] as const)(
+		"keeps credentials saved after a background %s",
+		async (failure) => {
+			harness = await createHarness({ settings: { models: { refreshTimeoutMs: 15_000 } } });
+			vi.useFakeTimers();
+			const runtime = harness.session.modelRuntime;
+			const refresh = vi.spyOn(runtime, "refresh").mockImplementation(
+				(options) =>
+					new Promise((resolve) => {
+						options?.signal?.addEventListener("abort", () => resolve({ aborted: true, errors: new Map() }), {
+							once: true,
+						});
+					}),
+			);
+			const bindings = new KeybindingsManager();
+			setKeybindings(bindings);
+			if (failure === "provider error") {
+				bindings.setUserBindings({ "app.models.refresh": "ctrl+g" });
+				refresh.mockResolvedValueOnce({
+					aborted: false,
+					errors: new Map([[dynamicModel.provider, new Error("offline")]]),
+				});
+			} else if (failure === "exception") {
+				bindings.setUserBindings({ "app.models.refresh": [] });
+				refresh.mockRejectedValueOnce(new Error("unavailable"));
+			}
+			const showWarning = vi.fn();
+			const context = {
+				session: harness.session,
+				updateAvailableProviderCount: vi.fn(),
+				footer: { invalidate: vi.fn() },
+				updateEditorBorderColor: vi.fn(),
+				showStatus: vi.fn(),
+				showError: vi.fn(),
+				showWarning,
+				maybeWarnAboutAnthropicSubscriptionAuth: vi.fn(),
+				ui: { requestRender: vi.fn() },
+			};
+			await complete.call(context, dynamicModel.provider, "Stalled Login", "api_key", harness.getModel());
+			expect(runtime.refresh).toHaveBeenCalledWith({
+				providers: [dynamicModel.provider],
+				signal: expect.any(AbortSignal),
+			});
+			expect(context.showStatus).toHaveBeenCalledWith(expect.stringContaining("Credentials saved"));
+			if (failure === "timeout") expect(showWarning).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(15_000);
+			expect(context.showError).not.toHaveBeenCalled();
+			expect(showWarning).toHaveBeenCalledOnce();
+			const messages = {
+				timeout: "refresh timed out; using cached models. Open /model and press Ctrl+R to retry.",
+				"provider error": "could not be refreshed; using cached models. Open /model and press Ctrl+G to retry.",
+				exception: "could not be refreshed: unavailable. Open /model to retry.",
+			};
+			expect(showWarning).toHaveBeenCalledWith(
+				`Saved API key for Stalled Login, but its model catalog ${messages[failure]}`,
+			);
+		},
+	);
 });
 
 describe("post-login model discovery", () => {
@@ -133,7 +157,7 @@ describe("post-login model discovery", () => {
 	});
 
 	async function startLogin() {
-		harness = await createHarness();
+		harness = await createHarness({ settings: { models: { refreshTimeoutMs: 15_000 } } });
 		vi.useFakeTimers();
 		const session = harness.session;
 		const model = harness.getModel();
