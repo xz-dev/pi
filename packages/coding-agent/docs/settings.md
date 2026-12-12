@@ -73,6 +73,14 @@ For ordinary calls the default foreground wait is 600 seconds; waiting this long
 
 CLI tool options override this setting for one invocation. `--tools` with only `+name` and `-name` entries changes the resolved `defaultTools` selection instead, for example `pi --tools +codemode`. On `/reload`, these entries apply to the reloaded setting too, so a tool removed with `-name` stays removed. See [Command Line](cli.md#tools).
 
+## Extension Node toolchain
+
+| Setting | Type | Default | Description |
+|---|---|---|---|
+| `extensionNodeToolchain` | `"auto" \| "bundled" \| "system" \| "off"` | `"auto"` | How the standalone binary exposes `node`, `npm`, `npx`, and `corepack` to extensions. `auto` prepends the Bun toolchain and, only after a fast non-zero exit whose stderr matches a Bun incompatibility, restores any project snapshot and reruns on a real Node. `bundled` prepends the toolchain and never reruns. `system` appends it so an existing Node wins. `off` injects nothing. `PI_EXTENSION_NODE_TOOLCHAIN` accepts the same four values and overrides this for one process. Choose it from the list in `/settings`; it is not free text. |
+
+`auto` buffers the command only when stdin can be replayed. A TTY is not replayed. A pipe, socket, or file is replayed only when it reaches EOF within 50 ms and is at most 1 MiB; Node's spawn uses a socketpair for a closed stdin, and that closed socket is replayable. A pipe or socket that stays open (a stdio MCP server) streams through immediately and is never rerun. The wait is `3000` ms, measured from the start of the Bun process, so a fast failure returns immediately. Mutating npm, npx, and corepack commands snapshot `node_modules`, `package.json`, lockfiles, and `npm-shrinkwrap.json` first. The copy uses `cp --reflink=auto` on Linux and `cp -c` on macOS, and a normal copy that preserves symlinks, modes, and timestamps otherwise. Windows uses that normal copy. Fallback restores the snapshot before the real toolchain runs. A tree larger than 512 MiB that cannot be reflinked is not snapshotted, and that run stays on Bun. A crashed snapshot directory is deleted on the next toolchain start when its process is gone. See [Extension Node fallback](../../../docs/extension-node-fallback.md).
+
 ## Sessions and context
 
 | Setting | Type | Default | Description |

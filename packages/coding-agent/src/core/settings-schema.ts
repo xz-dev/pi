@@ -591,6 +591,13 @@ export const SettingsSchema = Type.Object(
 				default: SETTINGS_DEFAULTS.extensionNodeFallbackExclude,
 			}),
 		),
+		extensionNodeToolchain: Type.Optional(
+			Type.Union([Type.Literal("auto"), Type.Literal("bundled"), Type.Literal("system"), Type.Literal("off")], {
+				description:
+					'How the standalone binary exposes node/npm/npx/corepack to extensions. "auto" prepends the Bun toolchain and reruns a fast Bun-incompatibility failure on a real Node. "bundled" prepends the toolchain and never reruns. "system" appends it so a real Node wins. "off" injects nothing. PI_EXTENSION_NODE_TOOLCHAIN accepts the same four values and overrides this for one process.',
+				default: SETTINGS_DEFAULTS.extensionNodeToolchain,
+			}),
+		),
 		queueMode: Type.Optional(
 			Type.Union([Type.Literal("all"), Type.Literal("one-at-a-time")], {
 				description: "Legacy setting migrated to steeringMode.",
