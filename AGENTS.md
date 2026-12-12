@@ -107,7 +107,7 @@ Binding for Chord v2 (`packages/chord/src/`) and its tests, when writing and whe
 
 ## Commands
 
-- After code changes (not docs): `npm run check` (full output, no tail). Fix all errors, warnings, and infos before committing. Does not run tests.
+- After code changes (not docs): `npm run check` (full output, no tail). Fix all errors, warnings, and infos before committing, except non-blocking upstream lint suggestions such as Biome `useLiteralKeys` in Chord examples. If the same suggestion is present on `upstream/main`, the affected behavior works, and the check passes, leave the upstream code unchanged. This exception never covers downstream regressions or failing checks. `npm run check` does not run tests.
 - `apps/p2` is outside the root check and the root tests. After p2 changes also run `cd apps/p2 && npm run check`; p2's suite is `cd apps/p2 && npm test` (TUI tests need Node 26, browser tests need `CHROMIUM_BIN`).
 - Run `npm run build` whenever something needs built output (`dist/`): tests or benchmarks that import built packages, Durable's workerd suite. The full suites of Chord and Durable need it: Chord's tests that start Node processes or bundle with esbuild load workspace packages from `dist/` (the rest run from source by its vitest config), and Durable imports pi-ai's `utils/*`, which have no source export. Never use it to type check or lint: that is `npm run check`, the preferred check.
 - Never run `npm test` unless requested by the user.
