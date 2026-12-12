@@ -1,5 +1,4 @@
-import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { type AssistantMessage, fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Container, type SelectList } from "@earendil-works/pi-tui";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
@@ -7,358 +6,282 @@ import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 import { createHarness, type Harness } from "./suite/harness.ts";
 
-function createView(_harness: Harness) {
-	return {
-		chatContainer: new Container(),
-		ui: { requestRender: vi.fn() },
-		settlePendingModelSwitch: Reflect.get(
-			InteractiveMode.prototype,
-			"settlePendingModelSwitch",
-		) as InteractiveMode["settlePendingModelSwitch"],
-		renderChat() {
-			return stripAnsi(this.chatContainer.render(100).join("\n"));
-		},
-		async flush() {},
-	};
-}
-
-function useScriptedStream(harness: Harness, responses: AssistantMessage[]): void {
-	harness.setResponses(responses);
-}
-
-describe("Interactive model switch indicator", () => {
+describe("Interactive request switch indicators", () => {
 	const harnesses: Harness[] = [];
 	beforeAll(() => initTheme("dark"));
 	afterEach(() => {
 		for (const harness of harnesses.splice(0)) harness.cleanup();
 	});
 
-	function createModelSwitchView(harness: Harness) {
-		return createView(harness);
-	}
-
-	it("shows old → new until the next request starts, then settles to the new model in place", async () => {
-		const harness = await createHarness({ models: [{ id: "model-a" }, { id: "model-b" }] });
+	async function createView() {
+		const harness = await createHarness({
+			settings: { retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 } },
+			models: ["model-a", "model-b", "model-c"].map((id) => ({ id, reasoning: true })),
+		});
 		harnesses.push(harness);
-		const view = createModelSwitchView(harness);
-		useScriptedStream(harness, [fauxAssistantMessage("answer")]);
-
-		const setPendingModelSwitch = Reflect.get(
-			InteractiveMode.prototype,
-			"setPendingModelSwitch",
-		) as InteractiveMode["setPendingModelSwitch"];
-		const settlePendingModelSwitch = Reflect.get(
-			InteractiveMode.prototype,
-			"settlePendingModelSwitch",
-		) as InteractiveMode["settlePendingModelSwitch"];
-
-		const [oldModel, newModel] = harness.models;
-		await harness.session.setModel(newModel);
-		setPendingModelSwitch.call(view as unknown as InteractiveMode, oldModel, newModel);
-		await view.flush();
-
-		// Pending: arrow form, before any request.
-		expect(view.renderChat()).toContain("Model: model-a → model-b");
-
-		// turn_start fires before the provider request; the indicator settles in place.
-		settlePendingModelSwitch.call(view as unknown as InteractiveMode);
-		await view.flush();
-		expect(view.renderChat()).toContain("Model: model-b");
-		expect(view.renderChat()).not.toContain("→");
-	});
-
-	it("ignores a no-op reselection of the current model", async () => {
-		const harness = await createHarness({ models: [{ id: "model-a" }, { id: "model-b" }] });
-		harnesses.push(harness);
-		const view = createModelSwitchView(harness);
-
-		const setPendingModelSwitch = Reflect.get(
-			InteractiveMode.prototype,
-			"setPendingModelSwitch",
-		) as InteractiveMode["setPendingModelSwitch"];
-
-		const current = harness.session.model;
-		if (!current) throw new Error("session model missing");
-		setPendingModelSwitch.call(view as unknown as InteractiveMode, current, current);
-		await view.flush();
-		expect(view.renderChat()).not.toContain("Model:");
-	});
-});
-
-describe("Interactive thinking level indicator", () => {
-	const harnesses: Harness[] = [];
-	beforeAll(() => initTheme("dark"));
-	afterEach(() => {
-		for (const harness of harnesses.splice(0)) harness.cleanup();
-	});
-
-	/** A `this` shaped like InteractiveMode for the thinking-switch seam: real methods, stub UI. */
-	function createThinkingView(harness: Harness) {
-		const errors: string[] = [];
+		const { session, settingsManager, models } = harness;
+		await session.bindExtensions({ mode: "tui" });
+		session.setThinkingLevel("medium");
+		harness.setResponses([fauxAssistantMessage("answer"), fauxAssistantMessage("again")]);
 		const view = {
-			session: harness.session,
-			settingsManager: harness.settingsManager,
+			session,
+			settingsManager,
 			chatContainer: new Container(),
 			editorContainer: new Container(),
 			editor: { marker: "editor" },
 			footer: { invalidate: vi.fn() },
 			ui: { requestRender: vi.fn(), setFocus: vi.fn(), terminal: { setProgress: vi.fn() } },
 			isInitialized: true,
-			workingVisible: false,
-			activeStatusIndicator: undefined,
 			programStatus: { handleEvent: vi.fn() },
 			clearStatusIndicator: vi.fn(),
-			showWorkingStatusIndicator: vi.fn(),
 			updateEditorBorderColor: vi.fn(),
 			maybeWarnAboutAnthropicSubscriptionAuth: vi.fn(),
-			setPendingModelSwitch: Reflect.get(InteractiveMode.prototype, "setPendingModelSwitch"),
-			showSelector: Reflect.get(InteractiveMode.prototype, "showSelector"),
-			disposeActiveSelector: Reflect.get(InteractiveMode.prototype, "disposeActiveSelector"),
-			activeSelectorToken: undefined,
-			activeSelectorDispose: undefined,
-			selectThinkingLevel: Reflect.get(InteractiveMode.prototype, "selectThinkingLevel"),
-			settlePendingModelSwitch: Reflect.get(
-				InteractiveMode.prototype,
-				"settlePendingModelSwitch",
-			) as InteractiveMode["settlePendingModelSwitch"],
-			settlePendingThinkingLevelSwitch: Reflect.get(InteractiveMode.prototype, "settlePendingThinkingLevelSwitch"),
-			setPendingThinkingLevelSwitch: Reflect.get(InteractiveMode.prototype, "setPendingThinkingLevelSwitch"),
-			showStatus: Reflect.get(InteractiveMode.prototype, "showStatus"),
-			showError: vi.fn((message: string) => {
-				errors.push(message);
-			}),
-			renderChat() {
-				return stripAnsi(this.chatContainer.render(100).join("\n"));
-			},
+			findExactModelMatch: async (id: string) => models.find((model) => model.id === id),
+			showError: vi.fn(),
 		};
-		const cycleThinkingLevel = Reflect.get(
-			InteractiveMode.prototype,
-			"cycleThinkingLevel",
-		) as InteractiveMode["cycleThinkingLevel"];
-		const selectThinkingLevel = Reflect.get(InteractiveMode.prototype, "selectThinkingLevel") as unknown as (
-			this: InteractiveMode,
-			level: ThinkingLevel,
-			persist: boolean,
-		) => void;
-		const showThinkingSelector = Reflect.get(InteractiveMode.prototype, "showThinkingSelector") as unknown as (
-			this: InteractiveMode,
-		) => void;
-		const handleEvent = Reflect.get(InteractiveMode.prototype, "handleEvent") as InteractiveMode["handleEvent"];
-		// Only turn_start exercises the pending-switch seam; other events need full mode internals.
-		harness.session.subscribe((event) => {
-			if (event.type === "turn_start") void handleEvent.call(view as unknown as InteractiveMode, event);
+		// Exercise the real commands, selectors and event handler without starting a terminal.
+		Object.setPrototypeOf(view, InteractiveMode.prototype);
+		const mode = view as unknown as {
+			handleEvent: InteractiveMode["handleEvent"];
+			cycleThinkingLevel: InteractiveMode["cycleThinkingLevel"];
+			showThinkingSelector: InteractiveMode["showThinkingSelector"];
+			handleThinkingCommand: InteractiveMode["handleThinkingCommand"];
+			selectThinkingLevel: InteractiveMode["selectThinkingLevel"];
+			cycleModel: InteractiveMode["cycleModel"];
+			handleModelCommand: InteractiveMode["handleModelCommand"];
+			renderInitialMessages: InteractiveMode["renderInitialMessages"];
+		};
+		const chat = () =>
+			view.chatContainer
+				.render(100)
+				.map((line) => stripAnsi(line).trim())
+				.filter(Boolean);
+		const beforeReply: string[][] = [];
+		session.subscribe((event) => {
+			if (event.type === "turn_start" || event.type === "request_sent") void mode.handleEvent(event);
+			if (event.type === "message_start" && event.message.role === "assistant") beforeReply.push(chat());
 		});
-		return {
-			harness,
-			errors,
-			view,
-			cycle: () => cycleThinkingLevel.call(view as unknown as InteractiveMode),
-			select: (level: ThinkingLevel, persist = false) =>
-				selectThinkingLevel.call(view as unknown as InteractiveMode, level, persist),
-			openSelector: () => showThinkingSelector.call(view as unknown as InteractiveMode),
-			command: (level: string) => Reflect.get(InteractiveMode.prototype, "handleThinkingCommand").call(view, level),
-			chat: () => view.renderChat(),
-		};
+		return { harness, session, view, mode, chat, beforeReply };
 	}
 
-	it("shows old → new on cycle, then a real turn_start settles to the new level in place", async () => {
-		const harness = await createHarness({ models: [{ id: "model-a", reasoning: true }] });
-		harnesses.push(harness);
-		harness.session.setThinkingLevel("low");
-		const t = createThinkingView(harness);
-		harness.setResponses([fauxAssistantMessage("answer")]);
-
-		t.cycle();
-		expect(t.chat()).toContain("Thinking level: low → medium");
-
-		await harness.session.prompt("go");
-		expect(t.chat()).toContain("Thinking level: medium");
-		expect(t.chat()).not.toContain("→");
-		expect(harness.session.thinkingLevel).toBe("medium");
+	it("cycles through the full range without inserting any chat rows", async () => {
+		const { session, mode, view, chat } = await createView();
+		const levels = session.getAvailableThinkingLevels();
+		for (const _level of levels) mode.cycleThinkingLevel();
+		expect(session.thinkingLevel).toBe("medium");
+		expect(view.footer.invalidate).toHaveBeenCalledTimes(levels.length);
+		expect(view.updateEditorBorderColor).toHaveBeenCalledTimes(levels.length);
+		expect(view.chatContainer.render(100)).toEqual([]);
+		await session.prompt("go");
+		expect(chat()).toEqual([]);
 	});
 
-	it("/thinking xhigh leaves the issued request unchanged and applies to the next request", async () => {
-		const harness = await createHarness({ models: [{ id: "model-a", reasoning: true }] });
-		harnesses.push(harness);
-		const model = harness.models[0];
-		model.thinkingLevelMap = { xhigh: "xhigh" };
-		harness.session.modelRuntime.registerProvider(model.provider, {
-			baseUrl: model.baseUrl,
-			apiKey: "faux-key",
-			api: model.api,
-			models: [model],
-		});
-		harness.session.setThinkingLevel("high");
-		const t = createThinkingView(harness);
-		harness.setResponses([
-			(_context, options) => {
-				expect(options?.reasoning).toBe("high");
-				t.command("xhigh");
-				expect(t.chat()).toContain("Thinking level: high → xhigh");
-				return fauxAssistantMessage("first answer");
-			},
-			(_context, options) => {
-				expect(options?.reasoning).toBe("xhigh");
-				return fauxAssistantMessage("next answer");
-			},
-		]);
-
-		await harness.session.prompt("first");
-		expect(t.chat()).toContain("Thinking level: high → xhigh");
-		await harness.session.prompt("next");
-		expect(t.chat()).toContain("Thinking level: xhigh");
-		expect(t.chat()).not.toContain("→");
+	it("keeps selector and command changes silent, except for a saved default", async () => {
+		const { session, mode, view, chat } = await createView();
+		mode.showThinkingSelector();
+		const selector = view.editorContainer.children[0] as unknown as {
+			getSelectList(): SelectList;
+			handleInput(key: string): void;
+		};
+		selector.getSelectList().setSelectedIndex(session.getAvailableThinkingLevels().indexOf("high"));
+		selector.handleInput("\r");
+		expect(session.thinkingLevel).toBe("high");
+		mode.handleThinkingCommand("low");
+		expect(chat()).toEqual([]);
+		mode.selectThinkingLevel("low", true);
+		expect(view.settingsManager.getDefaultThinkingLevel()).toBe("low");
+		expect(chat()).toEqual(["Default thinking level: low"]);
+		await session.prompt("go");
+		expect(chat()).toEqual(["Default thinking level: low", "Thinking level: low"]);
 	});
 
-	it("keeps pending model and thinking lines independent until one turn_start settles both", async () => {
-		const harness = await createHarness({
-			models: [
-				{ id: "model-a", reasoning: true },
-				{ id: "model-b", reasoning: true },
-			],
-		});
-		harnesses.push(harness);
-		harness.session.setThinkingLevel("high");
-		const t = createThinkingView(harness);
-		const view = t.view;
-		const setPendingModelSwitch = Reflect.get(
-			InteractiveMode.prototype,
-			"setPendingModelSwitch",
-		) as InteractiveMode["setPendingModelSwitch"];
-
-		const [oldModel, newModel] = harness.models;
-		await harness.session.setModel(newModel);
-		setPendingModelSwitch.call(view as unknown as InteractiveMode, oldModel, newModel);
-		t.cycle(); // high → off on model-b (faux model maps xhigh/max away)
-
-		const rendered = t.chat();
-		expect(rendered).toContain("Model: model-a → model-b");
-		expect(rendered).toContain("Thinking level: high → off");
-
-		harness.setResponses([fauxAssistantMessage("answer")]);
-		await harness.session.prompt("go");
-		const settled = t.chat();
-		expect(settled).toContain("Model: model-b");
-		expect(settled).toContain("Thinking level: off");
-		expect(settled).not.toContain("→");
+	it("shows both changes only once, using the effective level", async () => {
+		const { session, mode, chat, beforeReply } = await createView();
+		await mode.cycleModel("forward");
+		mode.selectThinkingLevel("max", false);
+		expect(session.thinkingLevel).toBe("high");
+		expect(chat()).toEqual([]);
+		await session.prompt("go");
+		await session.prompt("again");
+		const expected = ["Model: model-b", "Thinking level: high"];
+		expect(beforeReply).toEqual([expected, expected]);
+		expect(chat()).toEqual(expected);
 	});
 
-	it.each(["command", "cycle", "reselect"] as const)(
-		"reconciles pending thinking after model %s resets the effective level",
-		async (action) => {
-			const harness = await createHarness({
-				models: [
-					{ id: "reasoning-a", reasoning: true },
-					{ id: "model-b", reasoning: action !== "command" },
-				],
-			});
-			harnesses.push(harness);
-			const target = action === "reselect" ? harness.models[0] : harness.models[1];
-			const effectiveLevel = action === "command" ? "off" : "low";
-			if (action !== "command") {
-				harness.settingsManager.setModelThinkingLevel(target.provider, target.id, "low");
-			}
-			harness.session.setThinkingLevel("medium");
-			const t = createThinkingView(harness);
-			Object.assign(t.view, { findExactModelMatch: async () => target });
-			t.select("high");
-			expect(t.chat()).toContain("Thinking level: medium → high");
+	it.each(["command", "cycle", "reselect"])("reconciles a level reset by model %s", async (action) => {
+		const { session, harness, mode, chat, view } = await createView();
+		const target = harness.models[action === "reselect" ? 0 : 1];
+		view.settingsManager.setModelThinkingLevel(target.provider, target.id, "low");
+		mode.handleThinkingCommand("high");
+		if (action === "cycle") await mode.cycleModel("forward");
+		else await mode.handleModelCommand(target.id);
+		expect(view.showError).not.toHaveBeenCalled();
+		expect(session.thinkingLevel).toBe("low");
+		expect(chat()).toEqual([]);
+		await session.prompt("go");
+		expect(chat()).toEqual(
+			action === "reselect" ? ["Thinking level: low"] : ["Model: model-b", "Thinking level: low"],
+		);
+	});
 
-			if (action === "cycle") {
-				await Reflect.get(InteractiveMode.prototype, "cycleModel").call(t.view, "forward");
-			} else {
-				await Reflect.get(InteractiveMode.prototype, "handleModelCommand").call(t.view, target.id);
-			}
-			expect(t.errors).toEqual([]);
-			expect(harness.session.thinkingLevel).toBe(effectiveLevel);
-			expect(t.chat()).toContain(`Thinking level: high → ${effectiveLevel}`);
-			expect(t.chat()).not.toContain("Thinking level: medium → high");
-			if (action === "reselect") expect(t.chat()).not.toContain("Model:");
-
-			harness.setResponses([
-				(_context, options) => {
-					expect(options?.reasoning ?? "off").toBe(effectiveLevel);
-					return fauxAssistantMessage("answer");
-				},
-			]);
-			await harness.session.prompt("go");
-			expect(t.chat()).toContain(`Thinking level: ${effectiveLevel}`);
-			expect(t.chat()).not.toContain("→");
+	it.each([[], ["model-a"], ["model-b", "model-a"]].map((choices) => ({ choices })))(
+		"does not label an unchanged first request after $choices",
+		async ({ choices }) => {
+			const { session, mode, chat } = await createView();
+			for (const id of choices) await mode.handleModelCommand(id);
+			await session.prompt("go");
+			expect(chat()).toEqual([]);
 		},
 	);
 
-	it("shows the previous → effective level when the requested level is clamped", async () => {
-		const harness = await createHarness({ models: [{ id: "model-a", reasoning: true }] });
-		harnesses.push(harness);
-		harness.session.setThinkingLevel("medium");
-		const t = createThinkingView(harness);
-
-		// The faux model maps xhigh/max away, so "max" clamps down to the last supported level.
-		t.select("max");
-		expect(t.chat()).toContain("Thinking level: medium → high");
-		expect(harness.session.thinkingLevel).toBe("high");
+	it("waits past turn_start and stream preparation, then shows only the last choice before the reply", async () => {
+		const { session, mode, chat, harness, beforeReply } = await createView();
+		await mode.handleModelCommand("model-b");
+		await mode.handleModelCommand("model-c");
+		const ready = Promise.withResolvers<void>();
+		const send = Promise.withResolvers<void>();
+		const stream = session.agent.streamFunction;
+		session.agent.streamFunction = async (...args) => {
+			ready.resolve();
+			await send.promise;
+			return stream(...args);
+		};
+		let atResponse: string[] = [];
+		harness.setResponses([
+			() => {
+				atResponse = chat();
+				return fauxAssistantMessage("answer");
+			},
+		]);
+		const prompt = session.prompt("go");
+		await ready.promise;
+		const prepared = chat();
+		send.resolve();
+		await prompt;
+		expect(prepared).toEqual([]);
+		expect(atResponse).toEqual(["Model: model-c"]);
+		expect(beforeReply).toEqual([["Model: model-c"]]);
 	});
 
-	it("selector selection renders the pending arrow; saving a different level keeps both affordances", async () => {
-		const harness = await createHarness({ models: [{ id: "model-a", reasoning: true }] });
-		harnesses.push(harness);
-		harness.session.setThinkingLevel("medium");
-		const t = createThinkingView(harness);
-		const view = t.view;
-
-		// Select through the real selector component (public handleInput → confirm).
-		t.openSelector();
-		const selector = view.editorContainer.children[0]!;
-		const list = (selector as unknown as { getSelectList(): SelectList }).getSelectList();
-		// Move to "high": items are off,minimal,low,medium,high,xhigh,max minus unmapped.
-		list.setSelectedIndex(4);
-		(selector as unknown as { handleInput(keyData: string): void }).handleInput("\r");
-		expect(t.chat()).toContain("Thinking level: medium → high");
-
-		// Saving a different level still registers the pending session switch AND the status line.
-		t.select("low", true);
-		expect(harness.session.thinkingLevel).toBe("low");
-		expect(harness.settingsManager.getDefaultThinkingLevel()).toBe("low");
-		const rendered = t.chat();
-		const lines = rendered.split("\n").map((line) => line.trim());
-		expect(lines).toContain("Thinking level: high"); // stale pending settled in place
-		expect(rendered).toContain("Thinking level: high → low"); // new pending switch
-		expect(rendered).toContain("Default thinking level: low"); // real showStatus appended
-		expect(rendered.match(/→/g)?.length ?? 0).toBe(1);
+	it.each(["model-a", "model-c"])("preserves %s selected before the previous request is confirmed", async (next) => {
+		const { session, mode, chat, beforeReply } = await createView();
+		await mode.handleModelCommand("model-b");
+		mode.handleThinkingCommand("high");
+		const stream = session.agent.streamFunction;
+		session.agent.streamFunction = async (...args) => {
+			session.agent.streamFunction = stream;
+			await mode.handleModelCommand(next);
+			mode.handleThinkingCommand("medium");
+			return stream(...args);
+		};
+		await session.prompt("first");
+		const first = ["Model: model-b", "Thinking level: high"];
+		expect(chat()).toEqual(first);
+		await session.prompt("next");
+		expect(beforeReply).toEqual([first, [...first, `Model: ${next}`, "Thinking level: medium"]]);
 	});
 
-	it("persisted selection of a different level registers the pending switch and the default status", async () => {
-		const harness = await createHarness({ models: [{ id: "model-a", reasoning: true }] });
-		harnesses.push(harness);
-		harness.session.setThinkingLevel("medium");
-		const t = createThinkingView(harness);
-		harness.setResponses([fauxAssistantMessage("answer")]);
-
-		t.select("high", true);
-		expect(t.chat()).toContain("Thinking level: medium → high");
-		expect(t.chat()).toContain("Default thinking level: high");
-
-		await harness.session.prompt("go");
-		expect(t.chat()).toContain("Thinking level: high");
-		expect(t.chat()).not.toContain("→");
+	it("applies a command during a response only to the next request after a tool", async () => {
+		const { harness, session, mode, beforeReply } = await createView();
+		const levels: (string | undefined)[] = [];
+		harness.setResponses([
+			(_context, options) => {
+				levels.push(options?.reasoning);
+				mode.handleThinkingCommand("high");
+				return fauxAssistantMessage([fauxToolCall("missing", {})], { stopReason: "toolUse" });
+			},
+			(_context, options) => {
+				levels.push(options?.reasoning);
+				return fauxAssistantMessage("answer");
+			},
+		]);
+		await session.prompt("go");
+		expect(levels).toEqual(["medium", "high"]);
+		expect(beforeReply).toEqual([[], ["Thinking level: high"]]);
 	});
 
-	it("repeated switches settle the stale pending line; a no-op selection adds nothing", async () => {
-		const harness = await createHarness({ models: [{ id: "model-a", reasoning: true }] });
-		harnesses.push(harness);
-		harness.session.setThinkingLevel("medium");
-		const t = createThinkingView(harness);
+	it("does not log automatic route changes under a virtual selection", async () => {
+		const { harness, session, chat } = await createView();
+		let routed = harness.models[0];
+		session.modelRuntime.registerVirtualModel({
+			provider: "router",
+			id: "auto",
+			name: "Auto",
+			thinkingLevels: ["medium"],
+			route: () => ({ model: routed, thinkingLevel: "low" }),
+		});
+		await session.setModel(session.modelRuntime.getModel("router", "auto")!);
+		await session.prompt("one");
+		routed = harness.models[1];
+		await session.prompt("two");
+		expect(harness.eventsOfType("request_sent")).toMatchObject([
+			{ selection: { id: "auto" }, model: "model-a", thinkingLevel: "low" },
+			{ selection: { id: "auto" }, model: "model-b", thinkingLevel: "low" },
+		]);
+		expect(chat()).toEqual([]);
+	});
 
-		t.select("high"); // pending medium → high
-		t.select("low"); // settles stale line to high, then pending high → low
-		const rendered = t.chat();
-		const lines = rendered.split("\n").map((line) => line.trim());
-		expect(lines).toContain("Thinking level: high");
-		expect(rendered).toContain("Thinking level: high → low");
-		expect(rendered.match(/→/g)?.length).toBe(1);
+	it.each(["branch", "session"])("forgets unused changes when switching %s", async (target) => {
+		const { mode, session, view, chat, harness } = await createView();
+		await session.prompt("first");
+		const branch = harness.sessionManager.getLeafId()!;
+		await mode.handleModelCommand("model-b");
+		mode.handleThinkingCommand("high");
+		if (target === "branch") {
+			await session.navigateTree(branch);
+		} else {
+			const next = await createView();
+			view.session = next.session;
+			next.session.subscribe((event) => {
+				if (event.type === "request_sent") void mode.handleEvent(event);
+			});
+		}
+		Object.assign(view, { renderSessionEntries: vi.fn(), renderProjectTrustWarningIfNeeded: vi.fn() });
+		mode.renderInitialMessages();
+		await view.session.prompt("go");
+		expect(chat()).toEqual([]);
+	});
 
-		// No-op reselection (already low) leaves no new pending line.
-		t.select("low");
-		expect(t.chat().match(/→/g)?.length ?? 0).toBe(1);
+	it("shows the change before an HTTP error and only once across retries", async () => {
+		const { session, mode, beforeReply, chat } = await createView();
+		mode.handleThinkingCommand("high");
+		const stream = session.agent.streamFunction;
+		const observed: string[][] = [];
+		session.agent.streamFunction = async (model, context, options) => {
+			for (const status of [429, 500]) {
+				await options?.onResponse?.({ status, headers: {} }, model);
+				observed.push(chat());
+			}
+			return stream(model, context, options);
+		};
+		await session.prompt("go");
+		expect([...observed, ...beforeReply]).toEqual(Array(3).fill(["Thinking level: high"]));
+	});
+
+	it("keeps one notice when the session retries a failed request", async () => {
+		const { harness, session, mode, chat, beforeReply } = await createView();
+		harness.setResponses([
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" }),
+			fauxAssistantMessage("recovered"),
+		]);
+		mode.handleThinkingCommand("high");
+		await session.prompt("retry this");
+		expect(harness.eventsOfType("auto_retry_end")).toMatchObject([{ success: true }]);
+		expect(beforeReply).toEqual([["Thinking level: high"], ["Thinking level: high"]]);
+		expect(chat()).toEqual(["Thinking level: high"]);
+	});
+
+	it("does not consume a switch on a local credential failure", async () => {
+		const { session, mode, chat } = await createView();
+		await mode.handleModelCommand("model-b");
+		const getApiKey = session.agent.getApiKey;
+		session.agent.getApiKey = () => {
+			throw new Error("local credential failure");
+		};
+		await session.prompt("first");
+		expect(chat()).toEqual([]);
+		session.agent.getApiKey = getApiKey;
+		await session.prompt("again");
+		expect(chat()).toEqual(["Model: model-b"]);
 	});
 });
