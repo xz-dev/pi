@@ -2619,7 +2619,8 @@ export class InteractiveMode {
 		const shortcuts = extensionRunner.getShortcuts(this.keybindings.getEffectiveConfig());
 		if (shortcuts.size === 0) return;
 
-		// Create a context for shortcut handlers
+		// Reuse the runner's subscription lifetime, including reload and session replacement.
+		const { getSessionActivity, onSessionActivityChange } = extensionRunner.createContext();
 		const createContext = (): ExtensionContext => ({
 			ui: this.createExtensionUIContext(),
 			mode: "tui",
@@ -2631,6 +2632,8 @@ export class InteractiveMode {
 			scopedModels: this.session.scopedModels,
 			thinkingLevel: this.session.thinkingLevel,
 			isIdle: () => this.session.isIdle,
+			getSessionActivity,
+			onSessionActivityChange,
 			isProjectTrusted: () => this.settingsManager.isProjectTrusted(),
 			signal: this.session.agent.signal,
 			abort: () => {
@@ -3974,13 +3977,7 @@ export class InteractiveMode {
 		this.unsubscribeFromActiveTasks?.();
 		const registry = this.agent.managedExecutions;
 		const onActiveTasksChanged = () => {
-			let ordinary = 0;
-			let longTurn = 0;
-			for (const task of registry.list()) {
-				if (!isManagedExecutionActive(task)) continue;
-				if (task.kind === "ordinary") ordinary++;
-				else longTurn++;
-			}
+			const { ordinaryTasks: ordinary, longTurnTasks: longTurn } = registry.getActiveTaskCounts();
 			const counts: string[] = [];
 			if (ordinary) counts.push(`${ordinary} task${ordinary === 1 ? "" : "s"}`);
 			if (longTurn) counts.push(`${longTurn} long-turn task${longTurn === 1 ? "" : "s"}`);
