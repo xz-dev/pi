@@ -35,6 +35,34 @@ describe("interactive model catalog refresh", () => {
 		await expect(second).resolves.toEqual(successfulRefresh());
 	});
 
+	it("forces a manual retry without joining a stalled startup refresh or overriding offline mode", async () => {
+		const startup = createDeferred<ModelsRefreshResult>();
+		const retry = createDeferred<ModelsRefreshResult>();
+		const refresh = vi
+			.fn<(options?: ModelsRefreshOptions) => Promise<ModelsRefreshResult>>()
+			.mockReturnValueOnce(startup.promise)
+			.mockReturnValue(retry.promise);
+		const runtime = { refresh };
+		const signal = new AbortController().signal;
+		const first = refreshModelCatalogs(runtime, signal);
+		const picker = new AbortController();
+		const waiting = refreshModelCatalogs(runtime, picker.signal);
+		picker.abort();
+		await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+
+		const manual = refreshModelCatalogs(runtime, signal, "manual");
+		expect(refresh).toHaveBeenCalledTimes(2);
+		expect(refresh.mock.calls[0][0]?.force).toBeUndefined();
+		expect(refresh.mock.calls[1][0]?.force).toBe(true);
+		expect(refresh.mock.calls[1][0]?.allowNetwork).toBeUndefined();
+		startup.resolve(successfulRefresh());
+		await first;
+		const joined = refreshModelCatalogs(runtime, signal);
+		expect(refresh).toHaveBeenCalledTimes(2);
+		retry.resolve(successfulRefresh());
+		await Promise.all([manual, joined]);
+	});
+
 	it("keeps the shared refresh alive when one caller stops waiting", async () => {
 		const deferred = createDeferred<ModelsRefreshResult>();
 		let refreshSignal: AbortSignal | undefined;
