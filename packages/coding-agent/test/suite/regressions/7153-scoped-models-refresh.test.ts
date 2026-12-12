@@ -68,6 +68,7 @@ describe("issue #7153 scoped models refresh", () => {
 	beforeAll(() => initTheme("dark"));
 	beforeEach(() => setKeybindings(new KeybindingsManager()));
 	afterEach(() => {
+		vi.useRealTimers();
 		harness?.cleanup();
 		harness = undefined;
 		vi.restoreAllMocks();
@@ -93,6 +94,77 @@ describe("issue #7153 scoped models refresh", () => {
 			expect(rendered).toContain("refreshed");
 			expect(rendered).toContain("Model catalogs refreshed.");
 		});
+	});
+
+	it("gives every retry its configured timeout and preserves unsaved edits", async () => {
+		harness = await createHarness({
+			models: [{ id: "alpha" }, { id: "beta" }, { id: "gamma" }, { id: "new-model" }],
+			settings: { models: { refreshTimeoutMs: 80 } },
+		});
+		vi.useFakeTimers();
+		const { selector, complete } = openSelector(harness, harness.models.slice(0, 3));
+		const screen = () => stripAnsi(selector.render(140).join("\n"));
+		await vi.advanceTimersByTimeAsync(80);
+		expect(screen()).toContain("Model refresh timed out; showing cached models.");
+		expect(screen()).toContain("Press Ctrl+R to retry.");
+		selector.handleInput("\x12");
+		selector.handleInput("\x12");
+		expect(screen()).not.toContain("to retry");
+		await vi.advanceTimersByTimeAsync(79);
+		expect(screen()).toContain("Refreshing model catalogs");
+		expect(harness.session.modelRuntime.refresh).toHaveBeenCalledTimes(2);
+		expect(harness.session.modelRuntime.refresh).toHaveBeenLastCalledWith(expect.objectContaining({ force: true }));
+		await vi.advanceTimersByTimeAsync(1);
+		expect(screen()).toContain("Model refresh timed out");
+		selector.handleInput("\x12");
+		selector.handleInput("\r"); // Disable alpha.
+		selector.handleInput("\x1b[1;3B"); // Move beta below gamma.
+		complete(harness.models, { aborted: false, errors: new Map() });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(screen()).toContain("Model catalogs refreshed.");
+		expect(screen()).toContain("new-model");
+		expect(screen()).toContain("(unsaved)");
+		expect(harness.session.scopedModels.map(({ model }) => model.id)).toEqual(["gamma", "beta"]);
+		expect(harness.settingsManager.getEnabledModels()).toBeUndefined();
+		selector.handleInput("\x12");
+		expect(harness.session.modelRuntime.refresh).toHaveBeenCalledTimes(4);
+		selector.handleInput("\x1b");
+	});
+
+	it("retries a partial result with the configured key and shows exceptions without losing models", async () => {
+		setKeybindings(new KeybindingsManager({ "app.models.refresh": "ctrl+g" }));
+		harness = await createHarness({ models: [{ id: "cached-item" }, { id: "new-item" }] });
+		const { selector, complete } = openSelector(harness, harness.models.slice(0, 1));
+		const screen = () => stripAnsi(selector.render(120).join("\n"));
+		complete(harness.models, { aborted: false, errors: new Map([["stalled", new Error("offline")]]) });
+		await vi.waitFor(() => expect(screen()).toContain("Could not refresh stalled"));
+		expect(screen()).toContain("Press Ctrl+G to retry.");
+		expect(screen()).not.toContain("Ctrl+R");
+		const refresh = vi.mocked(harness.session.modelRuntime.refresh);
+		refresh.mockRejectedValueOnce(new Error("catalog unavailable"));
+		selector.handleInput("\x12");
+		expect(refresh).toHaveBeenCalledOnce();
+		selector.handleInput("\x07");
+		await vi.waitFor(() => expect(screen()).toContain("catalog unavailable"));
+		expect(screen()).toContain("Press Ctrl+G to retry.");
+		expect(screen()).toContain("cached-item");
+		expect(screen()).toContain("new-item");
+		selector.handleInput("\x07");
+		complete(harness.models, { aborted: false, errors: new Map() });
+		await vi.waitFor(() => expect(screen()).toContain("Ctrl+G refresh"));
+		selector.handleInput("\x1b");
+	});
+
+	it("does not suggest an unbound refresh key on an empty list", async () => {
+		setKeybindings(new KeybindingsManager({ "app.models.refresh": [] }));
+		harness = await createHarness({ settings: { models: { refreshTimeoutMs: 0 } } });
+		const { selector } = openSelector(harness, []);
+		const screen = () => stripAnsi(selector.render(120).join("\n"));
+		await vi.waitFor(() => expect(screen()).toContain("Model refresh timed out"));
+		expect(screen()).not.toMatch(/Ctrl\+R|to retry/);
+		selector.handleInput("\x12");
+		expect(harness.session.modelRuntime.refresh).toHaveBeenCalledOnce();
+		selector.handleInput("\x1b");
 	});
 
 	it("cancels the background refresh when the selector closes", async () => {
