@@ -111,6 +111,7 @@ import {
 	type MessageStartEvent,
 	type MessageUpdateEvent,
 	type ReplacedSessionContext,
+	type SessionActivity,
 	type SessionBeforeCompactResult,
 	type SessionBeforeTreeResult,
 	type SessionBoundaryDraft,
@@ -574,6 +575,10 @@ export class AgentSession {
 	// Event subscription state
 	private _unsubscribeAgent?: () => void;
 	private _eventListeners: AgentSessionEventListener[] = [];
+	private readonly _activityObservers = new Set<(activity: SessionActivity) => void>();
+	private _lastActivity?: SessionActivity;
+	private _unsubscribeTasks?: () => void;
+	private readonly _activityQueue: SessionActivity[] = [];
 	private _isAgentRunActive = false;
 	private _isShuttingDown = false;
 	private _promptPreflightCount = 0;
@@ -1374,6 +1379,7 @@ export class AgentSession {
 			}
 		};
 		this._backgroundCompaction = background;
+		this._notifySessionActivity();
 		this._emit({ type: "background_compaction_state", active: true });
 		background.settled = this._summarizeAutoCompaction(
 			sessionModel,
@@ -1390,6 +1396,7 @@ export class AgentSession {
 				background.result = result;
 				background.fromExtension = flags.fromExtension;
 				background.done = true;
+				this._notifySessionActivity();
 			},
 			() => {
 				// Extension cancellation is a normal control outcome, not a model failure.
@@ -1400,6 +1407,7 @@ export class AgentSession {
 					this._emit({ type: "background_compaction_end", errorMessage: "Background compaction failed" });
 				}
 				background.done = true;
+				this._notifySessionActivity();
 			},
 		);
 		const barrier = background.settled;
@@ -1433,7 +1441,10 @@ export class AgentSession {
 		}
 		background?.controller.abort();
 		this._backgroundCompaction = undefined;
-		if (background && !background.done) this._emit({ type: "background_compaction_state", active: false });
+		if (background && !background.done) {
+			this._notifySessionActivity();
+			this._emit({ type: "background_compaction_state", active: false });
+		}
 		this._clearBackgroundCompactionFailureNotice();
 	}
 
@@ -1868,6 +1879,7 @@ export class AgentSession {
 			this._cacheWarmer?.onAgentSettled();
 			this._isAgentRunActive = false;
 			this._isEmittingAgentSettled = true;
+			this._notifySessionActivity();
 			try {
 				const aborted = this._agentRunAbortRequested;
 				await this._extensionRunner.emit({ type: "agent_settled", aborted });
@@ -2395,6 +2407,64 @@ export class AgentSession {
 		return !this._isAgentRunActive && !this.isCompacting;
 	}
 
+	/** Specific foreground phases take precedence without hiding concurrent managed work. */
+	getSessionActivity(): SessionActivity {
+		const { ordinaryTasks, longTurnTasks } = this.agent.managedExecutions.getActiveTaskCounts();
+		const runActive = this._isAgentRunActive;
+		let state: SessionActivity["state"] = "idle";
+		if (this._branchSummaryAbortController) state = "branchSummary";
+		else if (this.isCompacting) state = "compaction";
+		else if (this.isRetrying) state = "retry";
+		else if (runActive || ordinaryTasks || longTurnTasks) state = "working";
+		return { state, runActive, backgroundCompaction: this.isBackgroundCompacting, ordinaryTasks, longTurnTasks };
+	}
+
+	private _notifySessionActivity(): void {
+		if (!this._activityObservers.size || this._isShuttingDown) return;
+		const previous = this._lastActivity;
+		const next = this.getSessionActivity();
+		if (
+			next.state === previous?.state &&
+			next.runActive === previous.runActive &&
+			next.backgroundCompaction === previous.backgroundCompaction &&
+			next.ordinaryTasks === previous.ordinaryTasks &&
+			next.longTurnTasks === previous.longTurnTasks
+		)
+			return;
+		this._lastActivity = next;
+		// Deliver before pending continuations resume, serializing reentrant transitions.
+		if (this._activityQueue.push(next) > 1) return;
+		for (const snapshot of this._activityQueue) {
+			for (const listener of [...this._activityObservers]) {
+				if (!this._activityObservers.has(listener)) continue;
+				try {
+					void Promise.resolve(listener(snapshot)).catch(() => {});
+				} catch {
+					// An observer must not interrupt native completion or other listeners.
+				}
+			}
+		}
+		this._activityQueue.length = 0;
+	}
+
+	private _onSessionActivityChange(listener: (activity: SessionActivity) => void): () => void {
+		if (!this._activityObservers.size) {
+			this._lastActivity = this.getSessionActivity();
+			this._unsubscribeTasks = this.agent.managedExecutions.subscribeToActiveTasks(() =>
+				this._notifySessionActivity(),
+			);
+		}
+		const observe = (value: SessionActivity) => listener(value);
+		this._activityObservers.add(observe);
+		return () => {
+			this._activityObservers.delete(observe);
+			if (!this._activityObservers.size) {
+				this._unsubscribeTasks?.();
+				this._unsubscribeTasks = undefined;
+			}
+		};
+	}
+
 	/** Current effective system prompt, including changes not yet sent to the model. */
 	get systemPrompt(): string {
 		return buildSystemPrompt({
@@ -2833,11 +2903,13 @@ export class AgentSession {
 		this._assertNotShuttingDown();
 		this._isAgentRunActive = true;
 		this._agentRunAbortRequested = false;
+		this._notifySessionActivity();
 		try {
 			messages = await this._prepareRun(trigger, rawInputText);
 			this._assertNotShuttingDown();
 		} catch (error) {
 			this._isAgentRunActive = false;
+			this._notifySessionActivity();
 			this._flushPendingBashMessages();
 			this._flushPendingCustomMessages();
 			this._resolveIdleWaitIfIdle();
@@ -3034,6 +3106,7 @@ export class AgentSession {
 		const previousMessages = this.agent.state.messages;
 		this._manualRetryActive = true;
 		this._isAgentRunActive = true;
+		this._notifySessionActivity();
 		this._lastAssistantMessage = undefined;
 		this._manualRetryCommit = {
 			expectedSessionId,
@@ -4171,6 +4244,7 @@ export class AgentSession {
 
 	private _clearManualCompactionState(): void {
 		this._compactionAbortController = undefined;
+		this._notifySessionActivity();
 		this._resolveIdleWaitIfIdle();
 	}
 
@@ -4178,6 +4252,7 @@ export class AgentSession {
 		this._assertNotShuttingDown();
 		const controller = new AbortController();
 		this._compactionAbortController = controller;
+		this._notifySessionActivity();
 		return controller;
 	}
 
@@ -4668,6 +4743,7 @@ export class AgentSession {
 
 			abortController = new AbortController();
 			this._autoCompactionAbortController = abortController;
+			this._notifySessionActivity();
 			started = true;
 			const waitedForBackground = this._backgroundCompactionBarrier !== undefined;
 			const background = await this._waitForBackgroundCompaction(pendingBackground, abortController.signal, reason);
@@ -4794,6 +4870,7 @@ export class AgentSession {
 		} finally {
 			if (this._autoCompactionAbortController === abortController) {
 				this._autoCompactionAbortController = undefined;
+				this._notifySessionActivity();
 			}
 			this._resolveIdleWaitIfIdle();
 		}
@@ -5037,6 +5114,8 @@ export class AgentSession {
 				getModel: () => this.model,
 				getScopedModels: () => this._scopedModels,
 				isIdle: () => this.isIdle,
+				getSessionActivity: () => this.getSessionActivity(),
+				onSessionActivityChange: (listener) => this._onSessionActivityChange(listener),
 				isProjectTrusted: () => this.settingsManager.isProjectTrusted(),
 				getSignal: () => this.agent.signal,
 				abort: () => {
@@ -5390,6 +5469,7 @@ export class AgentSession {
 		// Install cancellation before notifying listeners; an Esc/abort from a retry
 		// listener must cancel this wait rather than miss the not-yet-created controller.
 		this._retryAbortController = new AbortController();
+		this._notifySessionActivity();
 		try {
 			this._emit({
 				type: "auto_retry_start",
@@ -5410,6 +5490,7 @@ export class AgentSession {
 			return true;
 		} finally {
 			this._retryAbortController = undefined;
+			this._notifySessionActivity();
 		}
 	}
 
@@ -5643,6 +5724,7 @@ export class AgentSession {
 		// Set up abort controller for summarization
 		const abortController = new AbortController();
 		this._branchSummaryAbortController = abortController;
+		this._notifySessionActivity();
 
 		try {
 			let extensionSummary: { summary: string; details?: unknown; usage?: Usage } | undefined;
@@ -5762,6 +5844,7 @@ export class AgentSession {
 
 			// The selected context is installed; session_tree handlers may now prompt or navigate again.
 			this._branchSummaryAbortController = undefined;
+			this._notifySessionActivity();
 			await this._extensionRunner.emit({
 				type: "session_tree",
 				newLeafId: this.sessionManager.getLeafId(),
@@ -5777,6 +5860,7 @@ export class AgentSession {
 			// A navigation started from session_tree owns the controller now; do not clear it.
 			if (this._branchSummaryAbortController === abortController) {
 				this._branchSummaryAbortController = undefined;
+				this._notifySessionActivity();
 			}
 			this._resolveIdleWaitIfIdle();
 		}
