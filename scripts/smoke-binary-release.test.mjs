@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { bunTarget, PROCESS_OWNER_ENABLED } from "./lib/bun-targets.mjs";
+import { operatingSystemArchitecture } from "./lib/runtime-architecture.mjs";
 import { assertOwnerLifecycle, smokeOwnerLifecycle } from "./smoke-owner-lifecycle.mjs";
 
 // Test-only owner: real detached descendants, deterministic cleanup, no native backend dependency.
@@ -18,12 +19,12 @@ const exit = process.exit.bind(process);
 const cleanup = () => { try { process.kill(Number(readFileSync(process.env.PI_OWNER_PID_FILE, "utf8")), "SIGKILL"); } catch {} };
 ${cleanup ? 'process.exit = (code) => { cleanup(); exit(code); }; process.on("SIGTERM", () => { cleanup(); exit(143); });' : ""}
 // A stub executable has no embedded package; give the real fixture a fixed identity.
-await (await import(pathToFileURL(process.argv.at(-1)).href)).default(undefined, { inspect: () => ({ owner: "stub", ownerSha256: "0".repeat(64), artifactVersion: "0.0.0", artifactTarget: "linux-x64-gnu-baseline" }) });
+await (await import(pathToFileURL(process.argv.at(-1)).href)).default(undefined, { inspect: () => ({ owner: "stub", ownerSha256: "0".repeat(64), artifactVersion: "0.0.0", artifactTarget: "${target}" }) });
 `);
 	return driver;
 }
 
-const target = "linux-x64-gnu-baseline";
+const target = operatingSystemArchitecture() === "arm64" ? "linux-arm64-gnu" : "linux-x64-gnu-baseline";
 const bunAvailable = spawnSync("bun", ["--version"]).status === 0;
 const smokeScript = readFileSync(join(import.meta.dirname, "smoke-binary-release.mjs"), "utf8");
 
@@ -305,7 +306,7 @@ esac
 		const recordPath = join(root, "record.json");
 		mkdirSync(join(root, "smoke-tmp"));
 		// Fixture smoke runs as this test user; never trigger the CI-only dedicated-account drop here.
-		execFileSync(process.execPath, [join(import.meta.dirname, "smoke-binary-release.mjs"), pi, target, "1.2.3", recordPath], { env: { ...process.env, CI: "false", GITHUB_ACTIONS: "false", ...(process.platform === "darwin" ? { PI_OWNER_LIFECYCLE: "off" } : {}), PATH: `${bin}:${process.env.PATH}`, NODE_OPTIONS: `--require=${JSON.stringify(preload)}`, PI_XZ_TUI_EVIDENCE: evidence, TMPDIR: join(root, "smoke-tmp"), RUNNER_OS: "Linux", RUNNER_ARCH: "X64" } });
+		execFileSync(process.execPath, [join(import.meta.dirname, "smoke-binary-release.mjs"), pi, target, "1.2.3", recordPath], { env: { ...process.env, CI: "false", GITHUB_ACTIONS: "false", ...(process.platform === "darwin" ? { PI_OWNER_LIFECYCLE: "off" } : {}), PATH: `${bin}:${process.env.PATH}`, NODE_OPTIONS: `--require=${JSON.stringify(preload)}`, PI_XZ_TUI_EVIDENCE: evidence, TMPDIR: join(root, "smoke-tmp"), RUNNER_OS: "Linux", RUNNER_ARCH: descriptor.runnerArch } });
 		const record = JSON.parse(readFileSync(recordPath, "utf8"));
 		assert.deepEqual(record.commands.map(({ name }) => name), process.platform === "darwin" ? descriptor.requiredCommands.filter((name) => name !== "owner-lifecycle") : descriptor.requiredCommands);
 		assert.deepEqual(record.commands.at(-2).name, "resource-materialization");
