@@ -38,6 +38,8 @@ describe("model selector", () => {
 	});
 
 	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
 		harness?.cleanup();
 		harness = undefined;
 	});
@@ -258,6 +260,107 @@ describe("model selector", () => {
 		expect(saveDefault).not.toHaveBeenCalled();
 		selector.handleInput("\x12");
 		expect(saveDefault).toHaveBeenCalledWith(currentModel);
+	});
+
+	it("retries an empty timed-out picker, then refreshes again without losing the current search", async () => {
+		harness = await createHarness({ models: [{ id: "alpha-1" }, { id: "alpha-2" }, { id: "beta" }] });
+		const runtime = harness.session.modelRuntime;
+		const snapshot = runtime.getAvailableSnapshot();
+		vi.spyOn(runtime, "getAvailableSnapshot").mockReturnValueOnce([]).mockReturnValue(snapshot);
+		const retry = Promise.withResolvers<ModelsRefreshResult>();
+		const refresh = vi
+			.spyOn(runtime, "refresh")
+			.mockImplementationOnce(() => new Promise(() => {}))
+			.mockReturnValueOnce(retry.promise)
+			.mockResolvedValue({ aborted: false, errors: new Map() });
+		vi.useFakeTimers();
+		const selector = new ModelSelectorComponent(createFakeTui(), undefined, runtime, [], vi.fn(), vi.fn());
+		const screen = () => stripAnsi(selector.render(120).join("\n"));
+		selector.handleInput("\x12");
+		expect(refresh).toHaveBeenCalledOnce();
+		await vi.advanceTimersByTimeAsync(15_000);
+		expect(screen()).toContain("Model refresh timed out; showing cached models.");
+		expect(screen()).toContain("Press Ctrl+R to retry.");
+		selector.handleInput("\x12");
+		selector.handleInput("\x12");
+		expect(refresh).toHaveBeenCalledTimes(2);
+		expect(refresh.mock.calls[1][0]?.force).toBe(true);
+		expect(refresh.mock.calls[1][0]?.signal?.aborted).toBe(false);
+		expect(screen()).toContain("Refreshing model catalogs");
+		expect(screen()).not.toContain("timed out");
+		retry.resolve({ aborted: false, errors: new Map() });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(screen()).toContain("Model catalogs refreshed. · Ctrl+R refresh");
+		expect(screen()).not.toContain("to retry");
+		expect(screen()).toContain("alpha-1");
+		selector.handleInput("\x12");
+		for (const char of "alpha") selector.handleInput(char);
+		selector.handleInput("\x1b[B");
+		await vi.advanceTimersByTimeAsync(0);
+		expect(refresh).toHaveBeenCalledTimes(3);
+		expect(selector.getSearchInput().getValue()).toBe("alpha");
+		expect(selectedModelId(selector)).toBe("alpha-2");
+		selector.dispose();
+	});
+
+	it("uses only the rebound refresh key after an exception and a partial failure", async () => {
+		setKeybindings(new KeybindingsManager({ "app.models.refresh": "ctrl+g" }));
+		harness = await createHarness({ models: [{ id: "cached" }, { id: "fresh" }] });
+		const runtime = harness.session.modelRuntime;
+		const snapshot = runtime.getAvailableSnapshot();
+		vi.spyOn(runtime, "getAvailableSnapshot").mockReturnValueOnce(snapshot.slice(0, 1)).mockReturnValue(snapshot);
+		const refresh = vi
+			.spyOn(runtime, "refresh")
+			.mockRejectedValueOnce(new Error("catalog unavailable"))
+			.mockResolvedValueOnce({ aborted: false, errors: new Map([["stalled", new Error("offline")]]) })
+			.mockResolvedValue({ aborted: false, errors: new Map() });
+		const selector = new ModelSelectorComponent(createFakeTui(), undefined, runtime, [], vi.fn(), vi.fn());
+		const screen = () => stripAnsi(selector.render(120).join("\n"));
+		await vi.waitFor(() => expect(screen()).toContain("catalog unavailable"));
+		expect(screen()).toContain("Press Ctrl+G to retry.");
+		expect(screen()).not.toContain("Ctrl+R");
+		selector.handleInput("\x12");
+		expect(refresh).toHaveBeenCalledOnce();
+		selector.handleInput("\x07");
+		await vi.waitFor(() => expect(screen()).toContain("Could not refresh stalled"));
+		expect(screen()).toContain("Press Ctrl+G to retry.");
+		expect(listedRows(selector).map((row) => row.split(" ")[0])).toEqual(["cached", "fresh"]);
+		selector.handleInput("\x07");
+		await vi.waitFor(() => expect(screen()).toContain("Ctrl+G refresh"));
+		expect(screen()).not.toContain("stalled");
+		selector.dispose();
+	});
+
+	it("omits the retry instruction when refresh is unbound", async () => {
+		setKeybindings(new KeybindingsManager({ "app.models.refresh": [] }));
+		harness = await createHarness();
+		const runtime = harness.session.modelRuntime;
+		const refresh = vi.spyOn(runtime, "refresh").mockRejectedValue(new Error("catalog unavailable"));
+		const selector = new ModelSelectorComponent(createFakeTui(), undefined, runtime, [], vi.fn(), vi.fn());
+		const screen = () => stripAnsi(selector.render(120).join("\n"));
+		await vi.waitFor(() => expect(screen()).toContain("catalog unavailable"));
+		expect(screen()).not.toMatch(/Ctrl\+R|to retry/);
+		selector.handleInput("\x12");
+		expect(refresh).toHaveBeenCalledOnce();
+		selector.dispose();
+	});
+
+	it("stops waiting when the picker closes during a manual refresh", async () => {
+		harness = await createHarness();
+		const runtime = harness.session.modelRuntime;
+		const pending = Promise.withResolvers<ModelsRefreshResult>();
+		const refresh = vi
+			.spyOn(runtime, "refresh")
+			.mockResolvedValueOnce({ aborted: false, errors: new Map() })
+			.mockReturnValue(pending.promise);
+		const selector = new ModelSelectorComponent(createFakeTui(), undefined, runtime, [], vi.fn(), vi.fn());
+		await vi.waitFor(() => expect(selector.render(120).join("\n")).toContain("Model catalogs refreshed."));
+		selector.handleInput("\x12");
+		selector.handleInput("\x1b");
+		await vi.waitFor(() => expect(refresh.mock.calls[1][0]?.signal?.aborted).toBe(true));
+		pending.resolve({ aborted: false, errors: new Map() });
+		await pending.promise;
+		expect(selector.render(120).join("\n")).not.toContain("Model catalogs refreshed.");
 	});
 
 	it("lists every catalog that failed to refresh", async () => {

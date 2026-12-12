@@ -315,6 +315,10 @@
       "$ref": "#/$defs/KeybindingValue",
       "description": "Delete session when query is empty"
     },
+    "app.models.refresh": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Refresh model catalogs"
+    },
     "app.models.save": {
       "$ref": "#/$defs/KeybindingValue",
       "description": "Save model selection"

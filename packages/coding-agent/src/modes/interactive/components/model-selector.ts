@@ -11,7 +11,7 @@ import {
 	type TUI,
 } from "@earendil-works/pi-tui";
 import type { ModelRuntime } from "../../../core/model-runtime.ts";
-import { refreshModelCatalogs } from "../model-catalog-refresh.ts";
+import { type CatalogRefreshSource, modelRefreshStatus, refreshModelCatalogs } from "../model-catalog-refresh.ts";
 import { getDistinctModelName, getModelSearchPenalty, getModelSelectorSearchText } from "../model-search.ts";
 import { theme } from "../theme/theme.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
@@ -73,8 +73,7 @@ export class ModelSelectorComponent extends Container implements Focusable {
 	private scope: ModelScope = "all";
 	private scopeText?: Text;
 	private scopeHintText?: Text;
-	private readonly refreshAbortController = new AbortController();
-	private refreshTimeout?: ReturnType<typeof setTimeout>;
+	private refreshAbortController?: AbortController;
 	private closed = false;
 
 	constructor(
@@ -159,7 +158,7 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		if (initialSearchInput) this.filterModels(initialSearchInput);
 		else this.updateList();
 		this.tui.requestRender();
-		void this.refreshModels();
+		void this.refreshModels("automatic");
 	}
 
 	private loadModelsFromSnapshot(): void {
@@ -185,18 +184,23 @@ export class ModelSelectorComponent extends Container implements Focusable {
 			currentIndex >= 0 ? currentIndex : Math.min(this.selectedIndex, Math.max(0, this.filteredModels.length - 1));
 	}
 
-	private async refreshModels(): Promise<void> {
-		const timeoutMs = 15_000;
-		let timedOut = false;
-		this.refreshTimeout = setTimeout(() => {
-			timedOut = true;
-			this.refreshAbortController.abort();
-		}, timeoutMs);
+	private async refreshModels(source: CatalogRefreshSource): Promise<void> {
+		if (this.closed || this.refreshAbortController) return;
+		const controller = new AbortController();
+		this.refreshAbortController = controller;
+		if (source === "manual") {
+			this.errorMessage = undefined;
+			this.refreshStatusMessage = "Refreshing model catalogs…";
+			this.refreshStatusSuccess = false;
+			this.updateList();
+			this.tui.requestRender();
+		}
+		const timeout = setTimeout(() => controller.abort(), 15_000);
 		try {
-			const result = await refreshModelCatalogs(this.modelRuntime, this.refreshAbortController.signal);
+			const result = await refreshModelCatalogs(this.modelRuntime, controller.signal, source);
 			if (this.closed) return;
 			this.refreshStatusMessage = "";
-			if (result.aborted && timedOut) {
+			if (result.aborted && controller.signal.aborted) {
 				this.errorMessage = "Model refresh timed out; showing cached models.";
 			} else if (result.errors.size === 1) {
 				this.errorMessage = `Could not refresh ${result.errors.keys().next().value}; showing cached models.`;
@@ -204,10 +208,12 @@ export class ModelSelectorComponent extends Container implements Focusable {
 				this.errorMessage = `Could not refresh ${result.errors.size} model catalogs (${[...result.errors.keys()].join(", ")}); showing cached models.`;
 			} else {
 				this.errorMessage = this.modelRuntime.getError();
-				if (!this.errorMessage) {
-					this.refreshStatusMessage = "Model catalogs refreshed.";
-					this.refreshStatusSuccess = true;
-				}
+			}
+			if (this.errorMessage) {
+				this.errorMessage = modelRefreshStatus(this.errorMessage, "warning");
+			} else {
+				this.refreshStatusMessage = modelRefreshStatus("Model catalogs refreshed.", "success");
+				this.refreshStatusSuccess = true;
 			}
 			const selectedModel = this.filteredModels[this.selectedIndex]?.model;
 			this.loadModelsFromSnapshot();
@@ -217,21 +223,24 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		} catch (error) {
 			if (this.closed) return;
 			this.refreshStatusMessage = "";
-			this.errorMessage = timedOut
-				? "Model refresh timed out; showing cached models."
-				: `Could not refresh model catalogs: ${error instanceof Error ? error.message : String(error)}`;
+			this.errorMessage = modelRefreshStatus(
+				controller.signal.aborted
+					? "Model refresh timed out; showing cached models."
+					: `Could not refresh model catalogs: ${error instanceof Error ? error.message : String(error)}`,
+				"warning",
+			);
 			this.updateList();
 			this.tui.requestRender();
 		} finally {
-			if (this.refreshTimeout) clearTimeout(this.refreshTimeout);
+			clearTimeout(timeout);
+			this.refreshAbortController = undefined;
 		}
 	}
 
 	dispose(): void {
 		if (this.closed) return;
 		this.closed = true;
-		if (this.refreshTimeout) clearTimeout(this.refreshTimeout);
-		this.refreshAbortController.abort();
+		this.refreshAbortController?.abort();
 	}
 
 	private sortModels(models: ModelItem[]): ModelItem[] {
@@ -426,6 +435,8 @@ export class ModelSelectorComponent extends Container implements Focusable {
 				this.dispose();
 				this.onSelectAsDefaultCallback(selectedModel.model);
 			}
+		} else if (kb.matches(keyData, "app.models.refresh")) {
+			void this.refreshModels("manual");
 		}
 		// Pass everything else to search input. Cursor keys leave the query as it is and must not move the selection.
 		else {
