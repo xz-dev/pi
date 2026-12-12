@@ -218,11 +218,11 @@ Interactive input, layout, selectors, thinking display, and startup screen.
   - Patch branch: [`patch/prompt-invocation-cards`](https://github.com/xz-dev/pi/tree/patch/prompt-invocation-cards)
 ### Model and thinking switches
 
-Show pending changes in the message list: `Model: old → new` and `Thinking level: high → xhigh`. Each line settles in place to its new value when the next request starts.
+The footer tracks your selection immediately. Chat shows only the final values a sent request uses, such as `Model: C` or `Thinking level: high`.
 
-- Use case: Change thinking effort while a response streams and see that the new choice applies to the next request, not the request already in flight. Model and thinking hints remain independent of each other and ordinary status messages.
-- Controls: Keyboard cycling, `/thinking`, and the thinking selector use the same feedback. Saving a default keeps its separate confirmation. Reselecting the current model or effective thinking level adds no switch indicator.
-- Limits: Hints report the effective session choice after model-capability clamping. They are interactive display feedback, not provider acknowledgements or persisted conversation entries; changing a choice does not restart or modify an issued request.
+- Example: Switch from A to B to C before sending and only C appears. Return to A before sending and no model hint appears. Thinking levels work independently.
+- Controls: Keyboard cycling, commands and selectors share this behavior. Saving a default still has its own confirmation. Changes made while a request runs apply to the next request, including a tool follow-up.
+- Limits: A server rejection counts as a sent request; retrying the same selection adds no duplicate. Local failures before sending, background work and automatic routing alone add no hint. Hints are not saved in the conversation or sent to the model.
 - Patch branch: [`patch/message-origin`](https://github.com/xz-dev/pi/tree/patch/message-origin)
 
 ## Models and providers
