@@ -929,6 +929,12 @@ export function getActiveBackgroundAnsi(text: string): string {
 	return tracker.getActiveBackgroundCode();
 }
 
+/** Whether the terminal cell at column has a non-default background. */
+export function hasBackgroundAtColumn(line: string, column: number): boolean {
+	const prefix = sliceWithWidth(line, 0, column + 1);
+	return column < prefix.width && getActiveBackgroundAnsi(prefix.text) !== "";
+}
+
 /**
  * Split text into words while keeping ANSI codes attached.
  */
