@@ -119,6 +119,22 @@ describe("Codex retry policy", () => {
 		expect(sockets).toHaveLength(2);
 	});
 
+	it("reports onRequestSent after a successful socket send", async () => {
+		const { run, sent } = mockTransport();
+		let calls = 0;
+		let sendAlreadyRecorded = false;
+		const result = await run({
+			transport: "websocket",
+			onRequestSent: () => {
+				calls++;
+				sendAlreadyRecorded = sent.length === 1;
+			},
+		});
+		expect(result.stopReason).toBe("stop");
+		expect(calls).toBe(1);
+		expect(sendAlreadyRecorded).toBe(true);
+	});
+
 	it.each([false, true])("tries auto WS four times before SSE with retry.enabled=%s", async (enabled) => {
 		vi.useFakeTimers();
 		const { run, onSend, sent, fetchMock } = mockTransport();
