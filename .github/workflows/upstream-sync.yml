@@ -106,7 +106,6 @@ jobs:
             +refs/heads/patch/env-connection-close-windows:refs/remotes/origin/patch/env-connection-close-windows \
             +refs/heads/patch/chord-sync-test-timeout:refs/remotes/origin/patch/chord-sync-test-timeout \
             +refs/heads/patch/env-windows-rename-retry:refs/remotes/origin/patch/env-windows-rename-retry \
-            +refs/heads/patch/ai-gc-weakref-settle:refs/remotes/origin/patch/ai-gc-weakref-settle \
             +refs/heads/patch/preserve-tool-arguments-json:refs/remotes/origin/patch/preserve-tool-arguments-json \
             +refs/heads/patch/codemode-standalone-worker:refs/remotes/origin/patch/codemode-standalone-worker \
             +refs/heads/patch/idle-interrupt-hook:refs/remotes/origin/patch/idle-interrupt-hook \
@@ -185,7 +184,6 @@ jobs:
             env-connection-close-windows \
             chord-sync-test-timeout \
             env-windows-rename-retry \
-            ai-gc-weakref-settle \
             preserve-tool-arguments-json \
             codemode-standalone-worker \
             idle-interrupt-hook \
