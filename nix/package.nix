@@ -13,8 +13,8 @@
 }:
 
 let
-  version = "1.9.1-xz.492.1.g18d4369c";
-  tag = "xz-v1.9.1-xz.492.1.g18d4369c";
+  version = "1.10.0-xz.493.1.ga951b076";
+  tag = "xz-v1.10.0-xz.493.1.ga951b076";
 
   packageJson =
     if source != null && builtins.pathExists (source + "/packages/coding-agent/package.json") then
@@ -38,14 +38,14 @@ let
 
   # Pre-built release archive checksums for each platform from xz-dev/pi
   hashes = {
-    "darwin-arm64" = "sha256-XmmqfPPCv77xWfM3iRuRvJ5V9uLlw9r+aU2hdKGGdTc=";
-    "darwin-x64-baseline" = "sha256-vXWnC8gK4ECfytzH4F9yRvzvmj61lzYd2K4TFcBwlwM=";
-    "linux-arm64-gnu" = "sha256-L/ij0CfD2iBG8uAglF9KeySGfa/gPKCA6ywQV0Xx4so=";
-    "linux-x64-gnu-baseline" = "sha256-OV18ubmcjxoVT8Yl3c9ONr2w78TGvg1FqLnvq6q8iqw=";
-    "linux-arm64-musl" = "sha256-IgpTiKeFXOegwMjeELWRGsdltr5RjtT/qoFRiDbYhhU=";
-    "linux-x64-musl-baseline" = "sha256-hBMAfHf83kvaepw9S1ruzw5FcJefGx0OEO+qzmJ2yMs=";
-    "freebsd-arm64" = "sha256-bOaNeibYK6k66jF9j/KwAAMXUkOik2KrCVkFbkoIYRY=";
-    "freebsd-x64" = "sha256-PZ9LPafvO1dThPo7VD16K8vjC/DFqHbwm63cmb/Ukyc=";
+    "darwin-arm64" = "sha256-jm8uonJD0uxvskRe2YejAsKDV9SUVfaX2gl4WlMIcyA=";
+    "darwin-x64-baseline" = "sha256-OWf9jQgJhpXFnu1cSdZ1hnaSzdVz8aRSkXXn7emeAeU=";
+    "linux-arm64-gnu" = "sha256-Av3JHGrOSn6rhm0UmTv8ZMo30yPfIG8qRP30LxY69JQ=";
+    "linux-x64-gnu-baseline" = "sha256-lqwNEqPdRsB2rQ7ptigCrte6UMyrd8PZdhQXhSaEvfY=";
+    "linux-arm64-musl" = "sha256-aCe1zaR7RUmTuqKZtpQ7fJK/c9wpf0MsWR475fUhEL8=";
+    "linux-x64-musl-baseline" = "sha256-yS6mqyc9buGhMJBBitItLJPU4TP3ap1dpV+s0ybsLho=";
+    "freebsd-arm64" = "sha256-tkdwfn7eWd/4NCn5xm0SKnnWxchwwzd+3dfb9J5XyEI=";
+    "freebsd-x64" = "sha256-JHWpsVR71ehrVBUzZa5UqIzqVP1wUZ2ovY0vCV5LjfU=";
   };
 
   tools = [ fd ripgrep ] ++ lib.optionals stdenv.hostPlatform.isLinux [ wl-clipboard xclip ];
@@ -60,7 +60,10 @@ let
 
   # pi writes startup state under HOME; builders set HOME=/homeless-shelter, read-only on Darwin.
   installCheckPhase = ''
-    HOME="$(mktemp -d)"
+    # Explicit template path: bare `mktemp -d` does not reliably honor TMPDIR on
+    # BSD/macos, so HOME would leak out of the private build tmp. TMPDIR is always
+    # set in nix builders; if it is ever empty, mktemp fails loudly at the root.
+    HOME="$(mktemp -d "$TMPDIR/pi-install-check.XXXXXX")"
     export HOME
     runHook preInstallCheck
     test "$("$out/bin/pi" --version)" = "${version}"
