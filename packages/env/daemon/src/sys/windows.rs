@@ -244,14 +244,45 @@ pub fn realpath(path: &str) -> io::Result<String> {
     })
 }
 
-/// libuv's `fs__rename`: `MoveFileExW` replacing an existing destination.
+/// Pauses between attempts to replace a file that something else holds open for a moment, about 0.6 s in all.
+const RENAME_RETRY_PAUSES_MS: [u64; 6] = [10, 20, 40, 80, 160, 320];
+
+/// `ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION` and `ERROR_LOCK_VIOLATION`: what `MoveFileExW` reports while another
+/// handle on the destination does not share deletion.
+fn is_sharing_conflict(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
+/// Whether `to` is a file that a rename may replace once its other handles close: a directory or a read-only file
+/// stays refused however long one waits.
+fn is_replaceable_file(to: &str) -> bool {
+    std::fs::symlink_metadata(to)
+        .is_ok_and(|metadata| !metadata.is_dir() && !metadata.permissions().readonly())
+}
+
+/// libuv's `fs__rename`: `MoveFileExW` replacing an existing destination. A destination another process holds open
+/// without sharing deletion (antivirus, search indexer) makes one attempt fail with `EPERM` or `EBUSY`; the attempt
+/// is repeated for a bounded time, like `graceful-fs`, before that error is reported.
 pub fn rename(from: &str, to: &str) -> io::Result<()> {
-    let (from, to) = (wide(from)?, wide(to)?);
-    // SAFETY: both arguments are NUL-terminated wide strings that outlive the call.
-    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_REPLACE_EXISTING) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    let (wide_from, wide_to) = (wide(from)?, wide(to)?);
+    super::retry_while(
+        &RENAME_RETRY_PAUSES_MS,
+        |error| is_sharing_conflict(error) && is_replaceable_file(to),
+        || {
+            // SAFETY: both arguments are NUL-terminated wide strings that outlive the call.
+            if unsafe {
+                MoveFileExW(
+                    wide_from.as_ptr(),
+                    wide_to.as_ptr(),
+                    MOVEFILE_REPLACE_EXISTING,
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        },
+    )
 }
 
 /// Node's `rm` on Windows: a symbolic link or junction to a directory is removed as a directory entry (libuv's
@@ -862,7 +893,7 @@ pub fn path_identity(path: &str, metadata: &Metadata, follow: bool) -> (u64, u64
 
 #[cfg(test)]
 mod tests {
-    use super::{CommandTransport, bash_config, quote_argument};
+    use super::{CommandTransport, bash_config, is_sharing_conflict, quote_argument};
 
     // #12704: the Cygwin runtime of Windows bash cuts quoted arguments after about 8 KB.
     #[test]
@@ -893,6 +924,16 @@ mod tests {
                 ": \"${PI_BASH_COMMAND?pi: the command was not passed in PI_BASH_COMMAND}\"; eval -- \"unset PI_BASH_COMMAND; $PI_BASH_COMMAND\""
             ]
         );
+    }
+
+    #[test]
+    fn retries_only_sharing_conflicts() {
+        let error = |code| std::io::Error::from_raw_os_error(code);
+        assert!(is_sharing_conflict(&error(5)), "access denied");
+        assert!(is_sharing_conflict(&error(32)), "sharing violation");
+        assert!(is_sharing_conflict(&error(33)), "lock violation");
+        assert!(!is_sharing_conflict(&error(2)), "file not found");
+        assert!(!is_sharing_conflict(&error(183)), "already exists");
     }
 
     #[test]
