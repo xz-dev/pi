@@ -34,7 +34,7 @@ import type { BackgroundToolCalls, ManagedExecutionRegistry } from "./managed-ex
 export type StreamFn = (
 	model: Model<Api>,
 	context: TranscriptContext,
-	options?: SimpleStreamOptions,
+	options?: SimpleStreamOptions & { onRequestSent?: () => void },
 ) => AssistantMessageEventStream | Promise<AssistantMessageEventStream>;
 
 /**
@@ -178,7 +178,10 @@ export interface PrepareRequestContext {
 }
 
 /** Replacement runtime state for the provider request being prepared. */
-export type AgentRequestUpdate = Omit<AgentLoopTurnUpdate, "messages">;
+export type AgentRequestUpdate = Omit<AgentLoopTurnUpdate, "messages"> & {
+	/** For prepareRequest only: called once when the transport confirms this request, including error responses. */
+	onSent?: (request: { provider: string; model: string; thinkingLevel: ThinkingLevel }) => void;
+};
 
 /**
  * Called immediately before every conversational provider request, including the first.

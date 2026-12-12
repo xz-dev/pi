@@ -9,8 +9,9 @@ import {
 	normalizeContext,
 	type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
+import { CacheWarmer } from "../src/core/cache-warmer.ts";
 import type { ExtensionFactory } from "../src/core/extensions/types.ts";
 import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
 import { createAgentSession } from "../src/core/sdk.ts";
@@ -183,6 +184,43 @@ describe("createAgentSession stream options", () => {
 			},
 		};
 	}
+
+	it("does not let a cache replay or a summary confirm a conversation request", async () => {
+		const fixture = await createCacheWarmingSession();
+		const { session } = fixture;
+		await session.bindExtensions({ mode: "tui" });
+		const start = vi.spyOn(CacheWarmer.prototype, "start");
+		const sent = vi.fn();
+		session.subscribe((event) => {
+			if (event.type === "request_sent") sent(event);
+		});
+		const stream = session.agent.streamFunction;
+		const counts: number[] = [];
+		session.agent.streamFunction = async (model, context, options) => {
+			const result = await stream(model, context, options);
+			const [{ options: replay }] = start.mock.calls[0];
+			const response = { status: 200, headers: {} };
+			await replay.onResponse?.(response, model);
+			counts.push(sent.mock.calls.length);
+			await (await stream(model, context, { sessionId: "summary" })).result();
+			counts.push(sent.mock.calls.length);
+			await options?.onResponse?.(response, model);
+			counts.push(sent.mock.calls.length);
+			return result;
+		};
+		try {
+			await session.prompt("test");
+			expect(start).toHaveBeenCalledTimes(1);
+			expect(start.mock.calls[0][0].options).toMatchObject({
+				onResponse: expect.any(Function),
+				onRequestSent: undefined,
+			});
+			expect(counts).toEqual([0, 0, 1]);
+		} finally {
+			start.mockRestore();
+			fixture.dispose();
+		}
+	});
 
 	it("schedules cache warming after a completed session request", async () => {
 		const fixture = await createCacheWarmingSession();

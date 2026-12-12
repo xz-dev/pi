@@ -22,6 +22,7 @@ import {
 	type AgentContext,
 	type AgentEvent,
 	type AgentMessage,
+	type AgentRequestUpdate,
 	type AgentState,
 	type AgentTool,
 	type AgentToolCallOutcome,
@@ -291,6 +292,13 @@ export type AgentSessionEvent =
 	| { type: "entry_appended"; entry: SessionEntry }
 	| { type: "session_info_changed"; name: string | undefined }
 	| { type: "thinking_level_changed"; level: ThinkingLevel }
+	| {
+			type: "request_sent";
+			selection: { provider: string; id: string; thinkingLevel: ThinkingLevel };
+			provider: string;
+			model: string;
+			thinkingLevel: ThinkingLevel;
+	  }
 	| {
 			type: "compaction_end";
 			reason: "manual" | "threshold" | "overflow";
@@ -1362,6 +1370,15 @@ export class AgentSession {
 			signal?.throwIfAborted();
 			const model = previous?.model ?? this.agent.state.model;
 			const thinkingLevel = previous?.thinkingLevel ?? this.agent.state.thinkingLevel;
+			// RPC and JSON forward every session event. Only the TUI needs switch notices.
+			let onSent: AgentRequestUpdate["onSent"] = previous?.onSent;
+			if (this._extensionMode === "tui") {
+				const selection = { provider: model.provider, id: model.id, thinkingLevel };
+				onSent = (sent) => {
+					previous?.onSent?.(sent);
+					if (this._unsubscribeAgent) this._emit({ type: "request_sent", selection, ...sent });
+				};
+			}
 			const currentSnapshot = snapshotMessages(context.messages);
 			const inputUnchanged =
 				preparedInput &&
@@ -1381,7 +1398,7 @@ export class AgentSession {
 					await this._runAutoCompaction("threshold", false);
 					({ previous, context } = await prepare());
 				}
-				return { ...previous, context, model, thinkingLevel };
+				return { ...previous, context, model, thinkingLevel, onSent };
 			}
 
 			// Input-bearing requests already routed before their input events. Context-only
@@ -1396,7 +1413,7 @@ export class AgentSession {
 				await this._runAutoCompaction("threshold", false);
 				({ previous, context } = await prepare());
 			}
-			return { ...previous, context, model: route.model, thinkingLevel: route.thinkingLevel };
+			return { ...previous, context, model: route.model, thinkingLevel: route.thinkingLevel, onSent };
 		};
 	}
 

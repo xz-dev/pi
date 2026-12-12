@@ -356,9 +356,33 @@ async function runLoop(
 				};
 			}
 
-			// Stream assistant response
+			// A transport fallback or HTTP retry can report several attempts for this one request.
 			throwIfAborted(signal);
-			const message = await streamAssistantResponse(currentContext, config, signal, emit, streamFunction);
+			let onSent = requestUpdate?.onSent;
+			const { model, reasoning, onResponse } = config;
+			const onRequestSent = () => {
+				if (!onSent || signal?.aborted) return;
+				const notify = onSent;
+				onSent = undefined;
+				notify({ provider: model.provider, model: model.id, thinkingLevel: reasoning ?? "off" });
+			};
+			const request = { ...config, onRequestSent };
+			request.onResponse = (response, responseModel) => {
+				onRequestSent();
+				return onResponse?.(response, responseModel);
+			};
+			let message: AssistantMessage;
+			try {
+				message = await streamAssistantResponse(
+					currentContext,
+					onSent ? request : config,
+					signal,
+					emit,
+					streamFunction,
+				);
+			} finally {
+				onSent = undefined;
+			}
 			newMessages.push(message);
 
 			if (message.stopReason === "error" || message.stopReason === "aborted") {

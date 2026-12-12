@@ -1585,6 +1585,51 @@ describe("agentLoop with AgentMessage", () => {
 		expect(secondRequestUsers).toContain(queueKind);
 	});
 
+	it.each(["socket", "http", "unsent"])(
+		"confirms a prepared request once, not after settlement (%s)",
+		async (path) => {
+			const sent: unknown[] = [];
+			const statuses: number[] = [];
+			const config: AgentLoopConfig = {
+				model: createModel(),
+				convertToLlm: identityConverter,
+				prepareRequest: () => ({
+					model: { ...createModel(), id: "routed", headers: { secret: "private" } },
+					thinkingLevel: "high",
+					onSent: (request) => sent.push(request),
+				}),
+				onResponse: ({ status }) => {
+					statuses.push(status);
+				},
+			};
+			let late: (() => void) | undefined;
+			const run = agentLoop(
+				[createUserMessage("private prompt")],
+				{ messages: [], tools: [] },
+				config,
+				undefined,
+				async (model, _context, options) => {
+					late = options?.onRequestSent;
+					if (path === "socket") late?.();
+					expect(sent).toHaveLength(path === "socket" ? 1 : 0);
+					if (path !== "unsent") {
+						for (const status of [429, 500, 200]) await options?.onResponse?.({ status, headers: {} }, model);
+					}
+					const stream = createAssistantMessageEventStream();
+					stream.push({ type: "done", reason: "stop", message: createAssistantMessage([]) });
+					return stream;
+				},
+			);
+			await run.result();
+			expect(late).toBeDefined();
+			late?.();
+			expect(statuses).toEqual(path === "unsent" ? [] : [429, 500, 200]);
+			expect(sent).toEqual(
+				path === "unsent" ? [] : [{ provider: "openai", model: "routed", thinkingLevel: "high" }],
+			);
+		},
+	);
+
 	it("prepares the initial request after pending messages and can replace request state", async () => {
 		const replacementModel = { ...createModel(), id: "replacement", name: "replacement" };
 		const canonicalMessage = createUserMessage("canonical projection");
