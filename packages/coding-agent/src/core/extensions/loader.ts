@@ -53,6 +53,7 @@ import type {
 	ToolDefinition,
 	ToolNamespace,
 	ToolRendererResolver,
+	UsageRecord,
 } from "./types.ts";
 import {
 	attributeExtensionNodeFallbackEntry,
