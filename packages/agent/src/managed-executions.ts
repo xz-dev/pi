@@ -159,6 +159,18 @@ export class ManagedExecutionRegistry {
 		this.onLeaseExpiration = handler;
 	}
 
+	/** Count active work without copying retained task details into the session or TUI. */
+	getActiveTaskCounts(): { ordinaryTasks: number; longTurnTasks: number } {
+		let ordinaryTasks = 0;
+		let longTurnTasks = 0;
+		for (const task of this.records.values()) {
+			if (!isManagedExecutionActive(task)) continue;
+			if (task.kind === "ordinary") ordinaryTasks++;
+			else longTurnTasks++;
+		}
+		return { ordinaryTasks, longTurnTasks };
+	}
+
 	/** Observe additions and removals from the active set, independently of model notices. */
 	subscribeToActiveTasks(listener: () => void): () => void {
 		this.activeTaskListeners.add(listener);
