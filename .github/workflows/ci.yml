@@ -90,7 +90,12 @@ jobs:
         run: npm run build:daemon --workspace packages/env
 
       - name: Test
-        run: ./test.sh scripts/test-suite.sh "${{ matrix.name }}"
+        run: |
+          # With the default macOS TMPDIR, pi-env's agent.sock reaches the 104-byte Unix socket limit.
+          if [[ "$RUNNER_OS" == macOS && "${{ matrix.name }}" == other ]]; then
+            export TMPDIR=/private/tmp
+          fi
+          ./test.sh scripts/test-suite.sh "${{ matrix.name }}"
 
   mcp-conformance:
     runs-on: ubuntu-latest
