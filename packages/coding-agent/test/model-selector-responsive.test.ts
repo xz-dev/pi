@@ -107,6 +107,27 @@ describe("model selector fullscreen height", () => {
 		},
 	);
 
+	it("keeps catalog status, search and selection visible in a narrow picker", async () => {
+		harness = await createHarness({ models: [{ id: "cached" }] });
+		const runtime = harness.session.modelRuntime;
+		vi.spyOn(runtime, "refresh").mockRejectedValueOnce(new Error("catalog unavailable"));
+		const ui = new TuiAltScreen(new VirtualTerminal(30, 8), false, "/var/tmp");
+		const selector = new ModelSelectorComponent(ui, undefined, runtime, [], vi.fn(), vi.fn());
+		const screen = () => stripAnsi(selector.renderInBounds(30, 8).join("\n"));
+		try {
+			expect(screen()).toContain("Refreshing model catalogs");
+			await vi.waitFor(() => expect(screen()).toContain("catalog unavailable"));
+			expect(screen()).toContain(">");
+			expect(screen()).toMatch(/→.*cached/);
+			const tiny = stripAnsi(selector.renderInBounds(30, 2).join("\n"));
+			expect(tiny).toContain("Could not refresh");
+			expect(tiny).not.toContain("→");
+		} finally {
+			selector.dispose();
+			ui.stop();
+		}
+	});
+
 	it("keeps a filtered model through cursor movement and wrapped-row resize", async () => {
 		harness = await createHarness({
 			models: Array.from({ length: 20 }, (_, index) => ({
@@ -131,7 +152,7 @@ describe("model selector fullscreen height", () => {
 		try {
 			// The independent refresh-selection patch tests refresh while browsing.
 			// Let startup settle before exercising bounded rendering on this branch.
-			await vi.waitFor(() => expect(stripAnsi(selector.render(80).join("\n"))).toContain("refreshed"));
+			await vi.waitFor(() => expect(stripAnsi(selector.renderInBounds(24, 10).join("\n"))).toContain("refreshed"));
 			for (let i = 0; i < 8; i++) selector.handleInput("\x1b[B");
 			selector.handleInput("\x1b[C");
 			const screen = () => stripAnsi(selector.renderInBounds(24, 10).join("\n"));
