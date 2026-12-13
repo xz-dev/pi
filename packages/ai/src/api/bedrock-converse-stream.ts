@@ -582,13 +582,24 @@ function addResponseHeadersMiddleware(
 	onObserved: () => void,
 ): void {
 	const middleware: DeserializeMiddleware<object, MetadataBearer> = (next) => async (args) => {
-		const result = await next(args);
-		const providerResponse = toProviderResponse(result.response);
-		if (providerResponse) {
-			onObserved();
-			await onResponse(providerResponse, model);
+		try {
+			const result = await next(args);
+			const providerResponse = toProviderResponse(result.response);
+			if (providerResponse) {
+				onObserved();
+				await onResponse(providerResponse, model);
+			}
+			return result;
+		} catch (error) {
+			// Modeled service exceptions carry the raw HTTP response, but Smithy throws before
+			// the successful-result path above can observe it. Report that response without
+			// marking success observed: a strict-tool retry may still need the metadata fallback.
+			if (error instanceof BedrockRuntimeServiceException) {
+				const providerResponse = toProviderResponse(error.$response);
+				if (providerResponse) await onResponse(providerResponse, model);
+			}
+			throw error;
 		}
-		return result;
 	};
 	client.middlewareStack.add(middleware, { step: "deserialize", name: "pi-ai-response-headers" });
 }
