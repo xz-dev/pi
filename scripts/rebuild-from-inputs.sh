@@ -117,6 +117,7 @@ PATCH_ORDER=(
 	model-refresh
 	model-refresh-session-rebind
 	startup-benchmark-exit
+	embedded-bun-capture-env
 	single-executable
 	env-process-output-drain
 	agent-run-failure-seam
