@@ -1,9 +1,12 @@
 import { fauxAssistantMessage, type ImageContent } from "@earendil-works/pi-ai";
 import { Container } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
-import type { AgentSessionEvent } from "../src/core/agent-session.ts";
+import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
+import type { AgentSessionEvent, PromptOptions } from "../src/core/agent-session.ts";
+import type { AgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
-import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+import { initTheme, stopThemeWatcher } from "../src/modes/interactive/theme/theme.ts";
+import { createHarness } from "./suite/harness.ts";
 
 // Test private rendering seam without starting a terminal or loading real resources.
 const prototype = InteractiveMode.prototype as unknown as {
@@ -23,8 +26,9 @@ describe("compaction input display", () => {
 			const pendingMessagesContainer = new Container();
 			const fake = {
 				isInitialized: true,
-				submittedInput: undefined as string | undefined,
-				showSubmittedInput: false,
+				submittedInput: undefined,
+				isExtensionCommand: () => false,
+				refreshWorkingForActiveTasks: vi.fn(),
 				pendingMessagesContainer,
 				pendingBashComponents: [],
 				editor,
@@ -44,8 +48,9 @@ describe("compaction input display", () => {
 				maybeSuggestBugReport: vi.fn(),
 				showError: vi.fn(),
 				session: {
-					prompt: async () => {
+					prompt: async (_text: string, options: PromptOptions) => {
 						if (failure === "rejection") throw new Error("preflight failed");
+						options.preflightResult?.("started");
 						await prototype.handleEvent.call(fake, {
 							type: "message_end",
 							message: fauxAssistantMessage("", {
@@ -69,14 +74,21 @@ describe("compaction input display", () => {
 		const pendingMessagesContainer = new Container();
 		const fake = {
 			isInitialized: true,
-			submittedInput: undefined as string | undefined,
-			showSubmittedInput: false,
+			submittedInput: undefined,
+			isExtensionCommand: () => false,
+			refreshWorkingForActiveTasks: vi.fn(),
 			pendingMessagesContainer,
 			pendingBashComponents: [],
 			editor: {},
 			defaultEditor: { onEscape: undefined },
 			ui: { requestRender: vi.fn(), terminal: { setProgress: vi.fn() } },
-			session: { prompt, abortCompaction: vi.fn() },
+			session: {
+				prompt: (_text: string, options: PromptOptions) => {
+					options.preflightResult?.("started");
+					return prompt();
+				},
+				abortCompaction: vi.fn(),
+			},
 			getAllQueuedMessages: () => ({ steering: [], followUp: [] }),
 			updatePendingMessagesDisplay() {
 				prototype.updatePendingMessagesDisplay.call(this);
@@ -106,7 +118,96 @@ describe("compaction input display", () => {
 		return { fake, chat, pendingMessagesContainer };
 	}
 
-	it("does not show pending text for a plain submit", async () => {
+	it("shows the submission and working phase while before_agent_start is still waiting", async () => {
+		const terminal = new VirtualTerminal(100, 30);
+		let beforeUser = "";
+		let afterUser = "";
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const harness = await createHarness({
+			settings: { theme: "dark", quietStartup: true },
+			extensionFactories: [
+				(pi) => {
+					pi.on("before_agent_start", async () => {
+						entered.resolve();
+						await release.promise;
+					});
+					// The session awaits each extension hook before forwarding that event to the TUI.
+					pi.on("message_start", async ({ message }) => {
+						if (message.role !== "user") return;
+						await terminal.waitForRender();
+						beforeUser = terminal.getViewport().join("\n");
+					});
+					pi.on("message_end", async ({ message }) => {
+						if (message.role !== "user") return;
+						await terminal.waitForRender();
+						afterUser = terminal.getViewport().join("\n");
+					});
+				},
+			],
+		});
+		harness.setResponses([fauxAssistantMessage("done")]);
+		const runtime = {
+			session: harness.session,
+			setBeforeSessionInvalidate: vi.fn(),
+			setRebindSession: vi.fn(),
+			takeUnreportedDiagnostics: () => [],
+		};
+		const mode = new InteractiveMode(runtime as unknown as AgentSessionRuntime, {
+			terminal,
+			tuiMode: "regular",
+			initialThemeSetting: "dark",
+		});
+		let run: Promise<void> | undefined;
+		try {
+			await mode.init();
+			terminal.sendInput("\x1b[200~check input\nextra details\x1b[201~");
+			terminal.sendInput("\r");
+			run = prototype.promptWithPendingDisplay.call(mode, await mode.getUserInput());
+			await entered.promise;
+			await terminal.waitForRender();
+			const frame = terminal.getViewport().join("\n");
+			expect.soft(frame).toContain("Processing: check input");
+			expect.soft(frame).toContain("Working(pre-process)");
+			expect(frame).not.toContain("extra details");
+			terminal.sendInput("\x0f");
+			await terminal.waitForRender();
+			expect(terminal.getViewport().join("\n")).toContain("extra details");
+			expect(harness.faux.state.callCount).toBe(0);
+			terminal.sendInput("/retry");
+			terminal.sendInput("\r");
+			await terminal.waitForRender();
+			expect(terminal.getViewport().join("\n")).toContain("Working(pre-process)");
+			release.resolve();
+			await run;
+			expect(beforeUser).toContain("Working");
+			expect(beforeUser).not.toContain("pre-process");
+			expect(beforeUser).toContain("Processing: check input");
+			expect(afterUser).not.toContain("Processing:");
+			expect(afterUser.match(/check input/g)).toHaveLength(1);
+			await terminal.waitForRender();
+			const settled = terminal.getViewport().join("\n");
+			expect(settled).not.toMatch(/Processing:|Working\(pre-process\)/);
+			expect(settled.match(/check input/g)).toHaveLength(1);
+			expect(harness.faux.state.callCount).toBe(1);
+		} finally {
+			release.resolve();
+			await run;
+			mode.stop();
+			stopThemeWatcher();
+			harness.cleanup();
+		}
+	});
+
+	it("does not replay a transient preview when the input is handled before the next frame", async () => {
+		initTheme("dark");
+		const { fake, pendingMessagesContainer } = compactionFake(async () => {});
+		fake.session.prompt = async (_text, options) => options.preflightResult?.("handled");
+		await prototype.promptWithPendingDisplay.call(fake, "handled");
+		expect(pendingMessagesContainer.render(80)).toEqual([]);
+	});
+
+	it("keeps the preview until the user message starts", async () => {
 		initTheme("dark");
 		let release = () => {};
 		const pending = new Promise<void>((resolve) => {
@@ -114,12 +215,13 @@ describe("compaction input display", () => {
 		});
 		const { fake, pendingMessagesContainer } = compactionFake(() => pending);
 		const prompt = prototype.promptWithPendingDisplay.call(fake, "quick input");
-		expect(pendingMessagesContainer.render(80).join("\n")).not.toContain("quick input");
+		expect(pendingMessagesContainer.render(80).join("\n")).toContain("Processing: quick input");
 		await prototype.handleEvent.call(fake, {
 			type: "message_end",
 			message: { role: "user", content: "previous input", timestamp: Date.now() },
 		});
-		expect(fake.submittedInput).toBe("quick input");
+		await prototype.handleEvent.call(fake, { type: "turn_start" });
+		expect(pendingMessagesContainer.render(80).join("\n")).toContain("Processing: quick input");
 		await prototype.handleEvent.call(fake, {
 			type: "message_start",
 			message: { role: "user", content: "quick input", timestamp: Date.now() },
@@ -138,8 +240,9 @@ describe("compaction input display", () => {
 		});
 		const { fake, chat, pendingMessagesContainer } = compactionFake(() => pending);
 		const prompt = prototype.promptWithPendingDisplay.call(fake, "incoming input");
-		expect(pendingMessagesContainer.render(80).join("\n")).not.toContain("incoming input");
+		expect(pendingMessagesContainer.render(80).join("\n")).toContain("Processing: incoming input");
 		await prototype.handleEvent.call(fake, { type: "compaction_start", reason: "threshold" });
+		expect(pendingMessagesContainer.render(80).join("\n")).not.toContain("Processing:");
 		expect(pendingMessagesContainer.render(80).join("\n")).toContain("Pending: incoming input");
 		await prototype.handleEvent.call(fake, {
 			type: "compaction_end",
@@ -148,7 +251,7 @@ describe("compaction input display", () => {
 			willRetry: false,
 			result: { summary: "summary", firstKeptEntryId: "old", tokensBefore: 100 },
 		});
-		expect(pendingMessagesContainer.render(80).join("\n")).toContain("Pending: incoming input");
+		expect(pendingMessagesContainer.render(80).join("\n")).toContain("Processing: incoming input");
 		await prototype.handleEvent.call(fake, {
 			type: "message_start",
 			message: { role: "user", content: "incoming input", timestamp: Date.now() },
