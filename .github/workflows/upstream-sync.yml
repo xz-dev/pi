@@ -68,6 +68,7 @@ jobs:
             +refs/heads/patch/model-refresh-session-rebind:refs/remotes/origin/patch/model-refresh-session-rebind \
             +refs/heads/patch/startup-benchmark-exit:refs/remotes/origin/patch/startup-benchmark-exit \
             +refs/heads/patch/freebsd-support:refs/remotes/origin/patch/freebsd-support \
+            +refs/heads/patch/embedded-bun-capture-env:refs/remotes/origin/patch/embedded-bun-capture-env \
             +refs/heads/patch/single-executable:refs/remotes/origin/patch/single-executable \
             +refs/heads/patch/env-process-output-drain:refs/remotes/origin/patch/env-process-output-drain \
             +refs/heads/patch/agent-run-failure-seam:refs/remotes/origin/patch/agent-run-failure-seam \
@@ -148,6 +149,7 @@ jobs:
             model-refresh-session-rebind \
             startup-benchmark-exit \
             freebsd-support \
+            embedded-bun-capture-env \
             single-executable \
             env-process-output-drain \
             agent-run-failure-seam \
