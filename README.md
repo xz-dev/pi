@@ -45,6 +45,7 @@ Features:
 - [Session disk compression](docs/downstream-changes.md#session-disk-compression): sessions stay plain JSONL; `/session-disk-compression` helps set up transparent OS or filesystem compression
 - Optional background compaction: keep working while summarizing (`/settings`, off by default)
 - Thinking shown as one preview line (`Ctrl+T` to expand)
+- [Immediate prompt feedback](docs/downstream-changes.md#prompt-feedback): see the submitted text while hooks run and expand queued messages with `Ctrl+O` or a fullscreen click
 - Smaller input dock when reading fullscreen history
 - See where each message came from (you, extension, RPC, SDK)
 - [Typed commands instead of expansions](docs/downstream-changes.md#tui-and-display): `/review a.ts` stays `/review a.ts` in chat, `/tree`, `/fork` and history, and prompt templates fold into a `[prompt]` card (the model still gets the full text)
