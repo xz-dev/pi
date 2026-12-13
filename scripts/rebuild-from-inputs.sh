@@ -153,7 +153,6 @@ PATCH_ORDER=(
 	model-thinking-sort
 	zai-pricing-test-fixture
 	env-native-test-fixtures
-	env-connection-close-windows
 	chord-sync-test-timeout
 	env-windows-rename-retry
 	ai-gc-weakref-settle
