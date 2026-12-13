@@ -192,9 +192,9 @@ describe("compaction model overrides", () => {
 });
 
 describe("background compaction settings", () => {
-	it("defaults to disabled and returns undefined until enabled", () => {
-		expect(SettingsManager.inMemory().getCompactionBackgroundStartRatio()).toBeUndefined();
-		expect(SettingsManager.inMemory().getCompactionBackgroundEnabled()).toBe(false);
+	it("defaults to enabled with a start ratio of 0.85", () => {
+		expect(SettingsManager.inMemory().getCompactionBackgroundStartRatio()).toBe(0.85);
+		expect(SettingsManager.inMemory().getCompactionBackgroundEnabled()).toBe(true);
 		expect(
 			SettingsManager.inMemory({
 				compaction: { background: true, backgroundStartRatio: 0.6 },
@@ -213,17 +213,17 @@ describe("background compaction settings", () => {
 	it("persists the background toggle across reload", async () => {
 		const storage = new InMemorySettingsStorage();
 		const manager = SettingsManager.fromStorage(storage);
-		expect(manager.getCompactionBackgroundEnabled()).toBe(false);
-		manager.setCompactionBackgroundEnabled(true);
-		await manager.flush();
-		await manager.reload();
 		expect(manager.getCompactionBackgroundEnabled()).toBe(true);
-		expect(manager.getCompactionBackgroundStartRatio()).toBe(0.85);
 		manager.setCompactionBackgroundEnabled(false);
 		await manager.flush();
 		await manager.reload();
 		expect(manager.getCompactionBackgroundEnabled()).toBe(false);
 		expect(manager.getCompactionBackgroundStartRatio()).toBeUndefined();
+		manager.setCompactionBackgroundEnabled(true);
+		await manager.flush();
+		await manager.reload();
+		expect(manager.getCompactionBackgroundEnabled()).toBe(true);
+		expect(manager.getCompactionBackgroundStartRatio()).toBe(0.85);
 	});
 
 	it.each([0, 1, 1.5, -0.1, "0.5"])("rejects backgroundStartRatio %s when background is enabled", (ratio) => {
