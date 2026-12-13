@@ -1,11 +1,18 @@
 import { homedir } from "node:os";
 import * as path from "node:path";
-import { type AutocompleteProvider, CombinedAutocompleteProvider } from "@earendil-works/pi-tui";
+import {
+	type AutocompleteProvider,
+	CombinedAutocompleteProvider,
+	getKeybindings,
+	setKeybindings,
+	visibleWidth,
+} from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, test, vi } from "vitest";
 import { type Component, Container, type Focusable, type OverlayHandle, type TUI } from "../../tui/src/tui.ts";
 import { TuiMainScreen } from "../../tui/src/tui-main-screen.ts";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import type { AutocompleteProviderFactory } from "../src/core/extensions/types.ts";
+import { KeybindingsManager } from "../src/core/keybindings.ts";
 import type { QuietStartup } from "../src/core/settings-manager.ts";
 import type { SourceInfo } from "../src/core/source-info.ts";
 import type { AuthSelectorProvider } from "../src/modes/interactive/components/oauth-selector.ts";
@@ -217,6 +224,79 @@ describe("InteractiveMode pending user bash output", () => {
 
 	beforeAll(() => {
 		initTheme("dark");
+	});
+
+	test("expands the four preview labels with the configured shortcut and leaves short lines alone", () => {
+		const previous = getKeybindings();
+		setKeybindings(new KeybindingsManager({ "app.tools.expand": ["ctrl+g"] }));
+		try {
+			const mode = createContext([]);
+			mode.submittedInput = { text: "one\ntwo", processing: true };
+			mode.compactionQueuedMessages.push({ mode: "followUp", text: `${"宽".repeat(25)}末尾` });
+			const preview = () => normalizeRenderedOutput(mode.pendingMessagesContainer, 44);
+			mode.updatePendingMessagesDisplay();
+			expect(preview()).toContain("Processing: one... (ctrl+g to expand)");
+			expect(preview()).not.toContain("末尾");
+			expect(preview()).toMatch(/Steering: steer\n/);
+			mode.setToolsExpanded(true);
+			expect(preview()).toContain("two");
+			expect(preview()).toContain("末尾");
+			mode.submittedInputPending = true;
+			mode.updatePendingMessagesDisplay();
+			expect(preview()).toContain("Pending: one");
+			expect(preview()).toContain("two");
+			mode.setToolsExpanded(false);
+			expect(preview()).not.toContain("two");
+			for (const line of mode.pendingMessagesContainer.render(16))
+				expect(visibleWidth(line)).toBeLessThanOrEqual(16);
+		} finally {
+			setKeybindings(previous);
+		}
+	});
+
+	test("keeps a clicked preview with the same message across queue and compaction updates", () => {
+		const mode = createContext([]);
+		const dock: Container = mode.pendingMessagesContainer;
+		const input = { content: "same\ndetails", origin: { type: "interactive" } };
+		const steering = [{ ...input }, { ...input }];
+		mode.session.getQueuedInputs = () => ({ steering: steering.slice(), followUp: [] });
+		const lines = () => dock.render(80).map((line) => line.trim());
+		const mouse = (type: "click" | "drag", y: number) =>
+			dock.handleMouse({
+				type,
+				button: "left",
+				x: 2,
+				y,
+				screenX: 2,
+				screenY: y,
+				width: 80,
+				height: lines().length,
+				shift: false,
+				alt: false,
+				ctrl: false,
+			});
+		mode.updatePendingMessagesDisplay();
+		expect(mouse("drag", 1)).toBeUndefined();
+		expect(mouse("click", 2)?.handled).toBe(true);
+		expect(lines().filter((line) => line.includes("details"))).toHaveLength(1);
+		steering.shift();
+		steering.push({ ...input });
+		mode.updatePendingMessagesDisplay();
+		expect(lines()[2]).toContain("details");
+		expect(lines().filter((line) => line.includes("details"))).toHaveLength(1);
+		mouse("click", 2);
+		expect(lines().join("\n")).not.toContain("details");
+		mode.submittedInput = { text: "current\nbody", processing: true };
+		mode.updatePendingMessagesDisplay();
+		mouse("click", 1);
+		mode.submittedInputPending = true;
+		mode.updatePendingMessagesDisplay();
+		expect(lines()[1]).toContain("Pending: current");
+		expect(lines()[2]).toContain("body");
+		mode.setToolsExpanded(true);
+		expect(lines().filter((line) => line.includes("details"))).toHaveLength(2);
+		mode.setToolsExpanded(false);
+		expect(lines().join("\n")).not.toMatch(/details|body/);
 	});
 
 	test("ctrl+o expands user bash output in the pending area", () => {
