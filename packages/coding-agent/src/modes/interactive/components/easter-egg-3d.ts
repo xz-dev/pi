@@ -27,7 +27,8 @@ import { formatKeyText } from "./keybinding-hints.ts";
  * captions decode out of braille dust below the finished logo: "Radius extends your Pi", Radius's features one
  * at a time, "enter to sign up" unless Radius is already signed in,
  * and last the hint to leave. Where it offers sign-up, Enter or a click anywhere closes the easter egg at once and
- * starts the login, also before the offer shows; elsewhere both leave.
+ * starts the login, also before the offer shows; elsewhere both leave. Ctrl-D is quit, not part of the splash:
+ * the splash closes at once and the editor receives the key, including while the leave animation is still playing.
  *
  * The pi logo lifts off the header, flies to the center, and grows; the dust spreads out from the header logo.
  * Armin and the morph grow out of a speck at the center; the dust spreads out from the center.
@@ -1225,6 +1226,14 @@ export class EasterEgg3dAnimation implements Component {
 
 	handleInput(data: string): void {
 		const keybindings = getKeybindings();
+		// The splash owns every key, including Ctrl-C, which only starts the leave animation.
+		// Ctrl-D is quit. Leaving it here drops it, so the empty editor never exits.
+		if (keybindings.matches(data, "app.exit")) {
+			this.finish();
+			const focused = this.tui.getFocusedComponent();
+			if (focused && focused !== this) focused.handleInput?.(data);
+			return;
+		}
 		if (keybindings.matches(data, "tui.select.cancel") || keybindings.matches(data, "app.clear")) this.close();
 		// Enter, like a click, signs up where the easter egg offers it, and leaves elsewhere.
 		else if (keybindings.matches(data, "tui.select.confirm") && !this.startLogin()) this.close();
