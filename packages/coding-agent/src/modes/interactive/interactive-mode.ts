@@ -302,6 +302,19 @@ class BuiltInHeader extends ExpandableText {
 	}
 }
 
+type PendingSwitch<T> = { from: T; to: T; notice: SwitchNotice };
+
+class SwitchNotice extends Container {
+	message: string;
+
+	constructor(message: string) {
+		super();
+		this.message = message;
+		this.addChild(new Spacer(1));
+		this.addChild(new ThemedText(() => theme.fg("dim", this.message), 1, 0));
+	}
+}
+
 type ExtensionDialogComponent = Component & { dispose?(): void };
 
 type CompactionQueuedMessage = {
@@ -4456,8 +4469,16 @@ export class InteractiveMode {
 	 */
 	private showStatus(message: string): void {
 		const children = this.chatContainer.children;
-		const last = children.length > 0 ? children[children.length - 1] : undefined;
-		const secondLast = children.length > 1 ? children[children.length - 2] : undefined;
+		// A preview isn't a permanent status and shouldn't split successive default confirmations.
+		let end = children.length;
+		while (
+			end > 0 &&
+			(children[end - 1] === this.pendingModelSwitch?.notice ||
+				children[end - 1] === this.pendingThinkingLevelSwitch?.notice)
+		)
+			end--;
+		const last = children[end - 1];
+		const secondLast = children[end - 2];
 
 		if (last && secondLast && last === this.lastStatusText && secondLast === this.lastStatusSpacer) {
 			this.lastStatusMessage = message;
@@ -4476,45 +4497,89 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
-	private pendingModelSwitch?: { from: { provider: string; id: string }; to: { provider: string; id: string } };
-	private pendingThinkingLevelSwitch?: { from: ThinkingLevel; to: ThinkingLevel };
+	private pendingModelSwitch?: PendingSwitch<{ provider: string; id: string }>;
+	private pendingThinkingLevelSwitch?: PendingSwitch<ThinkingLevel>;
 
 	private setPendingModelSwitch(oldModel: Model<string>, newModel: Model<string>): void {
 		// Reselecting a model can reset a pending effort to its per-model default.
-		if (this.pendingThinkingLevelSwitch) this.pendingThinkingLevelSwitch.to = this.session.thinkingLevel;
+		if (this.pendingThinkingLevelSwitch) {
+			this.setPendingThinkingLevelSwitch(this.pendingThinkingLevelSwitch.to, this.session.thinkingLevel);
+		}
 		if (modelsAreEqual(oldModel, newModel)) return;
-		this.pendingModelSwitch = { from: this.pendingModelSwitch?.from ?? oldModel, to: newModel };
+		const pending = this.pendingModelSwitch;
+		this.pendingModelSwitch = {
+			from: pending?.from ?? oldModel,
+			to: newModel,
+			notice: this.showSwitchNotice(`Model: ${oldModel.id} → ${newModel.id}`, pending?.notice),
+		};
 	}
 
 	private setPendingThinkingLevelSwitch(oldLevel: ThinkingLevel, newLevel: ThinkingLevel): void {
 		if (oldLevel === newLevel) return;
-		this.pendingThinkingLevelSwitch = { from: this.pendingThinkingLevelSwitch?.from ?? oldLevel, to: newLevel };
+		const pending = this.pendingThinkingLevelSwitch;
+		this.pendingThinkingLevelSwitch = {
+			from: pending?.from ?? oldLevel,
+			to: newLevel,
+			notice: this.showSwitchNotice(`Thinking level: ${oldLevel} → ${newLevel}`, pending?.notice),
+		};
 	}
 
 	private showRequestSwitches(event: Extract<AgentSessionEvent, { type: "request_sent" }>): void {
 		const { selection } = event;
-		const model = this.pendingModelSwitch;
-		const level = this.pendingThinkingLevelSwitch;
-		// The user may already have chosen the next request's settings while this one was in flight.
-		if (model) {
-			if (model.from.provider !== selection.provider || model.from.id !== selection.id) {
-				this.addSwitchNotice(`Model: ${event.model}`);
-			}
-			if (model.to.provider === selection.provider && model.to.id === selection.id)
-				this.pendingModelSwitch = undefined;
-			else model.from = selection;
+		if (this.pendingModelSwitch) {
+			this.pendingModelSwitch = this.confirmSwitch(
+				this.pendingModelSwitch,
+				selection,
+				this.session.model,
+				(a, b) => a.provider === b.provider && a.id === b.id,
+				`Model: ${event.model}`,
+			);
 		}
-		if (level) {
-			if (level.from !== selection.thinkingLevel) this.addSwitchNotice(`Thinking level: ${event.thinkingLevel}`);
-			if (level.to === selection.thinkingLevel) this.pendingThinkingLevelSwitch = undefined;
-			else level.from = selection.thinkingLevel;
+		if (this.pendingThinkingLevelSwitch) {
+			this.pendingThinkingLevelSwitch = this.confirmSwitch(
+				this.pendingThinkingLevelSwitch,
+				selection.thinkingLevel,
+				this.session.thinkingLevel,
+				(a, b) => a === b,
+				`Thinking level: ${event.thinkingLevel}`,
+			);
 		}
 	}
 
-	private addSwitchNotice(message: string): void {
-		this.chatContainer.addChild(new Spacer(1));
-		this.chatContainer.addChild(new ThemedText(() => theme.fg("dim", message), 1, 0));
+	private confirmSwitch<T>(
+		pending: PendingSwitch<T>,
+		selection: T,
+		active: T | undefined,
+		equal: (a: T, b: T) => boolean,
+		message: string,
+	): PendingSwitch<T> | undefined {
+		const current = equal(pending.to, selection);
+		// Keep a newer preview only if the session still has that selection. An extension can override it.
+		const waiting = !current && active !== undefined && equal(pending.to, active);
+		if (equal(pending.from, selection) || (!current && !waiting)) {
+			if (waiting) return pending;
+			this.chatContainer.removeChild(pending.notice);
+			this.ui.requestRender();
+			return undefined;
+		}
+
+		// An earlier request can be confirmed after the next selection. Keep the newer preview pending.
+		const preview = pending.notice.message;
+		this.showSwitchNotice(message, pending.notice);
+		if (current) return undefined;
+		return { from: selection, to: pending.to, notice: this.showSwitchNotice(preview) };
+	}
+
+	private showSwitchNotice(message: string, notice?: SwitchNotice): SwitchNotice {
+		if (notice) {
+			notice.message = message;
+			notice.invalidate();
+		} else {
+			notice = new SwitchNotice(message);
+			this.chatContainer.addChild(notice);
+		}
 		this.ui.requestRender();
+		return notice;
 	}
 
 	private addCustomEntryToChat(entry: Extract<SessionEntry, { type: "custom" }>): void {
@@ -4816,6 +4881,8 @@ export class InteractiveMode {
 			return messages;
 		});
 		this.renderSessionItems(items, messageMeta, options);
+		if (this.pendingModelSwitch) this.chatContainer.addChild(this.pendingModelSwitch.notice);
+		if (this.pendingThinkingLevelSwitch) this.chatContainer.addChild(this.pendingThinkingLevelSwitch.notice);
 	}
 
 	private addCacheWarmingUsage(entry: UsageEntry): void {
@@ -4912,6 +4979,8 @@ export class InteractiveMode {
 	}
 
 	renderInitialMessages(): void {
+		if (this.pendingModelSwitch) this.chatContainer.removeChild(this.pendingModelSwitch.notice);
+		if (this.pendingThinkingLevelSwitch) this.chatContainer.removeChild(this.pendingThinkingLevelSwitch.notice);
 		this.pendingModelSwitch = undefined;
 		this.pendingThinkingLevelSwitch = undefined;
 		const entries = this.sessionManager.buildContextEntries();
@@ -5325,8 +5394,7 @@ export class InteractiveMode {
 
 	private async cycleModel(direction: "forward" | "backward"): Promise<void> {
 		try {
-			const previousModel = this.session.model;
-			const result = await this.session.cycleModel(direction);
+			const result = await this.session.cycleModel(direction, { onSelected: this.setPendingModelSwitch.bind(this) });
 			if (result === undefined) {
 				const msg = this.session.scopedModels.length > 0 ? "Only one model in scope" : "Only one model available";
 				this.showStatus(msg);
@@ -5334,7 +5402,6 @@ export class InteractiveMode {
 				this.footer.invalidate();
 				this.updateEditorBorderColor();
 				void this.maybeWarnAboutAnthropicSubscriptionAuth(result.model);
-				if (previousModel) this.setPendingModelSwitch(previousModel, result.model);
 			}
 		} catch (error) {
 			this.showError(error instanceof Error ? error.message : String(error));
@@ -5840,9 +5907,7 @@ export class InteractiveMode {
 						// If the override is for the current model, apply it to the session too
 						const current = this.session.model;
 						if (current && current.provider === provider && current.id === modelId) {
-							this.session.setThinkingLevel(level);
-							this.footer.invalidate();
-							this.updateEditorBorderColor();
+							this.selectThinkingLevel(level, false);
 						}
 					},
 					onModelThinkingLevelRemove: (provider, modelId) => {
@@ -5851,9 +5916,7 @@ export class InteractiveMode {
 						const current = this.session.model;
 						if (current && current.provider === provider && current.id === modelId) {
 							const globalDefault = this.settingsManager.getDefaultThinkingLevel() ?? DEFAULT_THINKING_LEVEL;
-							this.session.setThinkingLevel(globalDefault);
-							this.footer.invalidate();
-							this.updateEditorBorderColor();
+							this.selectThinkingLevel(globalDefault, false);
 						}
 					},
 					onThemeChange: (themeSetting) => {
@@ -6035,12 +6098,10 @@ export class InteractiveMode {
 		const model = await this.findExactModelMatch(searchTerm);
 		if (model) {
 			try {
-				const previousModel = this.session.model;
-				await this.session.setModel(model, { persist: false });
+				await this.session.setModel(model, { persist: false, onSelected: this.setPendingModelSwitch.bind(this) });
 				this.footer.invalidate();
 				this.updateEditorBorderColor();
 				void this.maybeWarnAboutAnthropicSubscriptionAuth(model);
-				if (previousModel) this.setPendingModelSwitch(previousModel, model);
 			} catch (error) {
 				this.showError(error instanceof Error ? error.message : String(error));
 			}
@@ -6183,15 +6244,13 @@ export class InteractiveMode {
 		this.showSelector((done) => {
 			const selectModel = async (model: Model<any>, persist: boolean) => {
 				try {
-					const previousModel = this.session.model;
-					await this.session.setModel(model, { persist });
+					await this.session.setModel(model, { persist, onSelected: this.setPendingModelSwitch.bind(this) });
 					this.updateAvailableProviderCount();
 					this.footer.invalidate();
 					this.updateEditorBorderColor();
 					done();
 					if (persist) this.showStatus(`Default model: ${model.provider}/${model.id}`);
 					void this.maybeWarnAboutAnthropicSubscriptionAuth(model);
-					if (previousModel) this.setPendingModelSwitch(previousModel, model);
 				} catch (error) {
 					done();
 					this.showError(error instanceof Error ? error.message : String(error));
