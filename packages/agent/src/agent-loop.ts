@@ -19,10 +19,12 @@ import {
 	validateToolArguments,
 } from "@earendil-works/pi-ai";
 import { abortable, callAbortable, throwIfAborted } from "./abort.ts";
+import type { BackgroundDetachRequest } from "./background-executions.ts";
 import {
 	createManagedExecutionOutcome,
 	getManagedExecutionReplayError,
 	type ManagedExecutionOutcome,
+	type ManagedExecutionRegistry,
 } from "./managed-executions.ts";
 import { getDefaultStreamFn } from "./stream-fn.ts";
 import type {
@@ -427,6 +429,7 @@ async function runLoop(
 				newMessages,
 			};
 			const completedTurn = lastCompletedTurn;
+			config.managedExecutions?.finishModelTurn();
 			const decision = await callAbortable(() => config.finishTurn?.(completedTurn, signal), signal);
 			await emitAbortable(emit, { type: "turn_end", message, toolResults }, signal);
 
@@ -607,16 +610,15 @@ async function consumeAssistantResponse(
 		config.apiKey;
 	throwIfAborted(signal);
 
-	const response = await callAbortable(
-		() =>
-			streamFunction(config.model, llmContext, {
-				...config,
-				apiKey: resolvedApiKey,
-				identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
-				signal,
-			}),
-		signal,
-	);
+	const response = await callAbortable(() => {
+		config.beforeModelRequest?.(messages, llmContext.messages);
+		return streamFunction(config.model, llmContext, {
+			...config,
+			apiKey: resolvedApiKey,
+			identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
+			signal,
+		});
+	}, signal);
 	// Record the requested level, whichever stream function answered.
 	const result = async () =>
 		Object.assign(await callAbortable(() => response.result(), signal), { thinkingLevel: config.reasoning ?? "off" });
@@ -945,8 +947,10 @@ function createSyntheticBackgroundOutcome(prepared: PreparedToolCall, taskId: st
 }
 
 function getDetachAfterMs(prepared: PreparedToolCall, config: AgentLoopConfig): number | undefined {
-	if (prepared.toolCall.name === "tool_task") return undefined;
-	const rule = config.backgroundToolCalls?.[prepared.toolCall.name];
+	if (prepared.toolCall.name === "tool_task" || prepared.toolCall.name === "long_turn") return undefined;
+	const rule = config.getBackgroundToolCallRule
+		? config.getBackgroundToolCallRule(prepared.toolCall.name)
+		: config.backgroundToolCalls?.[prepared.toolCall.name];
 	if (!rule || (rule.shouldDetach && !rule.shouldDetach(prepared.args))) return undefined;
 	const detachAfterSeconds = rule.detachAfterSeconds ?? 600;
 	return Number.isFinite(detachAfterSeconds) && detachAfterSeconds > 0 ? detachAfterSeconds * 1000 : undefined;
@@ -968,6 +972,7 @@ function createPreparedToolExecution(
 	}
 	let detached = false;
 	const startedAt = Date.now();
+	config.backgroundExecutions?.startForeground(prepared.toolCall.id, prepared.toolCall.name);
 	const updateSink = emitToolExecutionUpdate(prepared.toolCall, emit);
 	const completion = executePreparedToolCall(prepared, controller.signal, (partialResult) => {
 		if (detached) return;
@@ -977,6 +982,7 @@ function createPreparedToolExecution(
 			finalizeExecutedToolCall(currentContext, assistantMessage, prepared, executed, config, controller.signal),
 		)
 		.finally(() => {
+			config.backgroundExecutions?.finish(prepared.toolCall.id);
 			if (!detached && signal) signal.removeEventListener("abort", forwardAbort);
 		});
 	return {
@@ -1005,8 +1011,22 @@ async function awaitPreparedToolExecution(
 	}
 
 	let detachTimer: ReturnType<typeof setTimeout> | undefined;
+	let detachRequest: BackgroundDetachRequest | undefined;
+	let detachResolved = false;
 	const detach = new Promise<"detach">((resolve) => {
-		detachTimer = setTimeout(() => resolve("detach"), execution.detachAfterMs);
+		detachTimer = setTimeout(() => {
+			const tracker = config.backgroundExecutions;
+			if (!tracker) {
+				detachResolved = true;
+				resolve("detach");
+				return;
+			}
+			detachRequest = tracker.requestDetach(prepared.toolCall.id);
+			void detachRequest.completion.then(() => {
+				detachResolved = true;
+				resolve("detach");
+			});
+		}, execution.detachAfterMs);
 	});
 	const winner = await abortable(Promise.race([execution.completion, detach]), signal)
 		.catch((error): "aborted" => {
@@ -1015,6 +1035,7 @@ async function awaitPreparedToolExecution(
 		})
 		.finally(() => {
 			if (detachTimer) clearTimeout(detachTimer);
+			if (!detachResolved) detachRequest?.cancel();
 		});
 	if (winner === "aborted") {
 		return settleAbortedToolExecution(prepared, execution);
@@ -1173,6 +1194,8 @@ export interface RunToolCallOptions extends ToolCallHooks {
 	context: AgentContext;
 	signal?: AbortSignal;
 	onUpdate?: ToolUpdateSink;
+	/** Execution ancestry shared with nested tool dispatch. */
+	backgroundExecutions?: AgentLoopConfig["backgroundExecutions"];
 }
 
 /**
@@ -1193,6 +1216,51 @@ export async function runToolCall(toolCall: AgentToolCall, options: RunToolCallO
 	}
 	const executed = await executePreparedToolCall(preparation, signal, options.onUpdate ?? (() => {}));
 	return finalizeExecutedToolCall(context, assistantMessage, preparation, executed, options, signal);
+}
+
+/** Admit one validated call directly to the session registry without waiting for its outcome. */
+export async function startLongTurnToolCall(
+	toolCall: AgentToolCall,
+	options: RunToolCallOptions & { registry: ManagedExecutionRegistry; runningSeconds?: number },
+): Promise<AgentToolCallOutcome> {
+	const { assistantMessage, context, signal } = options;
+	const prepared = await prepareToolCall(context, assistantMessage, toolCall, options, signal, options.tools);
+	if (prepared.kind === "immediate") {
+		return { toolCall, result: prepared.result, isError: prepared.isError };
+	}
+	throwIfAborted(signal);
+	const controller = new AbortController();
+	const { promise, resolve } = Promise.withResolvers<ManagedExecutionOutcome>();
+	const id = options.registry.registerLongTurn(
+		{
+			toolCallId: toolCall.id,
+			toolName: toolCall.name,
+			arguments: prepared.args,
+			startedAt: Date.now(),
+			controller,
+			completion: promise,
+		},
+		options.runningSeconds,
+	);
+	options.backgroundExecutions?.startBackground(toolCall.id, toolCall.name);
+	void executePreparedToolCall(prepared, controller.signal, () => {})
+		.then((executed) =>
+			finalizeExecutedToolCall(context, assistantMessage, prepared, executed, options, controller.signal),
+		)
+		.then(
+			({ result, isError }) => resolve(createManagedExecutionOutcome(result, isError)),
+			(error: unknown) =>
+				resolve(
+					createManagedExecutionOutcome(
+						createErrorToolResult(error instanceof Error ? error.message : String(error)),
+						true,
+					),
+				),
+		)
+		.finally(() => {
+			options.backgroundExecutions?.finish(toolCall.id);
+		});
+	return createSyntheticBackgroundOutcome(prepared, id);
 }
 
 async function executePreparedToolCall(
