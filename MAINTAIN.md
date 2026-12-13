@@ -50,6 +50,8 @@ When an explicitly authorized commit touches `ci`-owned files:
 
 `package-lock.json` is generated output, never authored input: textual merges of two generated resolutions are meaningless, so the rebuild auto-resolves lockfile-only squash conflicts, excludes the lockfile from chain range deltas, and then rebuilds the correct resolution from the merged `package.json` set (`npm install --package-lock-only --ignore-scripts`). When the merged dependency inputs are identical to upstream's, upstream's own lockfile is restored verbatim instead. A patch that needs transitive resolution control must express it in `package.json` `overrides`, never in lockfile edits. Supply-chain scrutiny is unchanged: the pre-push gates audit production dependencies and verify their signatures over the regenerated result.
 
+- Integrate `patch/tui-prompt-feedback` immediately after its parent `patch/long-turn-runner`. Apply only the predecessor-relative range. It owns interactive prompt previews and fullscreen pending-area scrolling, using the parent's working indicator decorator and queue identity. Keep transport reporting and session activity with their existing owners. Rebase this patch when the parent changes.
+
 ## README synchronization checklist
 
 Run this checklist whenever a downstream feature, fix, default, command, installation requirement, release target, or patch activation/retirement changes. README updates belong on `ci`, alongside the corresponding integration change.
