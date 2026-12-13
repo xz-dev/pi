@@ -6,6 +6,12 @@
 
 Pi Durable 的现有代码或公共接口满足需求时，优先直接复用，避免自行重写和承担额外维护。在补丁说明或计划中记录参考来源、采用或不采用的理由及适用边界。借鉴成熟实现不等于过度设计：选择满足 Pi 当前需求的最小机制，不照搬无关框架、依赖或功能；取得足够证据后进入验证，不把完整审计所有参考项目作为前置条件。
 
+## 下游发行原则
+
+上游流程是参考，不是下游的发布清单。按 `xz-dev/pi` 实际分发的产物、渠道和授权范围决定发布步骤，保留适用的测试、构建和验收。上游专属的发布步骤不适用时，明确说明原因，不把验证通过当作已发布。
+
+例如，`p4-mac` 在下游只做构建验证：保留主线 CI 校验、严格格式检查、Swift 测试、构建和 ad hoc 签名冒烟测试，不使用上游 Apple 身份做发行签名、公证，也不向上游更新频道上传。这不改变 CLI 的发布和验收要求。
+
 作为下游发行版，changelog 审阅步骤 `/cl` 对我们永远不需要执行 — 我们维护 downstream CHANGELOG/文档在自己的分支上，上游 changelog 已在上游发版时审阅过。
 
 ## 禁止本地发版/版本 bump — 版本号永远跟随上游
@@ -236,7 +242,7 @@ Attribution:
 
 ## Releasing
 
-For release preparation, publishing, verification, or recovery, load and follow [.pi/skills/release.md](.pi/skills/release.md).
+For release preparation, publishing, verification, or recovery, consult [.pi/skills/release.md](.pi/skills/release.md) as an upstream reference. The downstream release rules above take precedence.
 
 ## User Override
 
