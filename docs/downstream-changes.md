@@ -227,6 +227,14 @@ Interactive input, layout, selectors, thinking display, and startup screen.
   - Limits: Only messages with a recorded command get a card, independent of `collapseExpandedInput`. The expanded state is kept in memory only; a restored session starts collapsed.
   - Details: [Prompt templates](../packages/coding-agent/docs/prompt-templates.md#use-a-template)
   - Patch branch: [`patch/prompt-invocation-cards`](https://github.com/xz-dev/pi/tree/patch/prompt-invocation-cards)
+### Prompt feedback
+
+After you submit a prompt, `Processing:` shows what you typed while `Working(pre-process)` indicates local preparation. When the turn starts, the normal Working indicator takes over. The preview disappears when the user message appears in chat. This does not signal that the message has been saved or sent, and does not shorten hook execution.
+
+Use `app.tools.expand` (default `Ctrl+O`) to expand or collapse `Processing:`, `Pending:`, `Steering:` and `Follow-up:` together. In fullscreen, click a truncated preview to toggle just that message. The whole area uses at most one third of the terminal height; scroll over it to read longer text without moving the transcript. Regular mode keeps native scrollback. Viewing messages does not dequeue them.
+
+- [Specification](../openspec/specs/tui-prompt-feedback/spec.md) · [Patch branch](https://github.com/xz-dev/pi/tree/patch/tui-prompt-feedback)
+
 ### Model and thinking switches
 
 The footer tracks your selection immediately. Chat shows only the final values a sent request uses, such as `Model: C` or `Thinking level: high`.
