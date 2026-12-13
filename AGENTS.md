@@ -21,13 +21,13 @@ Pi Durable 的现有代码或公共接口满足需求时，优先直接复用，
 
 # 下游不等上游 — Downstream Never Waits for Upstream
 
-原则：下游完全不等上游。上游带进来的问题（失败测试、过期 fixture、catalog drift、构建或发版阻断）由我们直接修复，不以"等上游修"或"下次 sync 自愈"作为处理方式。
+原则：下游自行处理同步、构建和发布阻断，不等上游修复。上游测试依赖已下架模型时，按下方规则隔离，不为更换模型 ID 维护补丁。
 
 - Upstream breakage that blocks our CI, sync, or publish is our blocker. Fix it in the downstream branch that owns the area (`ci` for workflow/scripts/gates, a `patch/*` branch for product code and its tests), then trigger sync so the fix ships.
 - Do not leave publish red waiting for upstream, and do not hide a real failure by widening skip lists or allow-lists when a direct fix is possible. A skip is acceptable only when the test needs unavailable external resources, and must name the reason.
 - When upstream later lands an equivalent fix, retire ours (drop the patch or overlay, or rebase it away) instead of carrying duplicates.
 
-Model-catalog drift is the most common case. Provider model data is hydrated from a live catalog, so test fixtures can reference model IDs that no longer exist (e.g. `"..." is not assignable to parameter of type ...` in `packages/*/test`, or runtime assertions on a dropped model). Update the fixtures to current catalog IDs on the owning downstream branch. A local commit may still use `git commit --no-verify` when its hook failure is confined to this drift class and the drift is unrelated to the change, but the drift itself must be fixed downstream, not ignored.
+For retired models in upstream tests, use `scripts/catalog-drift.mjs` on `ci`. Check the validated catalog from this run, warn with the affected case and missing IDs, and isolate only the affected rows or assertions. Let them run again as soon as the models return. Do not replace upstream fixture IDs, change production data, or add permanent title exclusions. Keep missing or corrupt catalogs, unrecognized failures, live-model assertions and downstream regressions blocking. Run `CI=true ./test.sh scripts/test-suite.sh ai` to exercise the filter; use `bash scripts/check-allow-model-catalog-drift.sh` for the existing type-check exception.
 
 # Development Rules
 
