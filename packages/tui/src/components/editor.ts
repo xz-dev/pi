@@ -2578,7 +2578,8 @@ export class Editor implements Component, Focusable {
 		// "/" prefix ("look at /tmp/fi", "/open /tm"), so the prefix alone does not identify the menu. Read the
 		// context before applying the completion: the completed "/model " already contains a space.
 		const beforeCursor = this.completionTextBeforeCursor();
-		if (this.isStaleSlashArgumentMenu(beforeCursor)) {
+		// Outside the menu's token the list is upstream-stale: close it below rather than refresh it at the cursor.
+		if (this.isStaleSlashArgumentMenu(beforeCursor) && this.currentAutocompletePrefix() !== undefined) {
 			this.updateAutocomplete();
 			return "applied";
 		}
