@@ -263,8 +263,7 @@ Model catalog refresh, selection, and provider-facing fixes.
 - Add `--refresh` to `pi --list-models` so the command loads extension providers, force-refreshes every loaded catalog, then prints refreshed models while preserving cached entries for failed providers. Keep `pi update --models` extension-free for Pi-managed catalog maintenance.
   - Use case: Refresh and inspect a third-party provider's latest model list from one non-interactive CLI command.
   - Patch branch: [`patch/model-refresh`](https://github.com/xz-dev/pi/tree/patch/model-refresh)
-- List models with a configured override first in `/settings` -> Default thinking level per model, with configured and unconfigured models each sorted by `provider/model-id`; the current model is preselected instead of pinned to the top.
-  - Use case: See and edit saved per-model thinking levels without scanning the whole model list.
+- Set a default thinking level for each model in `/settings` → Default thinking level per model. For example, choose `high` for one model and `low` for another. The picker selects the current model and lists configured models first, sorting each group by provider and model ID.
   - Patch branch: [`patch/model-thinking-sort`](https://github.com/xz-dev/pi/tree/patch/model-thinking-sort)
 - Preserve the `/model` picker's highlighted row when a background model catalog refresh completes while the picker is open. The selection is restored by provider and model id after the list rebuild; a removed model falls back to the existing current-model highlight. Mirrors the scoped-models selector behavior.
   - Use case: Browse the model list and press refresh-in-progress without the cursor snapping back to the first row mid-selection.
@@ -326,7 +325,7 @@ Extension tooling, skills, and subprocess environment.
 - p4-mac CI tries `macos-26` with Xcode 26.6 first and `xcode-27` with Xcode 27.2 only when the first job was cancelled before any step. A failure after a runner was acquired is not run again. The app's floor remains `MACOSX_DEPLOYMENT_TARGET` 26.2. Automatic p4-mac triggers stay paused; a dispatch runs the chain.
   - Patch branch: [`patch/p4-mac-xcode-26`](https://github.com/xz-dev/pi/tree/patch/p4-mac-xcode-26) for the Swift compile fixes. The workflow lives on `ci`.
 - Set `LC_ALL=C.UTF-8`, `LANG=C.UTF-8`, `LANGUAGE=en` at startup so tools, MCP servers, and extension subprocesses run with an English locale while Pi's own UI locale stays unchanged. Override with global `envOverrides` (`KEY=VALUE` list, replaces the default); `[]` disables.
-  - Use case: Keep tool output the model reads in English on a non-English desktop.
+  - Use case: English diagnostics can take fewer tokens when Pi sends tool output to the model. Savings depend on the tool, language and tokenizer. This does not translate output from tools that ignore the locale.
   - Patch branch: [`patch/env-overrides`](https://github.com/xz-dev/pi/tree/patch/env-overrides)
 
 - Drain already-queued output before ending native process collection at the post-exit silence deadline.
