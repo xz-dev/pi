@@ -116,6 +116,7 @@ jobs:
             +refs/heads/patch/prompt-invocation-cards:refs/remotes/origin/patch/prompt-invocation-cards \
             +refs/heads/patch/plugin-dependency-updates:refs/remotes/origin/patch/plugin-dependency-updates \
             +refs/heads/patch/long-turn-runner:refs/remotes/origin/patch/long-turn-runner \
+            +refs/heads/patch/tui-prompt-feedback:refs/remotes/origin/patch/tui-prompt-feedback \
             +refs/heads/patch/process-ownership:refs/remotes/origin/patch/process-ownership \
             +refs/heads/patch/extension-node-fallback:refs/remotes/origin/patch/extension-node-fallback \
             +refs/heads/patch/node-fallback-pi-fabric-compat:refs/remotes/origin/patch/node-fallback-pi-fabric-compat \
@@ -195,6 +196,7 @@ jobs:
             prompt-invocation-cards \
             plugin-dependency-updates \
             long-turn-runner \
+            tui-prompt-feedback \
             process-ownership \
             extension-node-fallback \
             node-fallback-pi-fabric-compat \
@@ -391,6 +393,9 @@ jobs:
               test/suite/background-compaction-boundaries.test.ts \
               test/suite/session-activity.test.ts \
               test/interactive-tool-call-tasks.test.ts \
+              test/interactive-compaction-input.test.ts \
+              test/interactive-mode-status.test.ts \
+              test/pending-message.test.ts \
               test/background-compaction-status.test.ts \
               test/interactive-mode-compaction.test.ts \
               test/status-indicator.test.ts \
