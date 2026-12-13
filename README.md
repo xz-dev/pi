@@ -54,14 +54,14 @@ Features:
 - [Update retries](docs/updating.md#automatic-retries) with 3, 6 and 12 second waits
 - [Verified downloads](docs/updating.md#verification-backups-and-managed-installs) (Sigstore signatures)
 - [Prebundled extensions](docs/extension-loading.md): `pi install` and `pi update` record a load plan and, in the compiled binary, a `Bun.build` bundle. A missing bundle, a bundle that throws, or an install whose revision (commit or version, plus lockfile digests) no longer matches the plan, loads through jiti
-- [Install extensions without npm or Node](docs/extension-node-fallback.md), including a local plugin prepared outside Pi; its manifest, lock, and install tree stay unchanged. Extension callbacks see a prepended `node`, `npm`, `npx`, and `corepack` toolchain (Node 24+; `.cmd` shims on Windows, with the same `auto` default), including CommonJS `require()` (the package's own `module.exports`, including a circular require such as semver's `Comparator`, on Linux and Windows) and `.js` entries such as pi-fabric. The default `auto` mode reruns a fast Bun incompatibility on a real Node (downloading a managed Node 24 into the agent directory when none is installed and a `node` command needs an API Bun lacks, such as pi-fabric's daemon, so the default `agents.run` runner works on a machine without Node; `PI_EXTENSION_NODE_TOOLCHAIN_DOWNLOAD=0` turns that off; SIGTERM/SIGINT/SIGHUP to a shimmed command also stop that rerun) and restores a snapshot of `node_modules` and lockfiles first; `bundled` never reruns, and `extensionNodeToolchain: "system"` or `PI_EXTENSION_NODE_TOOLCHAIN=system` keeps a real Node first
+- [Install and run extensions without preinstalling Node.js or npm](docs/extension-node-fallback.md)
 - [Codemode in the standalone binary](docs/codemode-standalone.md): the worker is embedded, and every release target checks a script result with no source tree
 - [Distribution packages](docs/downstream-changes.md#distribution-defaults) stay off until personal settings set `enableBuiltinPackages` to `true`
-- [Update extension dependencies](docs/updating.md#extension-dependencies) (available only in builds containing `patch/plugin-dependency-updates`; older binaries lack dependency refresh): compatible registry updates and eligible Git HEAD/branch changes even when the extension itself has not changed; manager-specific limits apply
-- English locale for tools, keeps your UI language
-- Quieter startup screen
+- [Update extension dependencies](docs/updating.md#extension-dependencies) even when the extension itself hasn't changed
+- [Use English tool output](docs/downstream-changes.md#extensions-and-environment) to save tokens without changing Pi's UI language
+- [Hide startup diagnostics by default](docs/downstream-changes.md#tui-and-display)
 - [Refresh model catalogs](docs/downstream-changes.md#models-and-providers) with `Ctrl+R` in `/model` or `/scoped-models`, or from the CLI with `pi --list-models --refresh`
-- Per-model thinking level picker, sorted and preselected
+- [Set a default thinking level for each model](docs/downstream-changes.md#models-and-providers) in `/settings`
 - [Model and thinking switch hints](docs/downstream-changes.md#model-and-thinking-switches) (preview the latest switch, then show the value used)
 - Per-skill automatic invocation controls; manual `/skill:<name>` stays available
 - Detect slow extensions (opt-in)
