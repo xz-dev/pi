@@ -1,6 +1,7 @@
 import { BASE_EXTENSION_DEFAULTS } from "./extension-node-fallback-policy.ts";
 export { BASE_EXTENSION_DEFAULTS };
 import { DEFAULT_MAX_AGENT_RETRY_DELAY_MS } from "@earendil-works/pi-ai/utils/retry";
+import distributionDefaults from "./distribution-defaults.json" with { type: "json" };
 
 /** Runtime defaults shared by settings accessors and the published JSON Schema. */
 export const SETTINGS_DEFAULTS = {
@@ -22,7 +23,7 @@ export const SETTINGS_DEFAULTS = {
 	},
 	retry: {
 		enabled: true,
-		maxRetries: 3,
+		...distributionDefaults.retry,
 		baseDelayMs: 2000,
 		maxAgentDelayMs: DEFAULT_MAX_AGENT_RETRY_DELAY_MS,
 		provider: {
@@ -82,4 +83,5 @@ export const SETTINGS_DEFAULTS = {
 	fullscreenScrollbar: "auto",
 	fullscreenCopyOnSelect: true,
 	fullscreenWheelScrollLines: "auto",
+	extensionNodeFallbackExclude: distributionDefaults.extensionNodeFallbackExclude,
 } as const;

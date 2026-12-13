@@ -1,3 +1,4 @@
+import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
@@ -508,15 +509,22 @@ describe("SettingsManager", () => {
 		it("defaults and overrides agent retry delay cap", () => {
 			expect(SettingsManager.inMemory().getRetrySettings()).toEqual({
 				enabled: true,
-				maxRetries: 3,
+				maxRetries: 9,
 				baseDelayMs: 2000,
 				maxAgentDelayMs: 60000,
+				nonRetryableErrorPatterns: SETTINGS_DEFAULTS.retry.nonRetryableErrorPatterns,
 			});
 			expect(
 				SettingsManager.inMemory({
 					retry: { enabled: true, maxRetries: 10, baseDelayMs: 500, maxAgentDelayMs: 5000 },
 				}).getRetrySettings(),
-			).toEqual({ enabled: true, maxRetries: 10, baseDelayMs: 500, maxAgentDelayMs: 5000 });
+			).toEqual({
+				enabled: true,
+				maxRetries: 10,
+				baseDelayMs: 500,
+				maxAgentDelayMs: 5000,
+				nonRetryableErrorPatterns: SETTINGS_DEFAULTS.retry.nonRetryableErrorPatterns,
+			});
 		});
 	});
 
@@ -1162,6 +1170,38 @@ describe("SettingsManager", () => {
 	});
 
 	describe("getRetrySettings", () => {
+		it("preserves distribution patterns when overriding a sibling field and clears them for an explicit empty list", () => {
+			const withOverride = SettingsManager.inMemory({ retry: { maxRetries: 2 } }).getRetrySettings();
+			const withoutPatterns = SettingsManager.inMemory({
+				retry: { nonRetryableErrorPatterns: [] },
+			}).getRetrySettings();
+			const message = {
+				role: "assistant",
+				content: [],
+				api: "openai-completions",
+				provider: "openai",
+				model: "test-model",
+				usage: {
+					input: 0,
+					output: 0,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 0,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+				stopReason: "error",
+				timestamp: 0,
+				errorMessage: "429: 使用上限",
+			} satisfies Parameters<typeof isRetryableAssistantError>[0];
+			expect(withOverride.maxRetries).toBe(2);
+			expect(isRetryableAssistantError(message, withOverride)).toBe(false);
+			expect(withoutPatterns.maxRetries).toBe(9);
+			expect(isRetryableAssistantError(message, withoutPatterns)).toBe(true);
+			expect(
+				isRetryableAssistantError({ ...message, errorMessage: "429: insufficient_quota" }, withoutPatterns),
+			).toBe(false);
+		});
+
 		it("omits empty or invalid nonRetryableErrorPatterns", () => {
 			writeFileSync(
 				join(agentDir, "settings.json"),
@@ -1174,7 +1214,7 @@ describe("SettingsManager", () => {
 			const manager = SettingsManager.create(projectDir, agentDir);
 			expect(manager.getRetrySettings()).toEqual({
 				enabled: true,
-				maxRetries: 3,
+				maxRetries: 9,
 				baseDelayMs: 2000,
 				maxAgentDelayMs: 60000,
 			});
