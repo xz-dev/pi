@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryModelsStore } from "@earendil-works/pi-ai";
+import { DEFAULT_RADIUS_GATEWAY } from "@earendil-works/pi-ai/providers/radius-config";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
@@ -14,6 +15,7 @@ function radiusOAuthCredential(gatewayBaseUrl: string) {
 		access: "access-token",
 		refresh: "refresh-token",
 		expires: Date.now() + 60 * 60 * 1000,
+		gateway: DEFAULT_RADIUS_GATEWAY,
 		gatewayConfig: radiusConfig(gatewayBaseUrl),
 	};
 }
