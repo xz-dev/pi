@@ -574,6 +574,8 @@ export interface TUI extends Component {
 	requestRender(force?: boolean): void;
 	addInputListener(listener: TuiInputListener): () => void;
 	removeInputListener(listener: TuiInputListener): void;
+	/** Listen to input the focused UI did not consume. Overlay focus consumes the key first. */
+	addUnconsumedInputListener(listener: TuiInputListener): () => void;
 	onTerminalColorSchemeChange(listener: (scheme: TerminalColorScheme) => void): () => void;
 	setTerminalColorSchemeNotifications(enabled: boolean): void;
 	/**
@@ -604,6 +606,7 @@ export abstract class TuiBase extends Container implements TUI {
 	public terminal: Terminal;
 	private focusedComponent: Component | null = null;
 	private inputListeners = new Set<TuiInputListener>();
+	private unconsumedInputListeners = new Set<TuiInputListener>();
 
 	/** Global callback for debug key (Shift+Ctrl+D). Called before input is forwarded to focused component. */
 	public onDebug?: () => void;
@@ -1086,6 +1089,13 @@ export abstract class TuiBase extends Container implements TUI {
 		this.inputListeners.delete(listener);
 	}
 
+	addUnconsumedInputListener(listener: TuiInputListener): () => void {
+		this.unconsumedInputListeners.add(listener);
+		return () => {
+			this.unconsumedInputListeners.delete(listener);
+		};
+	}
+
 	onTerminalColorSchemeChange(listener: (scheme: TerminalColorScheme) => void): () => void {
 		this.terminalColorSchemeListeners.add(listener);
 		return () => {
@@ -1283,15 +1293,25 @@ export abstract class TuiBase extends Container implements TUI {
 
 		// Pass input to focused component (including Ctrl+C)
 		// The focused component can decide how to handle Ctrl+C
-		if (this.focusedComponent?.handleInput) {
+		const focused = this.focusedComponent;
+		// A visible overlay owns the key first, including Escape that closes it.
+		const overlayOwnsInput = this.overlayStack.some(
+			(entry) => entry.component === focused && !entry.options?.nonCapturing,
+		);
+		if (focused?.handleInput) {
 			// Filter out key release events unless component opts in
-			if (isKeyRelease(data) && !this.focusedComponent.wantsKeyRelease) {
+			if (isKeyRelease(data) && !focused.wantsKeyRelease) {
 				return;
 			}
-			this.focusedComponent.handleInput(data);
+			focused.handleInput(data);
 			// Keyboard input is latency-sensitive. Avoid the throttled timer path,
 			// where even setTimeout(0) can take a full 16 ms tick on Windows.
 			this.requestImmediateRender();
+		}
+		if (!overlayOwnsInput) {
+			for (const listener of this.unconsumedInputListeners) {
+				if (listener(data)?.consume) break;
+			}
 		}
 	}
 
