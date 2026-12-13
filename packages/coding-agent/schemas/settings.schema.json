@@ -958,9 +958,7 @@
         "type": "string"
       },
       "description": "Sources excluded from embedded-Bun fallback for bare node subprocesses. \"*\" disables all fallback; package identities use npm:<name>, git:<host>/<path>, or local:<path>; \"mcp:<server>\" and \"mcp:*\" exclude MCP servers.",
-      "default": [
-        "*"
-      ]
+      "default": []
     },
     "extensionNodeToolchain": {
       "anyOf": [
