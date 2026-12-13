@@ -425,6 +425,11 @@ export interface ModelMutationOptions {
 	persist?: boolean;
 }
 
+type ModelSelectionOptions = ModelMutationOptions & {
+	/** Notify the selecting UI after applying the model and effort, before asynchronous model_select hooks. */
+	onSelected?: (previous: Model<string>, selected: Model<string>) => void;
+};
+
 /** Result from cycleModel() */
 export interface ModelCycleResult {
 	model: Model<any>;
@@ -3562,7 +3567,9 @@ export class AgentSession {
 		nextModel: Model<any>,
 		previousModel: Model<any> | undefined,
 		source: "set" | "cycle" | "restore",
+		options: ModelSelectionOptions,
 	): Promise<void> {
+		if (previousModel) options.onSelected?.(previousModel, nextModel);
 		if (modelsAreEqual(previousModel, nextModel)) return;
 		await this._extensionRunner.emit({
 			type: "model_select",
@@ -3578,7 +3585,7 @@ export class AgentSession {
 	 * Persists to global defaults only when options.persist is true.
 	 * @throws Error if no auth is configured for the model
 	 */
-	async setModel(model: Model<any>, options: ModelMutationOptions = {}): Promise<void> {
+	async setModel(model: Model<any>, options: ModelSelectionOptions = {}): Promise<void> {
 		if (!(await this._modelRuntime.checkAuth(model.provider))) {
 			throw new Error(`No API key for ${model.provider}/${model.id}`);
 		}
@@ -3597,7 +3604,7 @@ export class AgentSession {
 		// Model persistence does not implicitly rewrite the global thinking default.
 		this.setThinkingLevel(thinkingLevel);
 
-		await this._emitModelSelect(model, previousModel, "set");
+		await this._emitModelSelect(model, previousModel, "set", options);
 	}
 
 	private _addPersistedDefaultToNonEmptyScope(model: Model<any>): void {
@@ -3622,7 +3629,7 @@ export class AgentSession {
 	 */
 	async cycleModel(
 		direction: "forward" | "backward" = "forward",
-		options: ModelMutationOptions = {},
+		options: ModelSelectionOptions = {},
 	): Promise<ModelCycleResult | undefined> {
 		if (this._scopedModels.length > 0) {
 			return this._cycleScopedModel(direction, options);
@@ -3632,7 +3639,7 @@ export class AgentSession {
 
 	private async _cycleScopedModel(
 		direction: "forward" | "backward",
-		options: ModelMutationOptions,
+		options: ModelSelectionOptions,
 	): Promise<ModelCycleResult | undefined> {
 		const availableIds = new Set(
 			this._modelRuntime.getAvailableSnapshot().map((model) => `${model.provider}\0${model.id}`),
@@ -3662,14 +3669,14 @@ export class AgentSession {
 		// Model persistence does not implicitly rewrite the global thinking default.
 		this.setThinkingLevel(thinkingLevel);
 
-		await this._emitModelSelect(next.model, currentModel, "cycle");
+		await this._emitModelSelect(next.model, currentModel, "cycle", options);
 
 		return { model: next.model, thinkingLevel: this.thinkingLevel, isScoped: true };
 	}
 
 	private async _cycleAvailableModel(
 		direction: "forward" | "backward",
-		options: ModelMutationOptions,
+		options: ModelSelectionOptions,
 	): Promise<ModelCycleResult | undefined> {
 		const availableModels = this._modelRuntime.getAvailableSnapshot();
 		const currentModel = this.model;
@@ -3690,7 +3697,7 @@ export class AgentSession {
 		// Model persistence does not implicitly rewrite the global thinking default.
 		this.setThinkingLevel(thinkingLevel);
 
-		await this._emitModelSelect(nextModel, currentModel, "cycle");
+		await this._emitModelSelect(nextModel, currentModel, "cycle", options);
 
 		return { model: nextModel, thinkingLevel: this.thinkingLevel, isScoped: false };
 	}

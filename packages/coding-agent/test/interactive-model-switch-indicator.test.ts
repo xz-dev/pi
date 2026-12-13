@@ -4,7 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
-import { createHarness, type Harness } from "./suite/harness.ts";
+import { createHarness, type Harness, type HarnessOptions } from "./suite/harness.ts";
 
 describe("Interactive request switch indicators", () => {
 	const harnesses: Harness[] = [];
@@ -13,8 +13,9 @@ describe("Interactive request switch indicators", () => {
 		for (const harness of harnesses.splice(0)) harness.cleanup();
 	});
 
-	async function createView() {
+	async function createView(extensionFactories?: HarnessOptions["extensionFactories"]) {
 		const harness = await createHarness({
+			extensionFactories,
 			settings: { retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 } },
 			models: ["model-a", "model-b", "model-c"].map((id) => ({ id, reasoning: true })),
 		});
@@ -27,8 +28,9 @@ describe("Interactive request switch indicators", () => {
 			session,
 			settingsManager,
 			chatContainer: new Container(),
+			pendingTools: new Map(),
 			editorContainer: new Container(),
-			editor: { marker: "editor" },
+			editor: { marker: "editor", invalidate: vi.fn() },
 			footer: { invalidate: vi.fn() },
 			ui: { requestRender: vi.fn(), setFocus: vi.fn(), terminal: { setProgress: vi.fn() } },
 			isInitialized: true,
@@ -49,6 +51,7 @@ describe("Interactive request switch indicators", () => {
 			selectThinkingLevel: InteractiveMode["selectThinkingLevel"];
 			cycleModel: InteractiveMode["cycleModel"];
 			handleModelCommand: InteractiveMode["handleModelCommand"];
+			renderSessionEntries: InteractiveMode["renderSessionEntries"];
 			renderInitialMessages: InteractiveMode["renderInitialMessages"];
 		};
 		const chat = () =>
@@ -64,19 +67,22 @@ describe("Interactive request switch indicators", () => {
 		return { harness, session, view, mode, chat, beforeReply };
 	}
 
-	it("cycles through the full range without inserting any chat rows", async () => {
+	it("shows only the latest transition while cycling and leaves no history for a round trip", async () => {
 		const { session, mode, view, chat } = await createView();
 		const levels = session.getAvailableThinkingLevels();
-		for (const _level of levels) mode.cycleThinkingLevel();
+		for (const _level of levels) {
+			const previous = session.thinkingLevel;
+			mode.cycleThinkingLevel();
+			expect(chat()).toEqual([`Thinking level: ${previous} → ${session.thinkingLevel}`]);
+		}
 		expect(session.thinkingLevel).toBe("medium");
 		expect(view.footer.invalidate).toHaveBeenCalledTimes(levels.length);
 		expect(view.updateEditorBorderColor).toHaveBeenCalledTimes(levels.length);
-		expect(view.chatContainer.render(100)).toEqual([]);
 		await session.prompt("go");
-		expect(chat()).toEqual([]);
+		expect(view.chatContainer.render(100)).toEqual([]);
 	});
 
-	it("keeps selector and command changes silent, except for a saved default", async () => {
+	it("updates the same thinking hint across selector and command changes, keeping saved defaults separate", async () => {
 		const { session, mode, view, chat } = await createView();
 		mode.showThinkingSelector();
 		const selector = view.editorContainer.children[0] as unknown as {
@@ -86,13 +92,14 @@ describe("Interactive request switch indicators", () => {
 		selector.getSelectList().setSelectedIndex(session.getAvailableThinkingLevels().indexOf("high"));
 		selector.handleInput("\r");
 		expect(session.thinkingLevel).toBe("high");
+		expect(chat()).toEqual(["Thinking level: medium → high"]);
 		mode.handleThinkingCommand("low");
-		expect(chat()).toEqual([]);
+		expect(chat()).toEqual(["Thinking level: high → low"]);
 		mode.selectThinkingLevel("low", true);
 		expect(view.settingsManager.getDefaultThinkingLevel()).toBe("low");
-		expect(chat()).toEqual(["Default thinking level: low"]);
+		expect(chat()).toEqual(["Thinking level: high → low", "Default thinking level: low"]);
 		await session.prompt("go");
-		expect(chat()).toEqual(["Default thinking level: low", "Thinking level: low"]);
+		expect(chat()).toEqual(["Thinking level: low", "Default thinking level: low"]);
 	});
 
 	it("shows both changes only once, using the effective level", async () => {
@@ -100,7 +107,7 @@ describe("Interactive request switch indicators", () => {
 		await mode.cycleModel("forward");
 		mode.selectThinkingLevel("max", false);
 		expect(session.thinkingLevel).toBe("high");
-		expect(chat()).toEqual([]);
+		expect(chat()).toEqual(["Model: model-a → model-b", "Thinking level: medium → high"]);
 		await session.prompt("go");
 		await session.prompt("again");
 		const expected = ["Model: model-b", "Thinking level: high"];
@@ -117,10 +124,11 @@ describe("Interactive request switch indicators", () => {
 		else await mode.handleModelCommand(target.id);
 		expect(view.showError).not.toHaveBeenCalled();
 		expect(session.thinkingLevel).toBe("low");
-		expect(chat()).toEqual([]);
+		const modelHint = action === "reselect" ? [] : ["Model: model-a → model-b"];
+		expect(chat()).toEqual(["Thinking level: high → low", ...modelHint]);
 		await session.prompt("go");
 		expect(chat()).toEqual(
-			action === "reselect" ? ["Thinking level: low"] : ["Model: model-b", "Thinking level: low"],
+			action === "reselect" ? ["Thinking level: low"] : ["Thinking level: low", "Model: model-b"],
 		);
 	});
 
@@ -137,7 +145,9 @@ describe("Interactive request switch indicators", () => {
 	it("waits past turn_start and stream preparation, then shows only the last choice before the reply", async () => {
 		const { session, mode, chat, harness, beforeReply } = await createView();
 		await mode.handleModelCommand("model-b");
+		expect(chat()).toEqual(["Model: model-a → model-b"]);
 		await mode.handleModelCommand("model-c");
+		expect(chat()).toEqual(["Model: model-b → model-c"]);
 		const ready = Promise.withResolvers<void>();
 		const send = Promise.withResolvers<void>();
 		const stream = session.agent.streamFunction;
@@ -158,7 +168,7 @@ describe("Interactive request switch indicators", () => {
 		const prepared = chat();
 		send.resolve();
 		await prompt;
-		expect(prepared).toEqual([]);
+		expect(prepared).toEqual(["Model: model-b → model-c"]);
 		expect(atResponse).toEqual(["Model: model-c"]);
 		expect(beforeReply).toEqual([["Model: model-c"]]);
 	});
@@ -176,9 +186,13 @@ describe("Interactive request switch indicators", () => {
 		};
 		await session.prompt("first");
 		const first = ["Model: model-b", "Thinking level: high"];
-		expect(chat()).toEqual(first);
+		const pending = [`Model: model-b → ${next}`, "Thinking level: high → medium"];
+		expect(chat()).toEqual([...first, ...pending]);
 		await session.prompt("next");
-		expect(beforeReply).toEqual([first, [...first, `Model: ${next}`, "Thinking level: medium"]]);
+		expect(beforeReply).toEqual([
+			[...first, ...pending],
+			[...first, `Model: ${next}`, "Thinking level: medium"],
+		]);
 	});
 
 	it("applies a command during a response only to the next request after a tool", async () => {
@@ -197,7 +211,64 @@ describe("Interactive request switch indicators", () => {
 		]);
 		await session.prompt("go");
 		expect(levels).toEqual(["medium", "high"]);
-		expect(beforeReply).toEqual([[], ["Thinking level: high"]]);
+		expect(beforeReply).toEqual([["Thinking level: medium → high"], ["Thinking level: high"]]);
+	});
+
+	it("keeps the two latest previews through a transcript rebuild and freezes them on send", async () => {
+		const { session, mode, view, chat } = await createView();
+		await mode.handleModelCommand("model-b");
+		await mode.handleModelCommand("model-c");
+		mode.handleThinkingCommand("low");
+		mode.handleThinkingCommand("high");
+		view.chatContainer.clear();
+		mode.renderSessionEntries([]);
+		expect(chat()).toEqual(["Model: model-b → model-c", "Thinking level: low → high"]);
+		await session.prompt("go");
+		await mode.handleModelCommand("model-a");
+		view.chatContainer.invalidate();
+		expect(chat()).toEqual(["Model: model-c", "Thinking level: high", "Model: model-c → model-a"]);
+	});
+
+	it("does not let a late model_select hook overwrite the latest preview", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const { session, mode, chat } = await createView([
+			(pi) => {
+				pi.on("model_select", async ({ model }) => {
+					if (model.id !== "model-b") return;
+					entered.resolve();
+					await release.promise;
+				});
+			},
+		]);
+		const first = mode.cycleModel("forward");
+		await entered.promise;
+		const duringHook = chat();
+		await mode.handleModelCommand("model-c");
+		release.resolve();
+		await first;
+		expect(duringHook).toEqual(["Model: model-a → model-b"]);
+		expect(chat()).toEqual(["Model: model-b → model-c"]);
+		await session.prompt("go");
+		expect(chat()).toEqual(["Model: model-c"]);
+	});
+
+	it("does not keep a preview that was overridden before sending", async () => {
+		const { session, mode, chat, harness } = await createView();
+		await mode.handleModelCommand("model-b");
+		mode.handleThinkingCommand("high");
+		await session.setModel(harness.models[0]);
+		session.setThinkingLevel("medium");
+		await session.prompt("go");
+		expect(chat()).toEqual([]);
+	});
+
+	it("coalesces default confirmations across a pending preview", async () => {
+		const { mode, chat, view } = await createView();
+		mode.selectThinkingLevel("medium", true);
+		mode.selectThinkingLevel("high", true);
+		view.chatContainer.invalidate();
+		expect(chat()).toEqual(["Default thinking level: high", "Thinking level: medium → high"]);
 	});
 
 	it("does not log automatic route changes under a virtual selection", async () => {
@@ -279,7 +350,7 @@ describe("Interactive request switch indicators", () => {
 			throw new Error("local credential failure");
 		};
 		await session.prompt("first");
-		expect(chat()).toEqual([]);
+		expect(chat()).toEqual(["Model: model-a → model-b"]);
 		session.agent.getApiKey = getApiKey;
 		await session.prompt("again");
 		expect(chat()).toEqual(["Model: model-b"]);
