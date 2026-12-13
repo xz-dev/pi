@@ -3423,6 +3423,29 @@ describe("Editor component", () => {
 				assert.deepEqual(submitted, ["/model"]);
 			});
 
+			it("closes a stale argument menu when the cursor left its token", async () => {
+				const editor = await openModelCommandMenu();
+				const submitted: string[] = [];
+				editor.onSubmit = (text) => submitted.push(text);
+				editor.handleInput("\t");
+				editor.handleInput("\t");
+				await flushAutocomplete();
+				editor.handleInput("s");
+				await flushAutocomplete();
+				assert.equal(editor.getText(), "/model s");
+				assert.equal(editor.isShowingAutocomplete(), true);
+
+				for (let i = 0; i < 5; i++) editor.handleInput("\x1b[D");
+				assert.deepEqual(editor.getCursor(), { line: 0, col: 3 });
+				editor.handleInput("\r");
+				await flushAutocomplete();
+				const menuAfterFirstEnter = editor.isShowingAutocomplete();
+				editor.handleInput("\r");
+
+				assert.deepEqual(submitted, ["/model s"]);
+				assert.equal(menuAfterFirstEnter, false);
+			});
+
 			// Regressions for #5593 and #7479.
 			for (const [trigger, keys, draft] of [
 				["Space after dismissing the command menu", ["\x1b", " "], "/model "],
