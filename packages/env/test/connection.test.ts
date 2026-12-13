@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -234,13 +234,20 @@ describe("Connection close", () => {
 			const connection = connect(`
 const { writeFileSync } = require("node:fs");
 process.on("SIGTERM", () => setTimeout(() => { writeFileSync(${JSON.stringify(exited)}, ""); process.exit(0); }, 300));
-writeFileSync(${JSON.stringify(started)}, "");
+writeFileSync(${JSON.stringify(started)}, String(process.pid));
 setInterval(() => {}, 1000);
 `);
 			const starting = connection.info().catch((error: unknown) => error);
-			while (!existsSync(started)) await new Promise((resolve) => setTimeout(resolve, 10));
+			let pid = 0;
+			while (!pid) {
+				await new Promise((resolve) => setTimeout(resolve, 10));
+				pid = existsSync(started) ? Number(readFileSync(started, "utf8")) : 0;
+			}
 			await connection.close();
-			expect(existsSync(exited)).toBe(true);
+			// Windows has no SIGTERM: the daemon is terminated outright and its handler never runs.
+			// What close promises on every platform is that the process is gone when it resolves.
+			if (process.platform !== "win32") expect(existsSync(exited)).toBe(true);
+			expect(() => process.kill(pid, 0)).toThrow();
 			expect((await starting) instanceof RemoteError).toBe(true);
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
