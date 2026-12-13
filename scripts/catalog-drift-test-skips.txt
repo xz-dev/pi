@@ -1,0 +1,7 @@
+# Non-catalog exception. Retired provider fixtures belong in the scoped AI
+# Vitest filter (scripts/catalog-drift.mjs), never in this global title list.
+# durable/tools-images: Photon WASM image re-encode exceeds the 5s test timeout
+# under the publish workflow's validate-source runner load (passes locally in
+# ~1s and in the standard test suite); pre-existing since upstream 42a3497d0,
+# publish run 38048252139.
+re-encodes a PNG too large for the byte limit as JPEG at its size, and shrinks it when that is not enough
