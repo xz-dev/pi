@@ -26,7 +26,11 @@ Keep `auth.json` and any credential commands private. Project settings and exten
 
 ## Select a model
 
-Run `/model` to search available models. The picker shows models whose providers have usable authentication. Press `Ctrl+S` on a model to save it as the default for new sessions.
+Run `/model` or press `Ctrl+L` to search available models. The picker shows models whose providers have usable authentication. Press `Ctrl+S` on a model to save it as the default for new sessions.
+
+In `/model` or `/scoped-models`, press `Ctrl+R` to refresh after a successful check or retry after a failure, even if the list is empty. Pi reloads `models.json` and asks providers to check for updates even when the cache is fresh. With `PI_OFFLINE` set, Pi uses only local configuration and cached catalogs.
+
+You can keep searching and browsing during a refresh. Pi ignores repeated refresh presses until the current check finishes and keeps unsaved changes in `/scoped-models`. To change the shortcut, bind [`app.models.refresh`](keybindings.md#models-and-thinking).
 
 Run `/thinking` to select the thinking level for the current model. Press `Ctrl+S` there to save the startup level. Pi limits the choices to levels supported by the selected model.
 
