@@ -246,7 +246,7 @@ interface PackageManagerOptions {
 	builtinExtensions?: string[];
 }
 
-type SourceScope = "user" | "project" | "temporary";
+export type SourceScope = "user" | "project" | "temporary";
 
 type NpmSource = {
 	type: "npm";
@@ -2692,7 +2692,7 @@ export class DefaultPackageManager implements PackageManager {
 	 * For git packages, uses normalized host/path to ensure SSH and HTTPS URLs
 	 * for the same repository are treated as identical.
 	 */
-	private getPackageIdentity(source: string, scope?: SourceScope): string {
+	getPackageIdentity(source: string, scope?: SourceScope): string {
 		const parsed = this.parseSource(source);
 		if (parsed.type === "npm") {
 			return `npm:${parsed.name}`;
