@@ -4,6 +4,10 @@ set -euo pipefail
 # Isolate user resources, credentials, temporary files, and tool configuration.
 temp_parent="${TMPDIR:-/tmp}"
 temp_parent="${temp_parent%/}"
+# Canonicalize the temp root: on macOS /var symlinks to /private/var, the product resolves
+# the real path of the directories it creates, and tests build expectations from TMPDIR
+# verbatim — the two sides only agree when the root is canonical from the start.
+temp_parent="$(cd "$temp_parent" && pwd -P)"
 test_root="$(mktemp -d "$temp_parent/pi-test.XXXXXX")"
 git_askpass="$(type -P false)"
 readonly temp_parent test_root git_askpass
@@ -83,7 +87,41 @@ for name in CI GITHUB_ACTIONS; do
 	[[ -z "$value" ]] || test_env+=("$name=$value")
 done
 
-# Arguments replace the command run in the isolated environment (CI runs one suite: scripts/test-suite.sh <suite>).
-[[ $# -gt 0 ]] || set -- npm test
+# Downstream: vitest skips names in scripts/catalog-drift-test-skips.txt.
+# CI passes `scripts/test-suite.sh <suite>` (upstream's entry). That command is run here so the
+# skip applies on Linux and macOS. PI_TEST_WORKSPACE_GROUP is the upstream-sync grouping.
+skip_pattern="$(node scripts/catalog-drift-test-pattern.mjs)"
 echo "Running tests without API keys in isolated home: $test_root/home"
-env -i "${test_env[@]}" "$@"
+if [[ "${1-}" == scripts/test-suite.sh && $# -eq 2 ]]; then
+	suite="$2"
+	if [[ "$suite" != other ]]; then
+		exec env -i "${test_env[@]}" npm run test --workspace "packages/$suite" -- --testNamePattern="$skip_pattern"
+	fi
+	args=()
+	for dir in packages/*/; do
+		case "$dir" in packages/coding-agent/ | packages/durable/ | packages/chord/) continue ;; esac
+		args+=(--workspace "${dir%/}")
+	done
+	env -i "${test_env[@]}" npm run test:scripts
+	exec env -i "${test_env[@]}" npm run test --if-present "${args[@]}" -- --testNamePattern="$skip_pattern"
+fi
+if [[ $# -gt 0 ]]; then
+	exec env -i "${test_env[@]}" "$@"
+fi
+workspace_args=(--workspaces)
+case "${PI_TEST_WORKSPACE_GROUP-}" in
+	"") ;;
+	coding-agent|durable|chord) workspace_args=(--workspace "packages/$PI_TEST_WORKSPACE_GROUP") ;;
+	other)
+		workspace_args=()
+		for dir in packages/*/; do
+			case "$dir" in packages/coding-agent/|packages/durable/|packages/chord/) continue ;; esac
+			workspace_args+=(--workspace "${dir%/}")
+		done
+		;;
+	*) echo "Unknown test workspace group: $PI_TEST_WORKSPACE_GROUP" >&2; exit 1 ;;
+esac
+if [[ -z "${PI_TEST_WORKSPACE_GROUP-}" || "$PI_TEST_WORKSPACE_GROUP" == other ]]; then
+	env -i "${test_env[@]}" npm run test:scripts
+fi
+exec env -i "${test_env[@]}" npm run test "${workspace_args[@]}" --if-present -- --testNamePattern="$skip_pattern"
