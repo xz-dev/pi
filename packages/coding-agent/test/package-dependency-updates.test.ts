@@ -1168,11 +1168,7 @@ console.log(process.env.PI_TEST_GIT_PAYLOAD === "1" ? createRequire(realpathSync
 							["config", "--file", gitConfig, "--unset-all", `url.${pathToFileURL(utils!).href}.insteadOf`],
 							work,
 						);
-						await runFixtureCommand(
-							"git",
-							["config", "--file", gitConfig, "core.sshCommand", `${process.execPath} ${JSON.stringify(ssh)}`],
-							work,
-						);
+						vi.stubEnv("GIT_SSH_COMMAND", `${JSON.stringify(process.execPath)} ${JSON.stringify(ssh)}`);
 						vi.stubEnv("GIT_TRACE", trace);
 						await expect(pm.checkForAvailableUpdates()).rejects.toThrow(
 							"Native Git authentication lookup failed",
