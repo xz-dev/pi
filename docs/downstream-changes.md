@@ -337,6 +337,9 @@ Extension tooling, skills, and subprocess environment.
 
 Patches with no direct user-facing surface: test stability, fork CI plumbing, benchmark bounds.
 
+- Preserve `BUN_BE_BUN=1` for child processes that query package metadata using the standalone executable. Apply the same noninteractive Git and SSH settings as upstream `f083a529f3` after merging the child environment.
+  - Patch branch: [`patch/embedded-bun-capture-env`](https://github.com/xz-dev/pi/tree/patch/embedded-bun-capture-env)
+
 - Bind the offline Radius test credential to the default gateway. Upstream `a777bd5ff2` requires the issuing gateway before importing a credential's cached catalog. Retire this test-only patch once the upstream fixture records its gateway.
   - Patch branch: [`patch/radius-credential-gateway-fixture`](https://github.com/xz-dev/pi/tree/patch/radius-credential-gateway-fixture)
 
