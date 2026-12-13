@@ -77,15 +77,41 @@ Use `!!` when you want to run a command without sending its output to the model.
 
 ## Manage long-running tool calls
 
-Long AI tool calls can detach from the conversation according to `backgroundToolCalls` rules in [Settings](settings.md#tools). The detached call returns a background task ID in place of its result, and the work continues under its original timeout.
+Use `long_turn` only if the target tool may run in the background, you need the call to run asynchronously, and you expect it to take more than 1 minute. Otherwise call the tool directly. Pass its registered name and original arguments; `long_turn` returns a session task ID immediately. This works for callable built-in, extension, SDK, and direct MCP tools. For shell tools, keep the command in the foreground of its shell; do not append `&`.
 
-Once a call detaches, Pi adds the `tool_task` tool to the model's tools for the rest of the session:
+Default budget, then an explicit budget:
 
-- `list` and `info` inspect managed executions.
-- `wait` returns the final output. `timeoutSeconds` is required, greater than 0, and at most 1800. Repeated waits return the cached outcome without re-running the tool.
-- `cancel` requests cancellation through the tool call's abort signal. It does not prove that a tool ignoring the signal has stopped.
+```json
+{"func_data":{"name":"bash","arguments":{"command":"npm run build"}}}
+```
 
-Escape does not cancel a detached execution; use `tool_task cancel`. Completion notifications carry task metadata only; raw output comes from `tool_task wait`. Executions survive `/reload`; `/new`, `/resume`, `/fork`, and shutdown cancel the executions owned by the replaced session. `--tools` is a strict allowlist, so include `tool_task` there to keep management controls. User-entered `!` and `!!` commands never become managed executions.
+```json
+{"running_time_sec":1200,"func_data":{"name":"bash","arguments":{"command":"npm run build"}}}
+```
+
+The default budget is 600 seconds. Start and renewal accept 1–3600 seconds per lease. Sleep does not consume the budget. Renewal replaces the remaining budget without restarting the tool. The target tool's own timeout, if any, remains a separate execution limit.
+
+Pi exposes `tool_task` as soon as a task starts. Example arguments (replace `<id>` with the returned task ID):
+
+| Action | Arguments |
+| --- | --- |
+| List running tasks, including those awaiting renewal or still stopping | `{"action":"list","status":"running"}` |
+| Inspect a task | `{"action":"info","id":"<id>"}` |
+| Renew a long-turn task | `{"action":"renew","id":"<id>","running_time_sec":600}` |
+| Cancel | `{"action":"cancel","id":"<id>"}` |
+| Retrieve retained output | `{"action":"wait","id":"<id>","timeoutSeconds":1}` |
+
+Plain `list` also shows retained terminal records. Listings distinguish `long_turn` from `ordinary` managed executions. `wait` takes a positive `timeoutSeconds` of at most 1800; it does not change the runtime budget, and repeated calls return the cached outcome without rerunning. If the budget expires while waiting, `wait` returns early so the agent can act on the expiry notice.
+
+At expiry, Pi sends one notice asking the agent to renew immediately or cancel. The round that actually sees the notice is round one. Renewal through round ten is accepted; only entering round eleven without renewal silently requests cancellation. Idle time does not use rounds. `info` and `wait` remain available after automatic cancellation.
+
+Ordinary AI tool calls can also move to the background after the foreground wait threshold. Direct calls and `long_turn` use the same [background policy](settings.md#tools). A foreground-only tool stays in the foreground even past the threshold; wrapping it in `long_turn` fails before the target starts. Manual `tool_task cancel` waits for the native cleanup result on process-owned tasks and reports its scope or `unconfirmed`; other tools still report the cancellation request only. Tool task IDs are not the process tree IDs used by [process ownership tools](../../../docs/process-ownership.md#process-tools).
+
+In the interactive UI, `Working(SSE) | 2 tasks / 1 long-turn task` shows two ordinary background tasks and one long-turn task. After the foreground run ends, `Working | 1 long-turn task` stays visible while the remaining task is active; you can still send new messages.
+
+Run `/tool_call_tasks` to list active tasks in the current session, including tasks waiting for renewal or still stopping. Run `/tool_call_tasks inactive` to list retained tasks that have ended. After completing the command name, press `Tab` again to see the `inactive` option. Neither query invokes the model or changes a task's lease.
+
+Escape does not cancel a detached execution. Executions survive `/reload`; `/new`, `/resume`, `/fork`, and shutdown cancel the replaced session's tasks. An explicit `--tools` allowlist must include the target tool, `long_turn`, and `tool_task` to use all three. User-entered `!` and `!!` commands do not become managed executions.
 
 ## Copy, export, or share results
 
