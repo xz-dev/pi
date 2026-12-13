@@ -13,8 +13,7 @@ import { clearExtensionCache, loadExtensions } from "../src/core/extensions/load
 import { isNativeAddonProbe } from "../src/core/extensions/node-fallback-bun-plugin.ts";
 
 const bunBinary = join(process.env.HOME ?? "", ".bun", "bin", "bun");
-const bunAvailable =
-	existsSync(bunBinary) || spawnSync("bun", ["--version"], { encoding: "utf8" }).status === 0;
+const bunAvailable = existsSync(bunBinary) || spawnSync("bun", ["--version"], { encoding: "utf8" }).status === 0;
 const directories: string[] = [];
 const previousLoader = process.env.PI_EXTENSION_LOADER;
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
