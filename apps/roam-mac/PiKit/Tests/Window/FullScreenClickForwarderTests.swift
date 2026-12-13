@@ -44,7 +44,7 @@ extension OnScreen {
 
 		/// Both windows over the same screen rectangle, the bar's on screen, its button half faded in.
 		private func forwarding(_ body: (PageWindow, BarWindow, FullScreenClickForwarder) throws -> Void) throws {
-			let frame = CGRect(origin: .zero, size: viewport)
+			let frame = CGRect(origin: CGPoint(x: 43, y: 65), size: viewport)
 			let page = PageWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
 			let bar = BarWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
 			let button = NSButton(frame: CGRect(x: 58, y: viewport.height - 33, width: 14, height: 14))
@@ -84,7 +84,9 @@ extension OnScreen {
 			event.setIntegerValueField(.mouseEventButtonNumber, value: button)
 			event.setDoubleValueField(.mouseEventDeltaX, value: delta.dx)
 			event.setDoubleValueField(.mouseEventDeltaY, value: delta.dy)
-			forwarder.handle(try #require(NSEvent(cgEvent: event))).map(window.sendEvent)
+			let mouse = try #require(NSEvent.synthesized(event, at: local(point)))
+			try #require(mouse.locationInWindow == local(point))
+			forwarder.handle(mouse).map(window.sendEvent)
 		}
 
 		/// A trackpad's scroll at `point` of the page's viewport in `window`, as the forwarder's monitor sees it: shift
@@ -105,7 +107,9 @@ extension OnScreen {
 			scroll.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(CGScrollPhase.changed.rawValue))
 			scroll.setIntegerValueField(
 				.scrollWheelEventMomentumPhase, value: Int64(CGMomentumScrollPhase.continuous.rawValue))
-			forwarder.handle(try #require(NSEvent(cgEvent: scroll))).map(window.sendEvent)
+			let wheel = try #require(NSEvent.synthesized(scroll, at: local(point)))
+			try #require(wheel.locationInWindow == local(point))
+			forwarder.handle(wheel).map(window.sendEvent)
 		}
 
 		@Test func aPressOrAScrollOnAFadingWindowButtonStaysTheButtonsAtAnyOpacity() throws {
@@ -141,6 +145,8 @@ extension OnScreen {
 				let got = page.received
 				#expect(got.map(\.type) == [.scrollWheel, .otherMouseDown, .otherMouseDragged, .otherMouseUp])
 				#expect(got.allSatisfy { $0.window === page && $0.locationInWindow == local(onPage) })
+				let screen = page.convertPoint(toScreen: local(onPage))
+				#expect(got.allSatisfy { $0.cgEvent?.unflippedLocation == screen })
 				let scrolled = try #require(got.first)
 				#expect(scrolled.scrollingDeltaY == -7)
 				#expect(scrolled.cgEvent?.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2) == 1.25)
