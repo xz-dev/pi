@@ -337,6 +337,9 @@ Extension tooling, skills, and subprocess environment.
 
 Patches with no direct user-facing surface: test stability, fork CI plumbing, benchmark bounds.
 
+- Bind the offline Radius test credential to the default gateway. Upstream `a777bd5ff2` requires the issuing gateway before importing a credential's cached catalog. Retire this test-only patch once the upstream fixture records its gateway.
+  - Patch branch: [`patch/radius-credential-gateway-fixture`](https://github.com/xz-dev/pi/tree/patch/radius-credential-gateway-fixture)
+
 - The llama.cpp chat-completions mock answers a compressed probe with HTTP 400 and checks the original JSON the client resends. The assertions on that body are unchanged.
   - Patch branch: [`patch/llama-compression-probe`](https://github.com/xz-dev/pi/tree/patch/llama-compression-probe)
 
