@@ -7,23 +7,38 @@ import Testing
 
 @testable import PiKit
 
+/// Waits for cleanup in the same task on every exit, including cancellation (async `defer` requires Swift 6.4).
+func withAsyncCleanup<T>(_ cleanup: () async -> Void, _ body: () async throws -> T) async rethrows -> T {
+	let result: T
+	do {
+		result = try await body()
+	} catch {
+		await cleanup()
+		throw error
+	}
+	await cleanup()
+	return result
+}
+
 @Suite(.timeLimit(.minutes(1))) struct RelaunchTests {
 	@Test func `The relaunch opens the app once the given process ended, from a session of its own`() async throws {
 		let folder = try temporaryDirectory()
 		defer { try? FileManager.default.removeItem(at: folder) }
 		let standIn = try StandInApp(in: folder)
-		defer { await standIn.end() }
-		let waitedFor = try WaitedFor()
-		defer { waitedFor.end() }
-		let relaunched = try await Relaunch.arrange(standIn.app, ejecting: nil, after: waitedFor.pid)
-		let shell = await RelaunchShell(relaunched)
-		defer { await shell.end() }
-		#expect(getsid(shell.pid) == shell.pid, "it leads a session of its own")
-		try await shell.waits()
-		#expect(!standIn.opened, "nothing opened while the process runs")
-		waitedFor.end()
-		try await shell.ended()
-		try await until("the app's marker, which it writes as it starts") { standIn.opened }
+		try await withAsyncCleanup(standIn.end) {
+			let waitedFor = try WaitedFor()
+			defer { waitedFor.end() }
+			let relaunched = try await Relaunch.arrange(standIn.app, ejecting: nil, after: waitedFor.pid)
+			let shell = await RelaunchShell(relaunched)
+			try await withAsyncCleanup(shell.end) {
+				#expect(getsid(shell.pid) == shell.pid, "it leads a session of its own")
+				try await shell.waits()
+				#expect(!standIn.opened, "nothing opened while the process runs")
+				waitedFor.end()
+				try await shell.ended()
+				try await until("the app's marker, which it writes as it starts") { standIn.opened }
+			}
+		}
 	}
 }
 
@@ -34,20 +49,23 @@ import Testing
 	@Test func `The relaunch ejects the disk image once the process it waits for has ended`() async throws {
 		let folder = try temporaryDirectory()
 		let volume = DiskImage(in: folder)
-		defer { await volume.detach { try? FileManager.default.removeItem(at: folder) } }
-		try await volume.attach()
-		let waitedFor = try WaitedFor()
-		defer { waitedFor.end() }
-		// No app there: `open` fails and starts nothing, and the eject follows all the same.
-		let app = folder.appending(path: "Missing.app", directoryHint: .isDirectory)
-		let relaunched = try await Relaunch.arrange(app, ejecting: volume.mount, after: waitedFor.pid)
-		let shell = await RelaunchShell(relaunched)
-		defer { await shell.end() }
-		try await shell.waits()
-		#expect(volume.isAttached, "attached while the process runs")
-		waitedFor.end()
-		try await shell.ended()
-		#expect(!volume.isAttached)
+		let detach = { await volume.detach { try? FileManager.default.removeItem(at: folder) } }
+		try await withAsyncCleanup(detach) {
+			try await volume.attach()
+			let waitedFor = try WaitedFor()
+			defer { waitedFor.end() }
+			// No app there: `open` fails and starts nothing, and the eject follows all the same.
+			let app = folder.appending(path: "Missing.app", directoryHint: .isDirectory)
+			let relaunched = try await Relaunch.arrange(app, ejecting: volume.mount, after: waitedFor.pid)
+			let shell = await RelaunchShell(relaunched)
+			try await withAsyncCleanup(shell.end) {
+				try await shell.waits()
+				#expect(volume.isAttached, "attached while the process runs")
+				waitedFor.end()
+				try await shell.ended()
+				#expect(!volume.isAttached)
+			}
+		}
 	}
 
 	@Test func `Past its limit the relaunch neither opens the app nor ejects while the given process runs`()
@@ -55,20 +73,24 @@ import Testing
 	{
 		let folder = try temporaryDirectory()
 		let volume = DiskImage(in: folder)
-		defer { await volume.detach { try? FileManager.default.removeItem(at: folder) } }
-		try await volume.attach()
-		let standIn = try StandInApp(in: folder)
-		defer { await standIn.end() }
-		let waitedFor = try WaitedFor()
-		defer { waitedFor.end() }
-		let relaunched = try await Relaunch.arrange(
-			standIn.app, ejecting: volume.mount, after: waitedFor.pid, waitingAtMost: .milliseconds(400))
-		let shell = await RelaunchShell(relaunched)
-		defer { await shell.end() }
-		try await shell.ended()
-		// `open` returns once the app is launched: the shell's end is late enough to look for it.
-		#expect(try await pids(["-f", standIn.name]).isEmpty, "nothing launched")
-		#expect(volume.isAttached)
+		let detach = { await volume.detach { try? FileManager.default.removeItem(at: folder) } }
+		try await withAsyncCleanup(detach) {
+			try await volume.attach()
+			let standIn = try StandInApp(in: folder)
+			try await withAsyncCleanup(standIn.end) {
+				let waitedFor = try WaitedFor()
+				defer { waitedFor.end() }
+				let relaunched = try await Relaunch.arrange(
+					standIn.app, ejecting: volume.mount, after: waitedFor.pid, waitingAtMost: .milliseconds(400))
+				let shell = await RelaunchShell(relaunched)
+				try await withAsyncCleanup(shell.end) {
+					try await shell.ended()
+					// `open` returns once the app is launched: the shell's end is late enough to look for it.
+					#expect(try await pids(["-f", standIn.name]).isEmpty, "nothing launched")
+					#expect(volume.isAttached)
+				}
+			}
+		}
 	}
 }
 
