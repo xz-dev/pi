@@ -62,7 +62,7 @@ Features:
 - Quieter startup screen
 - [Refresh model catalogs](docs/downstream-changes.md#models-and-providers) with `Ctrl+R` in `/model` or `/scoped-models`, or from the CLI with `pi --list-models --refresh`
 - Per-model thinking level picker, sorted and preselected
-- [Model and thinking switch hints](docs/downstream-changes.md#model-and-thinking-switches) (only when a chat request uses the change)
+- [Model and thinking switch hints](docs/downstream-changes.md#model-and-thinking-switches) (preview the latest switch, then show the value used)
 - Per-skill automatic invocation controls; manual `/skill:<name>` stays available
 - Detect slow extensions (opt-in)
 - Clean old binary backups in the install directory (`pi update --clean`)
