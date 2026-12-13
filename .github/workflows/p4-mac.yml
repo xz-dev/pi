@@ -2,7 +2,10 @@
 # signs it with Developer ID, notarizes it, checks it as Gatekeeper does (ERNDL-1089) and publishes it to its update
 # channel on dl.earendil.com, which installed apps update from through Sparkle (ERNDL-1384).
 #
-# Two paths (the automatic triggers are paused for now: see `on:`):
+# xz-dev/pi validates main against its push CI, then runs test, build and ad hoc smoke only.
+# Developer ID signing, notarization and channel publication belong to the upstream distributor.
+#
+# Upstream paths (the automatic triggers are paused for now: see `on:`):
 #   unsigned  pull requests, pushes to main (both path-filtered), a dispatch from a branch other than main: test,
 #             build, and the app signed ad hoc and smoke-tested. No environment, no secret.
 #   signed    the nightly schedule and a dispatch on main: test and build, then the app is signed, notarized and
@@ -71,11 +74,11 @@ on:
   workflow_dispatch:
     inputs:
       sha:
-        description: "Full commit SHA to sign, on main and passed by CI (default: the newest such commit)"
+        description: "Full main commit SHA to validate (default: newest passing push CI)"
         required: false
         type: string
       channel:
-        description: "The update channel to publish to (test: to try the publishing and an update before nightly)"
+        description: "Upstream update channel (ignored on xz-dev/pi, which only validates builds)"
         required: true
         type: choice
         options: [nightly, test]
@@ -171,6 +174,15 @@ jobs:
           fi
           sha="$(gh api "$runs" --jq '.workflow_runs[0].head_sha // empty')"
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No commit ${INPUT_SHA:-on main} whose CI succeeded on main"; exit 1; }
+          if [ "$GITHUB_REPOSITORY" = xz-dev/pi ]; then
+            echo "::notice::Validating $sha with ad hoc smoke only; no Developer ID signing, notarization or publication"
+            {
+              echo "build=true"
+              echo "signed=false"
+              echo "sha=$sha"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           channel="${INPUT_CHANNEL:-nightly}"
           [[ "$channel" =~ ^(nightly|test)$ ]] || { echo "::error::No channel $channel"; exit 1; }
           state="$(apps/p4-mac/scripts/channel.sh "$DL_APP/$channel" "$sha")"
