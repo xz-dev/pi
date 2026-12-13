@@ -62,6 +62,9 @@ export const SETTINGS_DEFAULTS = {
 		mode: "on",
 		inlineBudget: 0,
 	},
+	models: {
+		refreshTimeoutMs: 60_000,
+	},
 	cacheWarming: "idle",
 	tuiMode: "fullscreen",
 	fullscreenExitOutput: "transcript",
