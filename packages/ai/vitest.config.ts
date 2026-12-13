@@ -1,9 +1,11 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
+import { catalogDrift } from "../../scripts/catalog-drift.mjs";
 
 const telemetrySrcIndex = fileURLToPath(new URL("../telemetry/src/index.ts", import.meta.url));
 
 export default defineConfig({
+	plugins: process.env.CI === "true" ? [catalogDrift()] : [],
 	test: {
 		globals: true,
 		environment: "node",
