@@ -301,11 +301,14 @@ import Testing
 	@Test func anAppOnAMountedDiskImageIsOnAReadOnlyVolumeTheDiskImageToEject() async throws {
 		let fixture = try AppLocationTests.Fixture()
 		let volume = DiskImage(in: fixture.folder, of: fixture.app.deletingLastPathComponent())
-		defer { await volume.detach(then: fixture.done) }
-		try await volume.attach()
-		let mounted = volume.mount.appending(path: fixture.name, directoryHint: .isDirectory)
-		#expect(AppLocation.isReadOnly(mounted))
-		#expect(AppLocation.diskImage(of: mounted)?.standardizedFileURL.path == volume.mount.standardizedFileURL.path)
+		let detach = { await volume.detach(then: fixture.done) }
+		try await withAsyncCleanup(detach) {
+			try await volume.attach()
+			let mounted = volume.mount.appending(path: fixture.name, directoryHint: .isDirectory)
+			#expect(AppLocation.isReadOnly(mounted))
+			#expect(
+				AppLocation.diskImage(of: mounted)?.standardizedFileURL.path == volume.mount.standardizedFileURL.path)
+		}
 	}
 
 	@Test func `A translocated app is on a read-only volume that is no disk image to eject`() async throws {
@@ -314,10 +317,12 @@ import Testing
 		let translocation = fixture.folder.appending(path: "AppTranslocation", directoryHint: .isDirectory)
 		try FileManager.default.createDirectory(at: translocation, withIntermediateDirectories: true)
 		let volume = DiskImage(in: translocation, of: fixture.app.deletingLastPathComponent())
-		defer { await volume.detach(then: fixture.done) }
-		try await volume.attach()
-		let mounted = volume.mount.appending(path: fixture.name, directoryHint: .isDirectory)
-		try #require(AppLocation.isReadOnly(mounted))
-		#expect(AppLocation.diskImage(of: mounted) == nil)
+		let detach = { await volume.detach(then: fixture.done) }
+		try await withAsyncCleanup(detach) {
+			try await volume.attach()
+			let mounted = volume.mount.appending(path: fixture.name, directoryHint: .isDirectory)
+			try #require(AppLocation.isReadOnly(mounted))
+			#expect(AppLocation.diskImage(of: mounted) == nil)
+		}
 	}
 }
