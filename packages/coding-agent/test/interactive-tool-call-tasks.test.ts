@@ -65,6 +65,9 @@ async function setup(options?: Parameters<typeof createHarness>[0]) {
 			return chat.render(120).join("\n");
 		},
 		registry: harness.session.agent.managedExecutions,
+		async submit(text: string) {
+			await (Reflect.get(mode, "promptWithPendingDisplay") as (text: string) => Promise<void>).call(mode, text);
+		},
 		async replace(session: typeof harness.session) {
 			beforeInvalidate();
 			runtime.session = session;
@@ -193,6 +196,124 @@ describe("interactive managed tasks", () => {
 		}
 	});
 
+	it("keeps the terminal submission visible while another run completes inside an input hook", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const ui = await setup({
+			extensionFactories: [
+				(pi) => {
+					pi.on("input", async ({ text }) => {
+						if (text === "terminal draft") {
+							entered.resolve();
+							await release.promise;
+						}
+					});
+				},
+			],
+		});
+		ui.harness.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+		let run: Promise<void> | undefined;
+		try {
+			await ui.mode.init();
+			run = ui.submit("terminal draft");
+			await entered.promise;
+			await ui.harness.session.sendUserMessage("separate request");
+			await ui.terminal.waitForRender();
+			expect(ui.terminal.getViewport().join("\n")).toContain("Processing: terminal draft");
+			expect(ui.status()?.renderInBorder(110)).toContain("Working(pre-process)");
+			release.resolve();
+			await run;
+			expect(ui.chat().match(/terminal draft/g)).toHaveLength(1);
+			expect(ui.status()).toBeUndefined();
+		} finally {
+			release.resolve();
+			await run;
+			ui.cleanup();
+		}
+	});
+
+	it("replaces the retry countdown when the next turn begins", async () => {
+		const ui = await setup();
+		try {
+			await ui.mode.init();
+			await ui.event({ type: "auto_retry_start", attempt: 1, maxAttempts: 2, delayMs: 5000, errorMessage: "retry" });
+			expect(ui.status()?.kind).toBe("retry");
+			await ui.event({ type: "agent_start" });
+			await ui.event({ type: "turn_start" });
+			expect(ui.status()?.kind).toBe("working");
+		} finally {
+			ui.cleanup();
+		}
+	});
+
+	it("expands the dock without submitting or dequeuing messages", async () => {
+		const ui = await setup();
+		const pending = Promise.withResolvers<void>();
+		try {
+			await ui.mode.init();
+			const { session, sessionManager, faux } = ui.harness;
+			await session.steer("draft\nsecond line", undefined, { source: "interactive" });
+			await session.followUp("external\nmore context", undefined, { source: "sdk" });
+			const queued = session.getQueuedInputs();
+			const entries = sessionManager.getEntries().length;
+			vi.spyOn(session, "prompt").mockReturnValueOnce(pending.promise);
+			const body = Array.from({ length: 40 }, (_, i) => `line ${i}`).join("\n");
+			const submission = ui.submit(`current\n${body}`);
+			await ui.terminal.waitForRender();
+			ui.terminal.sendInput("\x0f");
+			await ui.terminal.waitForRender();
+			const frame = ui.terminal.getScrollBuffer().join("\n");
+			expect(frame).toContain("Processing: current");
+			expect(frame).toContain("line 39");
+			expect(ui.terminal.getViewport().join("\n")).not.toContain("Processing: current");
+			expect(frame).toContain("Steering: draft");
+			expect(frame).toContain("second line");
+			expect(frame).toContain("Follow-up: [SDK] external");
+			expect(frame).toContain("more context");
+			expect(session.getQueuedInputs()).toEqual(queued);
+			expect(sessionManager.getEntries()).toHaveLength(entries);
+			expect(faux.state.callCount).toBe(0);
+			(Reflect.get(ui.mode, "handleDequeue") as () => void).call(ui.mode);
+			expect(ui.editor().getText()).toBe("draft\nsecond line");
+			expect(session.getQueuedInputs()).toEqual({ steering: [], followUp: queued.followUp });
+			pending.resolve();
+			await submission;
+		} finally {
+			pending.resolve();
+			ui.cleanup();
+		}
+	});
+
+	it("does not let an old submission clear a replacement session's preview", async () => {
+		const ui = await setup();
+		const replacement = await createHarness({ settings: { theme: "dark", quietStartup: true } });
+		const oldInput = Promise.withResolvers<void>();
+		const newInput = Promise.withResolvers<void>();
+		try {
+			await ui.mode.init();
+			vi.spyOn(ui.harness.session, "prompt").mockReturnValueOnce(oldInput.promise);
+			const first = ui.submit("old input");
+			await ui.replace(replacement.session);
+			vi.spyOn(replacement.session, "prompt").mockReturnValueOnce(newInput.promise);
+			const second = ui.submit("new input");
+			oldInput.resolve();
+			await first;
+			await ui.terminal.waitForRender();
+			const frame = ui.terminal.getViewport().join("\n");
+			expect(frame).not.toContain("old input");
+			expect(frame).toContain("Processing: new input");
+			expect(frame).toContain("Working(pre-process)");
+			newInput.resolve();
+			await second;
+			expect(ui.status()).toBeUndefined();
+		} finally {
+			oldInput.resolve();
+			newInput.resolve();
+			ui.cleanup();
+			replacement.cleanup();
+		}
+	});
+
 	it("lists only the selected task states locally, without changing the lease", async () => {
 		const ui = await setup();
 		try {
@@ -281,6 +402,10 @@ describe("interactive managed tasks", () => {
 		try {
 			await ui.mode.init();
 			const task = registerTask(ui.registry, "ordinary");
+			const pending = Promise.withResolvers<void>();
+			vi.spyOn(ui.harness.session, "prompt").mockReturnValueOnce(pending.promise);
+			const submission = ui.submit("preparing");
+			expect(ui.status()?.renderInBorder(110)).toContain("Working(pre-process) | 1 task");
 			expect(Reflect.get(ui.mode, "activeWorkingIndicatorEmbedded")).toBe(false);
 			extensionUI?.setWorkingMessage("Custom progress");
 			expect(ui.status()?.renderInBorder(110)).toContain("Custom progress");
@@ -289,13 +414,13 @@ describe("interactive managed tasks", () => {
 			expect(ui.status()).toBeUndefined();
 			extensionUI?.setWorkingMessage();
 			extensionUI?.setWorkingVisible(true);
-			expect(ui.status()?.renderInBorder(110)).toContain("Working | 1 task");
+			expect(ui.status()?.renderInBorder(110)).toContain("Working(pre-process) | 1 task");
 			await ui.event({ type: "auto_retry_start", attempt: 1, maxAttempts: 2, delayMs: 5000, errorMessage: "retry" });
 			expect(ui.status()?.kind).toBe("retry");
 			const longTurn = registerTask(ui.registry, "long_turn");
 			expect(ui.status()?.kind).toBe("retry");
 			await ui.event({ type: "auto_retry_end", attempt: 1, success: true });
-			expect(ui.status()?.renderInBorder(110)).toContain("Working | 1 task / 1 long-turn task");
+			expect(ui.status()?.renderInBorder(110)).toContain("Working(pre-process) | 1 task / 1 long-turn task");
 			await ui.event({ type: "compaction_start", reason: "manual" });
 			expect(ui.status()?.kind).toBe("compaction");
 			await task.finish();
@@ -306,8 +431,12 @@ describe("interactive managed tasks", () => {
 				aborted: true,
 				willRetry: false,
 			});
+			expect(ui.status()?.renderInBorder(110)).toContain("Working(pre-process) | 1 long-turn task");
+			pending.reject(new Error("preflight failed"));
+			await expect(submission).rejects.toThrow("preflight failed");
 			expect(ui.status()?.renderInBorder(110)).toContain("Working | 1 long-turn task");
 			await longTurn.finish();
+			expect(ui.status()).toBeUndefined();
 		} finally {
 			ui.cleanup();
 		}
