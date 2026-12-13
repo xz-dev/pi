@@ -237,11 +237,11 @@ Use `app.tools.expand` (default `Ctrl+O`) to expand or collapse `Processing:`, `
 
 ### Model and thinking switches
 
-The footer tracks your selection immediately. Chat shows only the final values a sent request uses, such as `Model: C` or `Thinking level: high`.
+The footer tracks your selection immediately. Chat previews the latest switch for the model and thinking level independently. Once a chat request uses the selection, the same line shows the effective value.
 
-- Example: Switch from A to B to C before sending and only C appears. Return to A before sending and no model hint appears. Thinking levels work independently.
+- Example: `Model: A → B` becomes `Model: B → C` if you switch again before sending, then `Model: C` when the request goes out. `Thinking level: low → high` becomes `Thinking level: high` the same way. A round trip before sending leaves no permanent hint.
 - Controls: Keyboard cycling, commands and selectors share this behavior. Saving a default still has its own confirmation. Changes made while a request runs apply to the next request, including a tool follow-up.
-- Limits: A server rejection counts as a sent request; retrying the same selection adds no duplicate. Local failures before sending, background work and automatic routing alone add no hint. Hints are not saved in the conversation or sent to the model.
+- Limits: A server rejection counts as a sent request; retrying the same selection adds no duplicate. A local failure before sending leaves the preview pending. Background work and automatic routing alone add no hint. Hints are not saved in the conversation or sent to the model.
 - Patch branch: [`patch/message-origin`](https://github.com/xz-dev/pi/tree/patch/message-origin)
 
 ## Models and providers
