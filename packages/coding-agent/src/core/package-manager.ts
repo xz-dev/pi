@@ -1796,12 +1796,7 @@ export class DefaultPackageManager implements PackageManager {
 						installRoot,
 						this.getPackageManagerName(),
 						() => getExtensionTempFolder(this.agentDir),
-						(args) =>
-							this.runCommandCapture("git", args, {
-								cwd: installRoot,
-								timeoutMs: NETWORK_TIMEOUT_MS,
-								env: { GIT_TERMINAL_PROMPT: "0" },
-							}),
+						(args) => this.runGitRemoteCommand(installRoot, args),
 					);
 					if (!target || !target.manifest || typeof target.manifest !== "object" || Array.isArray(target.manifest))
 						return [];
