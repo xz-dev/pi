@@ -347,18 +347,20 @@ import Testing
 		// A payload on a volume of its own (a disk image), the copies on the temporary folder's: no clone, a copy file
 		// by file. A file changed after the manifest, at the same size, is found by its hash.
 		let volume = DiskImage(in: fixture.folder)
-		defer { await volume.detach(then: fixture.done) }
-		try await volume.attach()
-		let payload = volume.mount.appending(path: "payload", directoryHint: .isDirectory)
-		try FileManager.default.copyItem(at: fixture.payload, to: payload)
-		try Data("b node".utf8).write(to: payload.appending(path: "node/bin/node"))
-		#expect(throws: RuntimeCopyError.differs("node/bin/node")) {
-			try bounded { try copyRuntime(from: payload, into: fixture.root) }
+		let detach = { await volume.detach(then: fixture.done) }
+		try await withAsyncCleanup(detach) {
+			try await volume.attach()
+			let payload = volume.mount.appending(path: "payload", directoryHint: .isDirectory)
+			try FileManager.default.copyItem(at: fixture.payload, to: payload)
+			try Data("b node".utf8).write(to: payload.appending(path: "node/bin/node"))
+			#expect(throws: RuntimeCopyError.differs("node/bin/node")) {
+				try bounded { try copyRuntime(from: payload, into: fixture.root) }
+			}
+			#expect(try fixture.copies() == [])
+			try Data("a node".utf8).write(to: payload.appending(path: "node/bin/node"))
+			let copy = try bounded { try copyRuntime(from: payload, into: fixture.root) }
+			#expect(try String(contentsOf: copy.node, encoding: .utf8) == "a node")
 		}
-		#expect(try fixture.copies() == [])
-		try Data("a node".utf8).write(to: payload.appending(path: "node/bin/node"))
-		let copy = try bounded { try copyRuntime(from: payload, into: fixture.root) }
-		#expect(try String(contentsOf: copy.node, encoding: .utf8) == "a node")
 	}
 }
 
