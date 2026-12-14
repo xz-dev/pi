@@ -755,7 +755,11 @@ if (process.platform !== "win32") fs.chmodSync(piPath, 0o755);
 		const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
 		const timeoutSpy = vi
 			.spyOn(AbortSignal, "timeout")
-			.mockImplementation((ms) => originalTimeout(ms === 50_000 ? 50 : ms));
+			// shortcut: vCPU preemption on shared runners can exceed a tiny window and abort
+			// an otherwise-successful provider fetch (observed once on CI), which the CLI then
+			// legitimately retries and doubles the openai request count. 500ms keeps the run
+			// fast (4 attempts ≈ 2s) while being far above realistic preemption stalls.
+			.mockImplementation((ms) => originalTimeout(ms === 50_000 ? 500 : ms));
 		const requests: string[] = [];
 		vi.stubGlobal(
 			"fetch",
