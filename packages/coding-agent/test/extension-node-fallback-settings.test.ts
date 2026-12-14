@@ -37,6 +37,15 @@ describe("SettingsManager extensionNodeFallbackExclude", () => {
 		);
 	});
 
+	it("defaults the toolchain to auto and accepts each enum value", () => {
+		expect(SettingsManager.inMemory().getExtensionNodeToolchain()).toBe("auto");
+		expect(SettingsManager.inMemory({ extensionNodeToolchain: "bundled" }).getExtensionNodeToolchain()).toBe(
+			"bundled",
+		);
+		expect(SettingsManager.inMemory({ extensionNodeToolchain: "system" }).getExtensionNodeToolchain()).toBe("system");
+		expect(SettingsManager.inMemory({ extensionNodeToolchain: "off" }).getExtensionNodeToolchain()).toBe("off");
+	});
+
 	it("preserves an explicit star opt-out", () => {
 		expect(
 			SettingsManager.inMemory({ extensionNodeFallbackExclude: ["*"] }).getExtensionNodeFallbackExclude(),
