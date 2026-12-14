@@ -133,7 +133,6 @@ PATCH_ORDER=(
 	request-compression
 	llama-compression-probe
 	radius-intro-quit
-	radius-credential-gateway-fixture
 	provider-transport-indicator
 	model-selector-refresh-selection
 	ai-drop-empty-messages
