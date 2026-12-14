@@ -76,6 +76,29 @@ pub fn path_exists(path: &str) -> bool {
     std::path::Path::new(path).metadata().is_ok()
 }
 
+/// Runs `operation`, and runs it again after each pause in `pauses_ms` while it fails with an error `transient` accepts.
+/// The last failure is returned as is. Antivirus scanners and search indexers open a file for a few milliseconds
+/// without sharing it for deletion, which makes Windows refuse to replace or remove it for that moment; Node's
+/// `graceful-fs` waits those moments out the same way.
+// Only Windows uses it; Unix builds still compile and test it.
+#[cfg_attr(unix, allow(dead_code))]
+pub fn retry_while<T>(
+    pauses_ms: &[u64],
+    transient: impl Fn(&std::io::Error) -> bool,
+    mut operation: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let mut pauses = pauses_ms.iter();
+    loop {
+        match operation() {
+            Err(error) if transient(&error) => match pauses.next() {
+                Some(pause) => std::thread::sleep(std::time::Duration::from_millis(*pause)),
+                None => return Err(error),
+            },
+            other => return other,
+        }
+    }
+}
+
 /// Sixteen random bytes for temporary names (not for secrets).
 pub fn random_bytes() -> [u8; 16] {
     use std::hash::{BuildHasher, Hasher};
@@ -102,4 +125,73 @@ pub fn cwd() -> String {
     std::env::current_dir()
         .map(|cwd| cwd.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::retry_while;
+    use std::io;
+
+    fn denied() -> io::Error {
+        io::Error::from(io::ErrorKind::PermissionDenied)
+    }
+
+    #[test]
+    fn retries_a_transient_failure_until_it_succeeds() {
+        let mut calls = 0;
+        let result = retry_while(
+            &[1, 1, 1],
+            |error| error.kind() == io::ErrorKind::PermissionDenied,
+            || {
+                calls += 1;
+                if calls < 3 { Err(denied()) } else { Ok(calls) }
+            },
+        );
+        assert_eq!(result.unwrap(), 3);
+    }
+
+    #[test]
+    fn gives_up_after_the_last_pause_and_returns_the_last_error() {
+        let mut calls = 0;
+        let result: io::Result<()> = retry_while(
+            &[1, 1],
+            |error| error.kind() == io::ErrorKind::PermissionDenied,
+            || {
+                calls += 1;
+                Err(denied())
+            },
+        );
+        assert_eq!(calls, 3, "one attempt and one per pause");
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn never_retries_an_error_that_is_not_transient() {
+        let mut calls = 0;
+        let result: io::Result<()> = retry_while(
+            &[1, 1, 1],
+            |_| false,
+            || {
+                calls += 1;
+                Err(denied())
+            },
+        );
+        assert_eq!(calls, 1);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn does_not_retry_a_success() {
+        let mut calls = 0;
+        retry_while(
+            &[1],
+            |_| true,
+            || {
+                calls += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, 1);
+    }
 }
