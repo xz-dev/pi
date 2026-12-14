@@ -650,7 +650,7 @@ merge_squash() {
 			mapfile -t ci_conflicts < <(git diff --name-only --diff-filter=U)
 			for f in "${ci_conflicts[@]}"; do
 				case "$f" in
-				README.md|AGENTS.md|.github/APPROVED_CONTRIBUTORS|.github/workflows/publish-model-catalog.yml|.github/workflows/ci.yml|.github/workflows/p4-mac.yml|test.sh) ;;
+				README.md|AGENTS.md|.github/APPROVED_CONTRIBUTORS|.github/workflows/publish-model-catalog.yml|.github/workflows/ci.yml|.github/workflows/p4-mac.yml|.github/workflows/p4-mac-build.yml|.github/workflows/p4-mac-ci.yml|.github/workflows/p4-mac-release.yml|test.sh) ;;
 				*) die "Unexpected $msg squash conflict: $f — rebase patch/$name onto upstream and rerun" ;;
 				esac
 			done
@@ -661,7 +661,7 @@ merge_squash() {
 			# ci owns the merged text of these files (upstream's current behavior plus the fork's
 			# catalog-drift filter, changelog check, and p4-mac runner chain). A later upstream edit
 			# of the same lines conflicts again until that text is updated on ci.
-			for owned in .github/workflows/ci.yml .github/workflows/p4-mac.yml test.sh; do
+			for owned in .github/workflows/ci.yml .github/workflows/p4-mac.yml .github/workflows/p4-mac-build.yml .github/workflows/p4-mac-ci.yml .github/workflows/p4-mac-release.yml test.sh; do
 				if git diff --name-only --diff-filter=U | grep -qx "$owned"; then
 					git checkout --theirs -- "$owned"
 					git add "$owned"

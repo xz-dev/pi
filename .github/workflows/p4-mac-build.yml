@@ -1,0 +1,22 @@
+# Downstream placeholder, deliberately inert.
+#
+# Upstream split its Mac workflow into CI, release and this reusable build
+# (upstream a19c4cc791). The fork's Mac validation is validation-only — no
+# signing, notarization or distribution — and lives in p4-mac.yml +
+# p4-mac-macos.yml with the runner fallback lanes. This file exists so the
+# ci squash merge owns the path: without it upstream's version would merge
+# into main silently and eventually run against a fork it was never meant
+# for. If you are here to adopt upstream's split, delete this file and
+# port the fork's lanes instead.
+name: p4-mac-build (unused downstream)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  unused:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "downstream uses p4-mac.yml + p4-mac-macos.yml; see the file header comment"
+          exit 1
