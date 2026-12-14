@@ -1,0 +1,315 @@
+import type { ManagedExecutionOutcome, ManagedExecutionRegistry } from "@earendil-works/pi-agent-core";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { describe, expect, it, vi } from "vitest";
+import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
+import type { AgentSessionEvent } from "../src/core/agent-session.ts";
+import type { AgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
+import type { ExtensionContext, ExtensionUIContext } from "../src/core/extensions/index.ts";
+import { CustomEditor } from "../src/modes/interactive/components/custom-editor.ts";
+import type { WorkingStatusIndicator } from "../src/modes/interactive/components/status-indicator.ts";
+import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
+import { stopThemeWatcher } from "../src/modes/interactive/theme/theme.ts";
+import { createHarness } from "./suite/harness.ts";
+
+function registerTask(registry: ManagedExecutionRegistry, kind: "ordinary" | "long_turn") {
+	const { promise: completion, resolve } = Promise.withResolvers<ManagedExecutionOutcome>();
+	const input = {
+		toolCallId: kind,
+		toolName: "bash",
+		arguments: {},
+		startedAt: Date.now(),
+		controller: new AbortController(),
+		completion,
+	};
+	const id = kind === "ordinary" ? registry.register(input) : registry.registerLongTurn(input);
+	return {
+		id,
+		async finish(isError = false) {
+			resolve({ content: [], details: {}, isError });
+			await completion;
+		},
+	};
+}
+
+async function setup(options?: Parameters<typeof createHarness>[0]) {
+	const harness = await createHarness({ ...options, settings: { theme: "dark", quietStartup: true } });
+	// These tests observe UI refresh separately from the agent's normal completion notices.
+	harness.session.agent.managedExecutions.setCompletionHandler(undefined);
+	const terminal = new VirtualTerminal(120, 30);
+	let beforeInvalidate: () => void = () => {};
+	let rebind: () => Promise<void> = async () => {};
+	const runtime = {
+		session: harness.session,
+		setBeforeSessionInvalidate: (fn: () => void) => {
+			beforeInvalidate = fn;
+		},
+		setRebindSession: (fn: () => Promise<void>) => {
+			rebind = fn;
+		},
+		takeUnreportedDiagnostics: () => [],
+	};
+	const mode = new InteractiveMode(runtime as unknown as AgentSessionRuntime, {
+		terminal,
+		tuiMode: "regular",
+		initialThemeSetting: "dark",
+	});
+	return {
+		harness,
+		terminal,
+		mode,
+		editor() {
+			return Reflect.get(mode, "editor") as CustomEditor;
+		},
+		chat() {
+			const chat = Reflect.get(mode, "chatContainer") as { render(width: number): string[] };
+			return chat.render(120).join("\n");
+		},
+		registry: harness.session.agent.managedExecutions,
+		async replace(session: typeof harness.session) {
+			beforeInvalidate();
+			runtime.session = session;
+			await rebind();
+		},
+		async event(event: AgentSessionEvent) {
+			await (Reflect.get(mode, "handleEvent") as (event: AgentSessionEvent) => Promise<void>).call(mode, event);
+		},
+		status() {
+			return Reflect.get(mode, "activeStatusIndicator") as WorkingStatusIndicator | undefined;
+		},
+		cleanup() {
+			mode.stop();
+			stopThemeWatcher();
+			harness.cleanup();
+		},
+	};
+}
+
+describe("interactive managed tasks", () => {
+	it("keeps the foreground idle at settlement while a long-turn task is still working", async () => {
+		let settled: ExtensionContext | undefined;
+		const ui = await setup({
+			extensionFactories: [
+				(pi) => {
+					pi.on("agent_settled", (_event, ctx) => {
+						settled = ctx;
+					});
+				},
+			],
+		});
+		try {
+			await ui.mode.init();
+			const task = registerTask(ui.registry, "long_turn");
+			ui.harness.setResponses([fauxAssistantMessage("Waiting for the build.")]);
+			await ui.harness.session.prompt("start");
+			expect(settled?.isIdle()).toBe(true);
+			expect(settled?.getSessionActivity()).toEqual({
+				state: "working",
+				runActive: false,
+				backgroundCompaction: false,
+				ordinaryTasks: 0,
+				longTurnTasks: 1,
+			});
+			expect(ui.status()?.renderInBorder(110)).toContain("Working | 1 long-turn task");
+			const transitions: string[] = [];
+			const unsubscribe = settled?.onSessionActivityChange(({ state }) => transitions.push(state));
+			settled?.ui.setWorkingVisible(false);
+			expect(settled?.getSessionActivity().state).toBe("working");
+			settled?.ui.setWorkingVisible(true);
+			await task.finish();
+			await Promise.resolve();
+			expect(transitions).toEqual(["idle"]);
+			unsubscribe?.();
+			expect(settled?.getSessionActivity()).toMatchObject({ state: "idle", longTurnTasks: 0 });
+			expect(ui.status()).toBeUndefined();
+		} finally {
+			ui.cleanup();
+		}
+	});
+	it("counts both kinds on the existing label and stays Working after the foreground ends", async () => {
+		const ui = await setup();
+		try {
+			const ordinary = registerTask(ui.registry, "ordinary");
+			const second = registerTask(ui.registry, "ordinary");
+			const longTurn = registerTask(ui.registry, "long_turn");
+			await ui.mode.init();
+			expect(Reflect.get(ui.mode, "activeWorkingIndicatorEmbedded")).toBe(true);
+			await ui.event({ type: "turn_start" });
+			expect(ui.status()?.renderInBorder(110)).toContain("Working | 2 tasks / 1 long-turn task");
+			ui.status()?.setMessage("Working(SSE)");
+			expect(ui.status()?.renderInBorder(110)).toContain("Working(SSE) | 2 tasks / 1 long-turn task");
+			await longTurn.finish();
+			ui.status()?.setMessage("Working(WS/full)");
+			expect(ui.status()?.renderInBorder(110)).toContain("Working(WS/full) | 2 tasks");
+			await second.finish();
+			expect(ui.status()?.renderInBorder(110)).toContain("Working(WS/full) | 1 task");
+			await ordinary.finish();
+			expect(ui.status()?.renderInBorder(110)).toMatch(/Working\(WS\/full\)(?! \|)/);
+
+			const firstLong = registerTask(ui.registry, "long_turn");
+			const secondLong = registerTask(ui.registry, "long_turn");
+			const ended = { type: "agent_end" as const, messages: [], willRetry: false };
+			await ui.event(ended);
+			expect(ui.status()?.renderInBorder(110)).toContain("Working | 2 long-turn tasks");
+			await secondLong.finish();
+			expect(ui.status()?.renderInBorder(110)).toContain("Working | 1 long-turn task");
+			const editor = Reflect.get(ui.mode, "editor") as CustomEditor;
+			editor.setText("continue");
+			ui.terminal.sendInput("\r");
+			expect(Reflect.get(ui.mode, "pendingUserInputs")).toEqual(["continue"]);
+			expect(await ui.mode.getUserInput()).toBe("continue");
+			ui.terminal.sendInput("\x1b");
+			expect(ui.registry.info(firstLong.id)?.status).toBe("running");
+			ui.registry.cancel(firstLong.id);
+			expect(ui.status()?.renderInBorder(110)).toContain("Working | 1 long-turn task");
+			await firstLong.finish(true);
+			expect(ui.status()).toBeUndefined();
+			await editor.onSubmit?.("/tool_call_tasks inactive");
+			expect(ui.chat()).toContain(`${firstLong.id} long_turn error bash`);
+		} finally {
+			ui.cleanup();
+		}
+	});
+
+	it("binds to the replacement session and ignores late completion from the old session", async () => {
+		const ui = await setup();
+		const replacement = await createHarness({ settings: { theme: "dark", quietStartup: true } });
+		replacement.session.agent.managedExecutions.setCompletionHandler(undefined);
+		try {
+			await ui.mode.init();
+			const oldTask = registerTask(ui.registry, "long_turn");
+			expect(ui.status()?.renderInBorder(110)).toContain("Working | 1 long-turn task");
+			const nextTask = registerTask(replacement.session.agent.managedExecutions, "ordinary");
+			await ui.replace(replacement.session);
+			expect(ui.status()?.renderInBorder(110)).toContain("Working | 1 task");
+			const boundStatus = ui.status();
+			await oldTask.finish();
+			expect(ui.status()).toBe(boundStatus);
+			expect(ui.status()?.renderInBorder(110)).toContain("Working | 1 task");
+			await nextTask.finish();
+			expect(ui.status()).toBeUndefined();
+		} finally {
+			ui.cleanup();
+			replacement.cleanup();
+		}
+	});
+
+	it("lists only the selected task states locally, without changing the lease", async () => {
+		const ui = await setup();
+		try {
+			await ui.mode.init();
+			const editor = ui.editor();
+			await editor.onSubmit?.("/tool_call_tasks");
+			await editor.onSubmit?.("/tool_call_tasks inactive");
+			expect(ui.chat()).toContain("No active managed tool tasks.");
+			expect(ui.chat()).toContain("No inactive managed tool tasks.");
+			const active = registerTask(ui.registry, "ordinary");
+			ui.registry.cancel(active.id);
+			const longTurn = registerTask(ui.registry, "long_turn");
+			const lease = ui.registry.info(longTurn.id)?.remainingSeconds;
+			const failed = registerTask(ui.registry, "ordinary");
+			await failed.finish(true);
+			const beforeList = ui.chat().length;
+			await editor.onSubmit?.("/tool_call_tasks");
+			const activeOutput = ui.chat().slice(beforeList);
+			expect(activeOutput).toContain(`${active.id} ordinary cancel_requested bash`);
+			expect(activeOutput).toContain(`${longTurn.id} long_turn running bash`);
+			expect(activeOutput).not.toContain(failed.id);
+			const beforeInactive = ui.chat().length;
+			await editor.onSubmit?.("/tool_call_tasks inactive");
+			const inactiveOutput = ui.chat().slice(beforeInactive);
+			expect(inactiveOutput).toContain(`${failed.id} ordinary error bash`);
+			expect(inactiveOutput).not.toContain(active.id);
+			expect(inactiveOutput).not.toContain(longTurn.id);
+			await editor.onSubmit?.("/tool_call_tasks unknown");
+			expect(ui.chat()).toContain("Usage: /tool_call_tasks [inactive]");
+			expect(ui.harness.faux.state.callCount).toBe(0);
+			expect(ui.harness.session.messages).toHaveLength(0);
+			expect(ui.registry.info(longTurn.id)?.remainingSeconds).toBe(lease);
+		} finally {
+			ui.cleanup();
+		}
+	});
+
+	it("completes the command and its inactive filter in separate steps", async () => {
+		const ui = await setup();
+		try {
+			await ui.mode.init();
+			const editor = ui.editor();
+			const active = registerTask(ui.registry, "ordinary");
+			const terminal = registerTask(ui.registry, "long_turn");
+			await terminal.finish();
+			ui.terminal.sendInput("/tool_call_task");
+			await vi.waitFor(() => expect(editor.isShowingAutocomplete()).toBe(true));
+			ui.terminal.sendInput("\t");
+			await vi.waitFor(() => expect(editor.getText()).toBe("/tool_call_tasks "));
+			expect(editor.isShowingAutocomplete()).toBe(false);
+			ui.terminal.sendInput("\r");
+			await vi.waitFor(() => expect(ui.chat()).toContain(active.id));
+			expect(ui.chat()).not.toContain(terminal.id);
+			editor.setText("/tool_call_tasks ");
+			ui.terminal.sendInput("\t");
+			await vi.waitFor(() => expect(editor.isShowingAutocomplete()).toBe(true));
+			ui.terminal.sendInput("i");
+			ui.terminal.sendInput("n");
+			await vi.waitFor(() => expect(Reflect.get(editor, "autocompletePrefix")).toBe("in"));
+			expect(editor.render(120).join("\n")).toContain("Only finished tasks");
+			ui.terminal.sendInput("\t");
+			await vi.waitFor(() => expect(editor.getText().trim()).toBe("/tool_call_tasks inactive"));
+			ui.terminal.sendInput("\r");
+			await vi.waitFor(() => expect(ui.chat()).toContain(terminal.id));
+			editor.setText("/tool_call_tasks nope");
+			ui.terminal.sendInput("\t");
+			expect(editor.isShowingAutocomplete()).toBe(false);
+			expect(ui.harness.faux.state.callCount).toBe(0);
+		} finally {
+			ui.cleanup();
+		}
+	});
+
+	it("preserves extension controls and gives retry and compaction priority", async () => {
+		let extensionUI: ExtensionUIContext | undefined;
+		const ui = await setup({
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_start", (_event, { ui }) => {
+						extensionUI = ui;
+						ui.setEditorComponent((tui, theme, keybindings) => new CustomEditor(tui, theme, keybindings));
+					});
+				},
+			],
+		});
+		try {
+			await ui.mode.init();
+			const task = registerTask(ui.registry, "ordinary");
+			expect(Reflect.get(ui.mode, "activeWorkingIndicatorEmbedded")).toBe(false);
+			extensionUI?.setWorkingMessage("Custom progress");
+			expect(ui.status()?.renderInBorder(110)).toContain("Custom progress");
+			expect(ui.status()?.renderInBorder(110)).not.toContain("1 task");
+			extensionUI?.setWorkingVisible(false);
+			expect(ui.status()).toBeUndefined();
+			extensionUI?.setWorkingMessage();
+			extensionUI?.setWorkingVisible(true);
+			expect(ui.status()?.renderInBorder(110)).toContain("Working | 1 task");
+			await ui.event({ type: "auto_retry_start", attempt: 1, maxAttempts: 2, delayMs: 5000, errorMessage: "retry" });
+			expect(ui.status()?.kind).toBe("retry");
+			const longTurn = registerTask(ui.registry, "long_turn");
+			expect(ui.status()?.kind).toBe("retry");
+			await ui.event({ type: "auto_retry_end", attempt: 1, success: true });
+			expect(ui.status()?.renderInBorder(110)).toContain("Working | 1 task / 1 long-turn task");
+			await ui.event({ type: "compaction_start", reason: "manual" });
+			expect(ui.status()?.kind).toBe("compaction");
+			await task.finish();
+			await ui.event({
+				type: "compaction_end",
+				reason: "manual",
+				result: undefined,
+				aborted: true,
+				willRetry: false,
+			});
+			expect(ui.status()?.renderInBorder(110)).toContain("Working | 1 long-turn task");
+			await longTurn.finish();
+		} finally {
+			ui.cleanup();
+		}
+	});
+});
