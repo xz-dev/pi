@@ -58,13 +58,15 @@ import Testing
 		let scratch = try temporaryDirectory()
 		let folder = scratch.appending(path: "folder", directoryHint: .isDirectory)
 		let image = DiskImage(in: folder)
-		defer { await image.detach { try? FileManager.default.removeItem(at: scratch) } }
-		try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-		try await image.attach()
-		let settled = try await settle(folder, seconds: 1)
-		#expect(settled.end == .exited(1))
-		let said = String(decoding: settled.errors, as: UTF8.self)
-		#expect(said.contains("folder/disk.dmg"), "said: \(said)")
+		let detach = { await image.detach { try? FileManager.default.removeItem(at: scratch) } }
+		try await withAsyncCleanup(detach) {
+			try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+			try await image.attach()
+			let settled = try await settle(folder, seconds: 1)
+			#expect(settled.end == .exited(1))
+			let said = String(decoding: settled.errors, as: UTF8.self)
+			#expect(said.contains("folder/disk.dmg"), "said: \(said)")
+		}
 	}
 
 	/// Runs settle-images.sh on `folder` (made if missing) with a deadline of `seconds`, its `PATH` the system's after
