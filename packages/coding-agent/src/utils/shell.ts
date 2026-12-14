@@ -2,6 +2,8 @@ import { accessSync, constants } from "node:fs";
 import { delimiter, join, win32 } from "node:path";
 import { spawn, spawnSync } from "child_process";
 import { getBinDir } from "../config.ts";
+import { extensionNodeToolchainDirectory } from "../core/extension-node-fallback-env.ts";
+import { pathsEqual } from "./paths.ts";
 
 export interface ShellConfig {
 	shell: string;
@@ -229,7 +231,11 @@ export function getShellEnv(): NodeJS.ProcessEnv {
 	const binDir = getBinDir();
 	const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
 	const currentPath = process.env[pathKey] ?? "";
-	const pathEntries = currentPath.split(delimiter).filter(Boolean);
+	const toolchainDirectory = extensionNodeToolchainDirectory();
+	const pathEntries = currentPath.split(delimiter).filter((entry) => {
+		if (!entry) return false;
+		return toolchainDirectory === undefined || !pathsEqual(entry, toolchainDirectory);
+	});
 	const hasBinDir = pathEntries.includes(binDir);
 	const updatedPath = hasBinDir ? currentPath : [binDir, currentPath].filter(Boolean).join(delimiter);
 
