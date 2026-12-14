@@ -257,7 +257,10 @@ describe("default session process ownership (Node-only protocol peer)", () => {
 			kind === "abort" ? abort.signal : undefined,
 		);
 		// The timeout may fire while the readiness poll is still pending.
-		const result = execution.then(() => undefined, (error: unknown) => error);
+		const result = execution.then(
+			() => undefined,
+			(error: unknown) => error,
+		);
 		await vi.waitFor(async () => expect(await processes(s)).toHaveLength(1));
 		if (kind === "abort") abort.abort();
 		const failure = await result;
