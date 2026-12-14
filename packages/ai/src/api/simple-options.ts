@@ -46,6 +46,13 @@ export function resolveSamplingParams(
 		: undefined;
 }
 
+/** Observers must not turn a successful send into a transport failure. */
+export function emitRequestSent(hook: StreamOptions["onRequestSent"]): void {
+	try {
+		hook?.();
+	} catch {}
+}
+
 export function buildBaseOptions(
 	model: Model<Api>,
 	context: TranscriptContext,
@@ -71,6 +78,7 @@ export function buildBaseOptions(
 		identity: options?.identity,
 		onPayload: options?.onPayload,
 		onResponse: options?.onResponse,
+		onRequestSent: options?.onRequestSent,
 		onProviderStreamEvent: options?.onProviderStreamEvent,
 		onTransport: options?.onTransport,
 		timeoutMs: options?.timeoutMs,
