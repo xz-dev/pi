@@ -1,0 +1,15 @@
+# Downstream placeholder, deliberately inert. See p4-mac-build.yml's header
+# for why this file exists. The fork's Mac validation entry point is
+# p4-mac.yml; nothing here may acquire triggers.
+name: p4-mac-ci (unused downstream)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  unused:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "downstream uses p4-mac.yml + p4-mac-macos.yml; see p4-mac-build.yml's header comment"
+          exit 1
