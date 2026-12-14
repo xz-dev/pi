@@ -2259,7 +2259,7 @@ export class SessionManager {
 			closeSync(fd);
 		}
 
-		return new SessionManager(resolvedTargetCwd, sessionDir, newSessionFile, true);
+		return new SessionManager(resolvedTargetCwd, dir, newSessionFile, true);
 	}
 
 	/**
