@@ -84,7 +84,6 @@ jobs:
             +refs/heads/patch/request-compression:refs/remotes/origin/patch/request-compression \
             +refs/heads/patch/llama-compression-probe:refs/remotes/origin/patch/llama-compression-probe \
             +refs/heads/patch/radius-intro-quit:refs/remotes/origin/patch/radius-intro-quit \
-            +refs/heads/patch/radius-credential-gateway-fixture:refs/remotes/origin/patch/radius-credential-gateway-fixture \
             +refs/heads/patch/provider-transport-indicator:refs/remotes/origin/patch/provider-transport-indicator \
             +refs/heads/patch/model-selector-refresh-selection:refs/remotes/origin/patch/model-selector-refresh-selection \
             +refs/heads/patch/ai-drop-empty-messages:refs/remotes/origin/patch/ai-drop-empty-messages \
@@ -165,7 +164,6 @@ jobs:
             request-compression \
             llama-compression-probe \
             radius-intro-quit \
-            radius-credential-gateway-fixture \
             provider-transport-indicator \
             model-selector-refresh-selection \
             ai-drop-empty-messages \
