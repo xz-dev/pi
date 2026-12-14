@@ -1,5 +1,6 @@
 import { win32 } from "node:path";
 import { cacheShellConfig, getPowerShellConfig, getShellEnv } from "../../utils/shell.ts";
+import type { ShellOwnershipOptions } from "./bash.ts";
 import {
 	type BashOperations,
 	type BashSpawnContext,
@@ -36,10 +37,10 @@ export type PowerShellToolDetails = BashToolDetails;
 export type PowerShellToolInput = BashToolInput;
 
 export interface PowerShellToolOptions
-	extends Pick<BashToolOptions, "operations" | "exposeSessionEnvironment" | "spawnHook"> {}
+	extends Pick<BashToolOptions, "operations" | "exposeSessionEnvironment" | "spawnHook" | "ownership"> {}
 
 /** Run commands in local PowerShell, looked up again only when the PowerShell found before is gone. */
-export function createLocalPowerShellOperations(): PowerShellOperations {
+export function createLocalPowerShellOperations(ownership?: ShellOwnershipOptions): PowerShellOperations {
 	const resolveShellConfig = cacheShellConfig(getPowerShellConfig);
 	return {
 		exec: async (command, cwd, options) => {
@@ -52,7 +53,7 @@ export function createLocalPowerShellOperations(): PowerShellOperations {
 			// pwsh spends ~25 ms of every start on telemetry, and this starts one per command. A value the user or a
 			// spawn hook set is kept.
 			const env = options.env ?? getShellEnv();
-			return createLocalShellOperations("PowerShell", () => shellConfig).exec(
+			return createLocalShellOperations("PowerShell", () => shellConfig, ownership).exec(
 				`${UTF8_OUTPUT_PREFIX}${command}${suffix}`,
 				cwd,
 				{ ...options, env: { ...env, POWERSHELL_TELEMETRY_OPTOUT: env.POWERSHELL_TELEMETRY_OPTOUT ?? "1" } },
@@ -77,7 +78,7 @@ export function createPowerShellToolDefinition(
 ): ReturnType<typeof createShellToolDefinition> {
 	return createShellToolDefinition(cwd, powershellToolConfig, {
 		...options,
-		operations: options?.operations ?? createLocalPowerShellOperations(),
+		operations: options?.operations ?? createLocalPowerShellOperations(options?.ownership),
 	});
 }
 
