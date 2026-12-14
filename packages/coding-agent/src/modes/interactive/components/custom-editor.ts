@@ -18,6 +18,12 @@ export class CustomEditor extends Editor {
 
 	// Special handlers that can be dynamically replaced
 	public onEscape?: () => void;
+	/**
+	 * Called with the terminal bytes immediately before `onEscape`.
+	 * The interrupt handler stays `() => void` so patches that insert work
+	 * at the start of that handler can merge.
+	 */
+	public onBeforeInterrupt?: (data: string) => void;
 	public onCtrlD?: () => void;
 	public onPasteImage?: () => void;
 	/** Handler for extension-registered shortcuts. Returns true if handled. */
@@ -115,6 +121,7 @@ export class CustomEditor extends Editor {
 				// Use dynamic onEscape if set, otherwise registered handler
 				const handler = this.onEscape ?? this.actionHandlers.get("app.interrupt");
 				if (handler) {
+					this.onBeforeInterrupt?.(data);
 					handler();
 					return;
 				}
