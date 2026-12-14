@@ -73,6 +73,7 @@ describe("cold-start retry", () => {
 		const runtime = {
 			session: harness.session,
 			services: { modelRuntime: { settleCredentialWrites: async () => {} } },
+			retiredCredentialWrites: new Set<Promise<void>>(),
 			setBeforeSessionInvalidate: () => {},
 			setRebindSession: (fn: () => Promise<void>) => {
 				rebind = fn;
