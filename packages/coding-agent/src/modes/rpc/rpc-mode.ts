@@ -673,7 +673,11 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 
 			case "get_tree": {
 				const sessionManager = session.sessionManager;
-				return success(id, "get_tree", { tree: sessionManager.getTree(), leafId: sessionManager.getLeafId() });
+				return success(id, "get_tree", {
+					tree: sessionManager.getTree(),
+					leafId: sessionManager.getLeafId(),
+					occupancy: sessionManager.getOccupancy(),
+				});
 			}
 
 			case "get_last_assistant_text": {
