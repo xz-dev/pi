@@ -82,6 +82,7 @@ Fixes:
 - Model picker keeps your selection during refresh
 - Empty messages from extensions no longer break Gemini
 - Two processes can append to one session on every release target. The publish build fails a target that has no working session lock
+- An HTTP timeout that no OS clock can schedule is rejected before the daemon connects
 
 ## Installation
 
