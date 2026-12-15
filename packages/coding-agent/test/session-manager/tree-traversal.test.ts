@@ -86,10 +86,11 @@ describe("SessionManager append and tree traversal", () => {
 			const compactionEntry = entries.find((e) => e.type === "compaction");
 			expect(compactionEntry).toBeDefined();
 			expect(compactionEntry?.id).toBe(compactionId);
-			// Inserted before the first kept entry; the kept range continues below it.
-			expect(compactionEntry?.parentId).toBeNull();
-			expect(session.getEntry(id1)?.parentId).toBe(compactionId);
-			expect(session.getEntry(id3)?.parentId).toBe(id2);
+			// Tail-append layout (D5): the summary is a child of the leaf at compaction
+			// time, and the kept entries keep their original parents.
+			expect(compactionEntry?.parentId).toBe(id2);
+			expect(session.getEntry(id1)?.parentId).toBeNull();
+			expect(session.getEntry(id3)?.parentId).toBe(compactionId);
 			if (compactionEntry?.type === "compaction") {
 				expect(compactionEntry.summary).toBe("summary");
 				expect(compactionEntry.firstKeptEntryId).toBe(id1);
@@ -137,8 +138,11 @@ describe("SessionManager append and tree traversal", () => {
 			const compactionId = session.appendCompaction("summary of old", keptId, 1000);
 			const laterId = session.appendMessage(userMsg("later"));
 
-			expect(session.getEntry(compactionId)?.parentId).toBe(oldId);
-			expect(session.getEntry(laterId)?.parentId).toBe(newerId);
+			// Tail-append layout (D5): the summary follows the leaf, kept entries keep parents.
+			expect(session.getEntry(compactionId)?.parentId).toBe(newerId);
+			expect(session.getEntry(laterId)?.parentId).toBe(compactionId);
+			// The summary is the leaf; context starts at the summary.
+			// Kept range starts at the kept entry (before the tail summary) and continues after it.
 			expect(session.buildContextEntries().map((entry) => entry.id)).toEqual([
 				compactionId,
 				keptId,
@@ -146,8 +150,9 @@ describe("SessionManager append and tree traversal", () => {
 				laterId,
 			]);
 
+			// Rolling back before the tail summary leaves it (D5 rollback projection is task 2.5).
 			session.branch(newerId);
-			expect(session.buildContextEntries().map((entry) => entry.id)).toEqual([compactionId, keptId, newerId]);
+			expect(session.buildContextEntries().map((entry) => entry.id)).toEqual([oldId, keptId, newerId]);
 			session.branch(oldId);
 			expect(session.buildContextEntries().map((entry) => entry.id)).toEqual([oldId]);
 		});
@@ -642,10 +647,10 @@ describe("createBranchedSession", () => {
 			const compactionId = session.appendCompaction("summary", keptId, 1000);
 			const context = session.buildContextEntries().map((entry) => entry.id);
 			expect(context).toEqual([compactionId, keptId, newerId]);
-			expect(session.getLeafId()).toBe(newerId);
+			expect(session.getLeafId()).toBe(compactionId);
 
 			const reopened = SessionManager.open(session.getSessionFile()!, tempDir);
-			expect(reopened.getLeafId()).toBe(newerId);
+			expect(reopened.getLeafId()).toBe(compactionId);
 			expect(reopened.buildContextEntries().map((entry) => entry.id)).toEqual(context);
 
 			const laterId = reopened.appendMessage(userMsg("later"));
