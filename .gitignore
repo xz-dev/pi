@@ -39,6 +39,10 @@ out.html
 packages/coding-agent/binaries/
 packages/env/bin/
 packages/env/daemon/target/
+
+# Vendored procward build output (compiled at package time)
+vendor/procward/target/
+packages/coding-agent/native/procward/
 todo.md
 plans/
 .pi/hf-sessions/
@@ -46,7 +50,3 @@ plans/
 .pi/settings.json
 collect.sh
 packages/agent/docs/extensions/pi-server-artifact/index.md
-
-# Vendored procward build output (compiled at package time)
-vendor/procward/target/
-packages/coding-agent/native/procward/
