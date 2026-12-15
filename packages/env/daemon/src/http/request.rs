@@ -71,6 +71,8 @@ impl Request {
                 .as_f64()
                 .filter(|ms| ms.is_finite() && *ms > 0.0)
                 .and_then(|ms| Duration::try_from_secs_f64(ms / 1000.0).ok())
+                // Use the signed Unix range on every OS so oversized timeouts fail before connecting.
+                .filter(|timeout| timeout.as_secs() <= i64::MAX as u64)
                 .ok_or_else(|| invalid("timeoutMs must be a positive number in range"))?,
         };
         Ok(Request {
