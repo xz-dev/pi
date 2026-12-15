@@ -39,6 +39,10 @@ out.html
 packages/coding-agent/binaries/
 packages/env/bin/
 packages/env/daemon/target/
+
+# Vendored procward build output (compiled at package time)
+vendor/procward/target/
+packages/coding-agent/native/procward/
 todo.md
 plans/
 PLAN/
@@ -50,7 +54,3 @@ packages/agent/docs/extensions/pi-server-artifact/index.md
 
 # The p4 test runner's recorded timings: each checkout's own (apps/p4/scripts/test.ts --record).
 apps/p4/test/timings.json
-
-# Vendored procward build output (compiled at package time)
-vendor/procward/target/
-packages/coding-agent/native/procward/
