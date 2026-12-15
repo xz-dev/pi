@@ -10,6 +10,17 @@ import { bunTarget } from "./lib/bun-targets.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 
 /** The real builder needs cargo; the stub stages a placeholder and records the cross target it was given. */
+function stubSessionLock(agent) {
+  const builder = join(agent, "native/session-lock/build.mjs");
+  mkdirSync(join(agent, "native/session-lock"), { recursive: true });
+  writeFileSync(builder, `import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+const out = process.argv[process.argv.indexOf("--out") + 1];
+mkdirSync(dirname(out), { recursive: true });
+writeFileSync(out, "session-lock fixture");
+`);
+}
+
 function stubProcessOwnerBuilder(agent) {
   mkdirSync(join(agent, "scripts"), { recursive: true });
   writeFileSync(join(agent, "scripts/build-process-owner.mjs"), `import { mkdirSync, writeFileSync } from "node:fs";
@@ -28,6 +39,7 @@ test("binary builds accept a different Bun version and propagate compiler errors
     mkdirSync(agent, { recursive: true });
     writeFileSync(join(agent, "package.json"), "{}");
     stubProcessOwnerBuilder(agent);
+    stubSessionLock(agent);
     const bun = join(temporary, "bun");
     writeFileSync(bun, `#!/usr/bin/env node
 const args = process.argv.slice(2);
@@ -60,6 +72,7 @@ test("--without-x11 omits only X11 helpers and needs no musl helper directory", 
     mkdirSync(agent, { recursive: true });
     writeFileSync(join(agent, "package.json"), "{}");
     stubProcessOwnerBuilder(agent);
+    stubSessionLock(agent);
     const bun = join(temporary, "bun");
     writeFileSync(bun, `#!/usr/bin/env node
 const fs = require("node:fs");
@@ -96,7 +109,8 @@ fs.writeFileSync(args[args.indexOf("--outfile") + 1], JSON.stringify(files.map(f
       });
       assert.equal(result.status, 0, `${target} withoutX11=${withoutX11}: ${result.stderr}`);
       const helpers = JSON.parse(readFileSync(join(output, `pi-${target}`), "utf8"));
-      assert.deepEqual(helpers, withoutX11 && target !== "darwin-arm64" ? [] : [descriptor.nativeHelperFile]);
+      const clipboard = withoutX11 && target !== "darwin-arm64" ? [] : [descriptor.nativeHelperFile];
+      assert.deepEqual(helpers.sort(), [...clipboard, "session-lock.node"].sort());
     }
   } finally {
     rmSync(temporary, { recursive: true, force: true });
