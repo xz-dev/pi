@@ -47,6 +47,8 @@ Type `/` to search the available commands. The commands you will use most often 
 
 - `/model` selects a model. Press `Ctrl+L` to open the same selector.
 - `/thinking` selects how much reasoning the current model uses. Press `Shift+Tab` to cycle through supported levels.
+
+Switching the model or thinking level adds one notice to the transcript. While Pi is working, that notice stays on the last line until the next request uses the new selection, then it stays where it is. While Pi is idle, the notice freezes immediately because the footer already shows the new selection. Changing both before that happens is one line, `Model: old_model:old_think -> new_model:new_think`. The notice is not saved in the session.
 - `/login` and `/logout` manage provider access.
 - `/settings` changes common preferences.
 
