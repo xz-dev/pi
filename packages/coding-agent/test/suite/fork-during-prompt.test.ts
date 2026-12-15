@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import { SessionManager } from "../../src/core/session-manager.ts";
+import { messageTexts } from "../utilities.ts";
 import { createHarness, type Harness } from "./harness.ts";
 
 describe("fork during an in-flight prompt", () => {
@@ -34,12 +35,9 @@ describe("fork during an in-flight prompt", () => {
 						const file = harness.sessionManager.getSessionFile();
 						if (!file) return;
 						const other = SessionManager.open(file, tempDir);
-						const texts = other.getBranch().flatMap((entry) => {
-							if (entry.type !== "message") return [];
-							const content = entry.message.content;
-							if (typeof content === "string") return content ? [content] : [];
-							return content.flatMap((part) => (part.type === "text" ? [part.text] : []));
-						});
+						const texts = other
+							.getBranch()
+							.flatMap((entry) => (entry.type === "message" ? messageTexts(entry.message) : []));
 						seen = { fork: other.forkPoint(), texts };
 					});
 				},
@@ -52,8 +50,7 @@ describe("fork during an in-flight prompt", () => {
 		expect(seen?.texts).toEqual(["Q"]);
 		const question = harness.sessionManager.getBranch().find((entry) => {
 			if (entry.type !== "message") return false;
-			const content = entry.message.content;
-			return Array.isArray(content) && content.some((part) => part.type === "text" && part.text === "Q");
+			return messageTexts(entry.message).includes("Q");
 		});
 		expect(seen?.fork).toBe(question?.id);
 	});
