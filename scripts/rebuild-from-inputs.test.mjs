@@ -1072,7 +1072,8 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(sync.includes("refs/heads/patch/process-ownership:refs/remotes/origin/patch/process-ownership"));
 	assert.ok(sync.includes("            process-ownership \\\n"));
 	assert.equal(order[order.indexOf("single-executable") + 1], "env-process-output-drain");
-	assert.equal(order[order.indexOf("env-process-output-drain") + 1], "agent-run-failure-seam");
+	assert.equal(order[order.indexOf("env-process-output-drain") + 1], "env-http-response-release");
+	assert.equal(order[order.indexOf("env-http-response-release") + 1], "agent-run-failure-seam");
 	assert.ok(!order.includes("chord-registry-gc-observation"));
 	assert.ok(!sync.includes("refs/heads/patch/chord-registry-gc-observation"));
 	assert.ok(!sync.includes("            chord-registry-gc-observation \\\n"));
