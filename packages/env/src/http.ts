@@ -238,22 +238,16 @@ function send(http: Connection, exchange: Exchange): Promise<Response> {
 		if (!FRAMING_HEADERS.has(name)) headers.push([name, value]);
 	}
 	const abort = new AbortController();
-	const { promise, resolve, reject } = Promise.withResolvers<Response>();
-	// The connection keeps onEvent and the request's rejection handler until the
-	// daemon answers. Those closures must not keep the settlers: a fulfilled
-	// promise holds its Response, so the in-flight request would keep an unread
-	// response alive and its FinalizationRegistry callback would never cancel it.
-	let settle: { resolve: typeof resolve; reject: typeof reject } | undefined = { resolve, reject };
-	const takeSettle = () => {
-		const current = settle;
-		settle = undefined;
-		return current;
-	};
+	// Dropped once resolved, as Node's `fetch` drops its own: the handlers below live as long as the body is unread,
+	// and on V8 before Node 26 kept resolvers keep their promise and its value, the Response, so a response dropped
+	// unread would never be collected and cancelled (`dropped`).
+	let pending: PromiseWithResolvers<Response> | undefined = Promise.withResolvers<Response>();
+	const { promise } = pending;
 	let body: Body | undefined;
 	let request: { id: number; session: number } | undefined;
 	const onAbort = () => {
 		abort.abort();
-		takeSettle()?.reject(signal.reason);
+		pending?.reject(signal.reason);
 		body?.fail(signal.reason);
 	};
 	signal.addEventListener("abort", onAbort, { once: true });
@@ -273,14 +267,15 @@ function send(http: Connection, exchange: Exchange): Promise<Response> {
 		const status = Number(json.status);
 		if (status < 200 || status > 599) {
 			abort.abort();
-			takeSettle()?.reject(new RemoteError({ code: "EPROTO", message: `The server answered with status ${status}` }));
+			pending?.reject(new RemoteError({ code: "EPROTO", message: `The server answered with status ${status}` }));
 			return;
 		}
 		const empty = NULL_BODY_STATUSES.has(status) || exchange.method === "HEAD";
 		body = empty ? undefined : new Body(grant, () => abort.abort());
 		const result = response(body?.stream ?? null, status, json.headers, exchange);
 		if (body !== undefined) dropped.register(result, { stream: body.stream, abort });
-		takeSettle()?.resolve(result);
+		pending?.resolve(result);
+		pending = undefined;
 	};
 	http
 		.request(
@@ -299,7 +294,7 @@ function send(http: Connection, exchange: Exchange): Promise<Response> {
 			() => body?.end(),
 			(error: unknown) => {
 				const reason = signal.aborted ? signal.reason : error;
-				takeSettle()?.reject(reason);
+				pending?.reject(reason);
 				body?.fail(reason);
 			},
 		)
