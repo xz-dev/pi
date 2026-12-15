@@ -699,6 +699,10 @@ type SessionsLoader = (onProgress?: SessionListProgress, signal?: AbortSignal) =
 async function deleteSessionFile(
 	sessionPath: string,
 ): Promise<{ ok: boolean; method: "trash" | "unlink"; error?: string }> {
+	const { SessionFileLock } = await import("../../../core/session-file-lock.ts");
+	if (SessionFileLock.occupied(sessionPath)) {
+		return { ok: false, method: "unlink", error: `session file is busy: ${sessionPath}` };
+	}
 	// Try `trash` first (if installed)
 	const trashArgs = sessionPath.startsWith("-") ? ["--", sessionPath] : [sessionPath];
 	const trashResult = spawnSync("trash", trashArgs, { encoding: "utf-8" });
