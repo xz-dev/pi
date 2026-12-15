@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { resolvePath } from "../utils/paths.ts";
 import { CURRENT_SESSION_VERSION, type SessionHeader, type SessionManager } from "./session-manager.ts";
@@ -40,6 +40,20 @@ export function exportSessionToJsonl(
 	);
 	const dir = dirname(filePath);
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-	writeFileSync(filePath, serializeSessionBranch(sessionManager, createTrailingEntries));
+	const source = sessionManager.getSessionFile?.();
+	if (source && existsSync(source) && existsSync(filePath)) {
+		const from = statSync(source);
+		const to = statSync(filePath);
+		if (from.dev === to.dev && from.ino === to.ino) {
+			throw new Error(`refusing to overwrite the source session: ${filePath}`);
+		}
+	}
+	const fd = openSync(filePath, "wx");
+	try {
+		writeFileSync(fd, serializeSessionBranch(sessionManager, createTrailingEntries));
+		fsyncSync(fd);
+	} finally {
+		closeSync(fd);
+	}
 	return filePath;
 }
