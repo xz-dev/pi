@@ -124,6 +124,8 @@ function target({ id, bunTarget, os, arch, libc, cpu, runner, buildRunner = runn
 			"extension-sdk",
 			"codemode",
 			...(PROCESS_OWNER_ENABLED ? ["owner-lifecycle"] : []),
+			// The linux gnu smoke holds two session locks. musl, macOS, and Windows do not build that addon here.
+			...(os === "linux" && libc !== "musl" ? ["concurrent-session"] : []),
 			os === "windows" ? "tui-pseudoconsole" : "tui-pseudoterminal",
 			"resource-materialization",
 			"clipboard",
