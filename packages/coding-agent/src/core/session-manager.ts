@@ -1997,6 +1997,9 @@ export class SessionManager {
 				rmSync(temporaryFile, { force: true });
 				throw error;
 			}
+			// The rename unlinks the inode the watermark holds. Re-arm on the new file
+			// before the next refresh, or this publish is read as an external replacement.
+			this._noteWatermark();
 		}
 
 		for (const entry of entries) {
@@ -2075,18 +2078,15 @@ export class SessionManager {
 	}
 
 	/**
-	 * Record a compaction summary at its boundary and return its id.
+	 * Record a compaction summary on the tail and return its id.
 	 *
-	 * The summary is inserted into the tree as the parent of `firstKeptEntryId`, so
-	 * every entry from the kept boundary onward (including entries added while a summary
-	 * was generated, and branches later started from them) inherits it. The leaf does not
-	 * move. The system checkpoint is taken at the insertion point; system messages in the
-	 * kept range replay after it. Retain-none summaries, kept entries off the current
-	 * branch, and legacy branches with a compaction after the kept boundary are appended
-	 * at the leaf instead.
-	 *
-	 * The entry is written at the end of the file to keep file order chronological; the
-	 * re-parented kept entry requires an atomic rewrite of a persisted file.
+	 * The summary is a child of the current leaf, and the leaf advances to it. Kept
+	 * entries keep their parents, so a reader that opens the file and takes the last
+	 * record as the leaf walks the same path as this process. The summary is appended,
+	 * not spliced in: re-parenting the kept entry would hide that kept range from a
+	 * reader that treats the last line as the leaf. Retain-none summaries and kept
+	 * entries that are not on the current branch are appended at the leaf the same way.
+	 * A file that already re-parented the kept entry under the summary is still read.
 	 */
 	appendCompaction<T = unknown>(
 		summary: string,
