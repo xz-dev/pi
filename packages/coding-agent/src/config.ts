@@ -1,6 +1,6 @@
-import { accessSync, constants, existsSync, readFileSync, realpathSync } from "fs";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "fs";
 import { createRequire } from "module";
-import { homedir } from "os";
+import { homedir, tmpdir } from "os";
 import { basename, dirname, join, resolve, sep, win32 } from "path";
 import { fileURLToPath } from "url";
 import { spawnProcessSync } from "./utils/child-process.ts";
@@ -413,6 +413,32 @@ export function findNodePackageDir(startDir: string): string {
 		dir = dirname(dir);
 	}
 	return startDir;
+}
+
+/** This process's session-lock addon, or undefined when the package has none. Never searches cwd or PATH. */
+export function getSessionLockPath(): string | undefined {
+	const relative = join(
+		"native",
+		"session-lock",
+		"prebuilds",
+		`${process.platform}-${process.arch}`,
+		"session-lock.node",
+	);
+	if (isBunBinary) {
+		// copyFileSync cannot read /$bunfs. Write the bytes out, then require that path.
+		const embedded = `${process.platform === "win32" ? "B:/~BUN/root" : "/$bunfs/root"}/${relative}`;
+		try {
+			const bytes = readFileSync(embedded);
+			const dest = join(tmpdir(), "pi-session-lock", `${process.platform}-${process.arch}`, "session-lock.node");
+			mkdirSync(dirname(dest), { recursive: true });
+			writeFileSync(dest, bytes);
+			return dest;
+		} catch {
+			return undefined;
+		}
+	}
+	const candidate = join(getPackageDir(), relative);
+	return existsSync(candidate) ? candidate : undefined;
 }
 
 export function getPackageDir(): string {

@@ -429,9 +429,17 @@ export class RpcClient {
 	/**
 	 * Get the session entry tree.
 	 */
-	async getTree(): Promise<{ tree: SessionTreeNode[]; leafId: string | null }> {
+	async getTree(): Promise<{
+		tree: SessionTreeNode[];
+		leafId: string | null;
+		occupancy: { entryId: string | null; current: boolean; otherCount: number; pendingCount: number }[] | null;
+	}> {
 		const response = await this.send({ type: "get_tree" });
-		return this.getData<{ tree: SessionTreeNode[]; leafId: string | null }>(response);
+		return this.getData<{
+			tree: SessionTreeNode[];
+			leafId: string | null;
+			occupancy: { entryId: string | null; current: boolean; otherCount: number; pendingCount: number }[] | null;
+		}>(response);
 	}
 
 	/**
