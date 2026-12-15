@@ -28,6 +28,13 @@ const target = operatingSystemArchitecture() === "arm64" ? "linux-arm64-gnu" : "
 const bunAvailable = spawnSync("bun", ["--version"]).status === 0;
 const smokeScript = readFileSync(join(import.meta.dirname, "smoke-binary-release.mjs"), "utf8");
 
+test("linux gnu release smoke runs the concurrent session e2e when the script is present", () => {
+	assert.match(smokeScript, /smoke-concurrent-session\.mjs/);
+	assert.match(smokeScript, /sessionSmoke, executable/);
+	assert.match(smokeScript, /evidence\?\.status !== "passed"/);
+	assert.doesNotMatch(smokeScript, /"skipped"/);
+});
+
 test("command kill timeout is a hang guard separate from the measured performance limit", () => {
 	// A budget-sized kill timeout turned slow cold starts into opaque SIGTERM failures.
 	assert.match(smokeScript, /timeout: \(options\.timeout \?\? 60_000\) \* hangGuardScale/);
