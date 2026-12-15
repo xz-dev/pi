@@ -44,6 +44,8 @@ import {
 	createCustomMessage,
 } from "./messages.ts";
 import { getRawInputText, normalizeRawInputText, setRawInputText } from "./raw-input-text.ts";
+import { SessionFileDeletedError, SessionFileLock } from "./session-file-lock.ts";
+import { cleanupBinding } from "./session-route.ts";
 export const CURRENT_SESSION_VERSION = 3;
 
 export interface SessionHeader {
@@ -204,7 +206,8 @@ export type SessionEntry =
 	| CustomMessageEntry
 	| ContextEditEntry
 	| LabelEntry
-	| SessionInfoEntry;
+	| SessionInfoEntry
+	| SessionRunEntry;
 
 /** Run lifecycle metadata, stored in JSONL but not in the conversation tree. */
 export interface SessionRunEntry extends SessionEntryBase {
@@ -214,6 +217,10 @@ export interface SessionRunEntry extends SessionEntryBase {
 	state: "started" | "finished" | "aborted";
 	/** Run boundary flag; absent in older files, derive from `state` when reading. */
 	working?: "start" | "end";
+	/** Persisted user question that started this run, when there is one (D2). */
+	questionId?: string;
+	/** Complete boundary before the run, when the run has no user question (D2). */
+	baseId?: string;
 }
 
 /** Raw file entry (includes header and run lifecycle metadata). */
@@ -247,6 +254,12 @@ export interface SessionContext {
 	messages: AgentMessage[];
 	thinkingLevel: string;
 	model: { provider: string; modelId: string } | null;
+}
+
+export interface CompactionPlan {
+	epoch: number;
+	leafId: string | null;
+	compactionIds: string[];
 }
 
 export interface ContinuationCommit {
@@ -408,8 +421,49 @@ function migrateToCurrentVersion(entries: FileEntry[]): boolean {
 }
 
 /** Exported for testing */
+
 export function migrateSessionEntries(entries: FileEntry[]): void {
 	migrateToCurrentVersion(entries);
+}
+
+/**
+ * Plan that rewrites legacy top-level `run_state` records into native `custom`
+ * entries of type `xz.pi.run-state`, keeping the original id, parent and
+ * timestamp so existing references stay valid. Pure: returns the replacement
+ * records and never touches the file. Unknown versions and non-run_state
+ * records pass through unchanged.
+ */
+/**
+ * True when a compaction uses the legacy insertion layout: the first kept entry
+ * was re-parented under the summary (kept.parentId === summary.id). The tail-append
+ * layout never does this. Detection uses the parent edge, not file order.
+ */
+export function isLegacyInsertionCompaction(entries: FileEntry[], compactionId: string): boolean {
+	const compaction = entries.find((entry) => entry.type === "compaction" && entry.id === compactionId);
+	if (!compaction || compaction.type !== "compaction") return false;
+	const kept = entries.find((entry) => entry.type !== "session" && entry.id === compaction.firstKeptEntryId);
+	return kept !== undefined && kept.type !== "session" && kept.parentId === compaction.id;
+}
+
+export function planRunStateNormalization(entries: FileEntry[]): FileEntry[] {
+	return entries.map((entry) => {
+		if (entry.type !== "run_state") return entry;
+		const run = entry as SessionRunEntry;
+		return {
+			type: "custom",
+			id: run.id,
+			parentId: run.parentId,
+			timestamp: run.timestamp,
+			customType: "xz.pi.run-state",
+			data: {
+				version: 1,
+				sessionId: run.sessionId,
+				runId: run.runId,
+				state: run.state,
+				legacy: true,
+			},
+		} as FileEntry;
+	});
 }
 
 /** Exported for compaction.test.ts */
@@ -866,21 +920,47 @@ function sessionCwdMatches(cwd: string | undefined, resolvedCwd: string): boolea
 }
 
 /** Exported for testing */
+function fileActivity(path: string): { dialogue: number | undefined; header: number } {
+	let dialogue: number | undefined;
+	let header = 0;
+	if (!existsSync(path)) return { dialogue, header };
+	const text = readFileSync(path, "utf8");
+	for (const line of text.split("\n")) {
+		const entry = parseSessionEntryLine(line);
+		if (!entry) continue;
+		if (entry.type === "session") {
+			const time = Date.parse(entry.timestamp);
+			if (!Number.isNaN(time)) header = time;
+			continue;
+		}
+		if (entry.type !== "message") continue;
+		const time = getMessageActivityTime(entry);
+		if (time === undefined) continue;
+		dialogue = dialogue === undefined ? time : Math.max(dialogue, time);
+	}
+	return { dialogue, header };
+}
+
 export function findMostRecentSession(sessionDir: string, cwd?: string): string | null {
 	const resolvedSessionDir = normalizePath(sessionDir);
 	const resolvedCwd = cwd ? resolvePath(cwd) : undefined;
 	try {
-		const files = readdirSync(resolvedSessionDir)
+		const ranked = readdirSync(resolvedSessionDir)
 			.filter((file) => file.endsWith(".jsonl"))
 			.map((file) => join(resolvedSessionDir, file))
-			.map((path) => ({ path, mtime: statSync(path).mtimeMs }))
-			.sort((a, b) => b.mtime - a.mtime);
-
-		for (const { path } of files) {
-			const header = readSessionHeaderForDiscovery(path);
-			if (header && (!resolvedCwd || sessionCwdMatches(getSessionHeaderCwd(header), resolvedCwd))) return path;
-		}
-		return null;
+			.flatMap((path) => {
+				const header = readSessionHeaderForDiscovery(path);
+				if (!header || (resolvedCwd && !sessionCwdMatches(getSessionHeaderCwd(header), resolvedCwd))) return [];
+				return [{ path, ...fileActivity(path) }];
+			})
+			.sort((a, b) => {
+				if ((a.dialogue === undefined) !== (b.dialogue === undefined)) return a.dialogue === undefined ? 1 : -1;
+				const at = a.dialogue ?? a.header;
+				const bt = b.dialogue ?? b.header;
+				if (at !== bt) return bt - at;
+				return Buffer.compare(Buffer.from(a.path), Buffer.from(b.path));
+			});
+		return ranked[0]?.path ?? null;
 	} catch {
 		// Directory access and stat races make recent-session discovery unavailable.
 		return null;
@@ -1118,7 +1198,12 @@ export class SessionManager {
 	private customSessionDir: string | undefined;
 	private cwd: string;
 	private persist: boolean;
+	private bindingId = randomUUID();
+	private liveLock: SessionFileLock | undefined;
+	private takeoverLock: SessionFileLock | undefined;
+	private claimedFile: string | undefined;
 	private flushed: boolean = false;
+	private migrationPending = false;
 	private fileEntries: FileEntry[] = [];
 	/** The last getSessionName() answer and the entries it covers, see getSessionName(). */
 	private sessionNameCache?: { entries: FileEntry[]; length: number; name: string | undefined };
@@ -1127,10 +1212,18 @@ export class SessionManager {
 	private labelTimestampsById: Map<string, string> = new Map();
 	private leafId: string | null = null;
 	private generation = 0;
+	/** Navigation only. Appends do not move it. */
+	private navigationEpoch = 0;
+	private consumedBytes = 0;
+	private consumedIdentity = "";
+	private bytesReadLastRefresh = 0;
+	private externalIds = new Set<string>();
 	/** Entries recorded after a compaction must not predate it (see getEntriesAfterLatestCompaction). */
 	private latestCompactionTime = 0;
 	/** @internal Fault-injection seam for continuation publication tests. */
 	continuationFileWriter: ContinuationFileWriter = writeContinuationFile;
+	/** @internal Fault-injection seam for id allocation tests. */
+	idAllocator: (occupied: { has(id: string): boolean }) => string = generateId;
 
 	/**
 	 * @param customSessionDir Custom session directory, or undefined for the cwd's default directory.
@@ -1159,7 +1252,11 @@ export class SessionManager {
 		} else if (preloadedFileEntries?.length) {
 			this._loadEntries(preloadedFileEntries, newSessionOptions);
 		} else {
-			this.newSession(newSessionOptions);
+			const existing = newSessionOptions?.id
+				? SessionManager.findById(this.cwd, newSessionOptions.id, this.customSessionDir)
+				: undefined;
+			if (existing) this._setSessionFile(existing);
+			else this.newSession(newSessionOptions);
 		}
 	}
 
@@ -1189,6 +1286,8 @@ export class SessionManager {
 
 			this._loadEntries(entries);
 			this.flushed = true;
+			this._noteWatermark();
+			this._claim();
 		} else {
 			const explicitPath = this.sessionFile;
 			this.newSession();
@@ -1199,6 +1298,12 @@ export class SessionManager {
 	newSession(options?: NewSessionOptions): string | undefined {
 		if (options?.id !== undefined) {
 			assertValidSessionId(options.id);
+		}
+		if (this.sessionId) {
+			const previous = this.bindingId;
+			this.bindingId = randomUUID();
+			cleanupBinding(previous);
+			this.close();
 		}
 		this.sessionId = options?.id ?? createSessionId();
 		const timestamp = new Date().toISOString();
@@ -1220,9 +1325,77 @@ export class SessionManager {
 
 		if (this.persist) {
 			const fileTimestamp = timestamp.replace(/[:.]/g, "-");
-			this.sessionFile = join(this.getSessionDir(), `${fileTimestamp}_${this.sessionId}.jsonl`);
+			const created = join(this.getSessionDir(), `${fileTimestamp}_${this.sessionId}.jsonl`);
+			this.sessionFile = options?.id
+				? SessionFileLock.reserve(this.getSessionDir(), this.sessionId, created)
+				: created;
+			this._claim();
 		}
 		return this.sessionFile;
+	}
+
+	/** Take this manager's occupancy lock. A missing parent directory waits until the first write. */
+	private _claim(): void {
+		if (!this.persist || !this.sessionFile) return;
+		if (this.liveLock && this.claimedFile === this.sessionFile) return;
+		this.liveLock?.release();
+		this.liveLock = undefined;
+		this.claimedFile = undefined;
+		try {
+			this.liveLock = SessionFileLock.acquireLive(this.sessionFile, this.bindingId);
+			this.claimedFile = this.sessionFile;
+		} catch {
+			this.liveLock = undefined;
+		}
+	}
+
+	/** Release the occupancy lock. Idempotent. */
+	/** Stable id for this manager. Not the public session id. */
+	getBindingId(): string {
+		return this.bindingId;
+	}
+
+	/**
+	 * Occupancy at the local leaf. `null` means the lock directory could not be read.
+	 * `otherCount` counts other live locks. Pending forks are not tracked yet.
+	 */
+	getOccupancy(): { entryId: string | null; current: boolean; otherCount: number; pendingCount: number }[] | null {
+		if (!this.persist || !this.sessionFile) return null;
+		const count = SessionFileLock.liveCount(this.sessionFile);
+		if (count === null) return null;
+		const mine = this.liveLock ? 1 : 0;
+		return [
+			{
+				entryId: this.leafId,
+				current: mine === 1,
+				otherCount: Math.max(0, count - mine),
+				pendingCount: 0,
+			},
+		];
+	}
+
+	close(): void {
+		cleanupBinding(this.bindingId);
+		this.liveLock?.release();
+		this.takeoverLock?.release();
+		this.liveLock = undefined;
+		this.takeoverLock = undefined;
+		this.claimedFile = undefined;
+	}
+
+	/**
+	 * Claim the single automatic-recovery right for this file.
+	 * A second manager, or a manager with no file, does not get it.
+	 */
+	tryTakeover(): boolean {
+		if (this.takeoverLock) return true;
+		if (!this.persist || !this.sessionFile) return false;
+		try {
+			this.takeoverLock = SessionFileLock.tryTakeover(this.sessionFile);
+		} catch {
+			return false;
+		}
+		return this.takeoverLock !== undefined;
 	}
 
 	private _loadEntries(entries: FileEntry[], options?: NewSessionOptions): void {
@@ -1232,8 +1405,10 @@ export class SessionManager {
 			this.fileEntries = entries;
 			this.sessionId = header.id;
 
+			// Migration stays in memory (D7). The file is rewritten on the next
+			// real write, so a plain open never changes bytes.
 			if (migrateToCurrentVersion(this.fileEntries)) {
-				this._rewriteFile();
+				this.migrationPending = true;
 			}
 		} else {
 			this.newSession(options);
@@ -1250,9 +1425,11 @@ export class SessionManager {
 		this.leafId = null;
 		this.latestCompactionTime = 0;
 		for (const entry of this.fileEntries) {
-			if (entry.type === "session" || entry.type === "run_state") continue;
+			// The physical index keeps every record, including run_state, so a parent
+			// walk never breaks on an internal marker. Visible projections fold them out.
+			if (entry.type === "session") continue;
 			this.byId.set(entry.id, entry);
-			this.leafId = entry.id;
+			if (entry.type !== "run_state") this.leafId = entry.id;
 			if (entry.type === "message" && typeof entry.message === "object" && entry.message !== null) {
 				setRawInputText(entry.message, normalizeRawInputText(entry.__raw_inputText));
 			}
@@ -1328,6 +1505,105 @@ export class SessionManager {
 		return this.generation;
 	}
 
+	getNavigationEpoch(): number {
+		return this.navigationEpoch;
+	}
+
+	getConsumedBytes(): number {
+		return this.consumedBytes;
+	}
+
+	/** Bytes of the session file read by the last locked refresh. Zero when nothing changed. */
+	getBytesReadLastRefresh(): number {
+		return this.bytesReadLastRefresh;
+	}
+
+	private _newId(): string {
+		return this.idAllocator(this.byId);
+	}
+
+	private _noteWatermark(): void {
+		if (!this.sessionFile || !existsSync(this.sessionFile)) return;
+		const st = statSync(this.sessionFile);
+		this.consumedIdentity = `${st.dev}:${st.ino}`;
+		this.consumedBytes = st.size;
+	}
+
+	/** Index entries another writer committed. Does not move the local leaf. */
+	private _refreshNewEntries(pending?: SessionEntry | SessionRunEntry): void {
+		if (!this.sessionFile || !existsSync(this.sessionFile)) return;
+		const leafBefore = this.leafId;
+		const pendingWasLeaf = pending !== undefined && leafBefore === pending.id;
+		const restoreLeaf = () => {
+			if (pending && pendingWasLeaf) this.leafId = pending.id;
+			else if (leafBefore !== null && this.byId.has(leafBefore)) this.leafId = leafBefore;
+		};
+		const st = statSync(this.sessionFile);
+		const identity = `${st.dev}:${st.ino}`;
+		if (identity === this.consumedIdentity && st.size === this.consumedBytes) {
+			this.bytesReadLastRefresh = 0;
+			return;
+		}
+		const remember = (id: string, known: Set<string>) => {
+			if (!known.has(id)) this.externalIds.add(id);
+		};
+		if (identity !== this.consumedIdentity || st.size < this.consumedBytes) {
+			const leaf = pending ? pending.parentId : this.leafId;
+			const known = new Set(this.byId.keys());
+			if (pending && this.byId.get(pending.id) === pending) this.byId.delete(pending.id);
+			const pendingIndex = pending ? this.fileEntries.indexOf(pending as FileEntry) : -1;
+			if (pendingIndex >= 0) this.fileEntries.splice(pendingIndex, 1);
+			this._loadEntries(loadEntriesFromFile(this.sessionFile));
+			this.flushed = true;
+			for (const id of this.byId.keys()) remember(id, known);
+			this.leafId = leaf !== null && leaf !== undefined && this.byId.has(leaf) ? leaf : this.leafId;
+			if (pending) {
+				if (this.byId.has(pending.id)) pending.id = generateId(this.byId);
+				this.fileEntries.push(pending);
+				this.byId.set(pending.id, pending);
+				restoreLeaf();
+			}
+			this.bytesReadLastRefresh = st.size;
+			this._noteWatermark();
+			return;
+		}
+		const fd = openSync(this.sessionFile, "r");
+		try {
+			const length = st.size - this.consumedBytes;
+			const buffer = Buffer.allocUnsafe(length);
+			const read = readSync(fd, buffer, 0, length, this.consumedBytes);
+			this.bytesReadLastRefresh = read;
+			const text = buffer.subarray(0, read).toString("utf8");
+			const lastNewline = text.lastIndexOf("\n");
+			if (lastNewline === -1) return;
+			if (pending) {
+				const pendingIndex = this.fileEntries.indexOf(pending as FileEntry);
+				if (pendingIndex >= 0) this.fileEntries.splice(pendingIndex, 1);
+			}
+			for (const line of text.slice(0, lastNewline).split("\n")) {
+				const parsed = parseSessionEntryLine(line);
+				if (!parsed || parsed.type === "session") continue;
+				if (pending && this.byId.get(parsed.id) === pending) {
+					this.byId.delete(pending.id);
+					pending.id = generateId(this.byId);
+					this.byId.set(pending.id, pending);
+				}
+				if (this.byId.has(parsed.id)) continue;
+				this.fileEntries.push(parsed);
+				this.byId.set(parsed.id, parsed);
+				this.externalIds.add(parsed.id);
+			}
+			if (pending) {
+				this.fileEntries.push(pending);
+				this.byId.set(pending.id, pending);
+				restoreLeaf();
+			}
+			this.consumedBytes += Buffer.byteLength(text.slice(0, lastNewline + 1));
+		} finally {
+			closeSync(fd);
+		}
+	}
+
 	getSessionFile(): string | undefined {
 		return this.sessionFile;
 	}
@@ -1344,28 +1620,134 @@ export class SessionManager {
 		);
 	}
 
-	_persist(entry: SessionEntry | SessionRunEntry): void {
-		if (!this.persist || !this.sessionFile) return;
-
-		if (!this.flushed) {
-			if (!this._hasConversation()) return;
-			mkdirSync(dirname(this.sessionFile), { recursive: true });
-			const fd = openSync(this.sessionFile, "wx");
-			try {
-				for (const e of this.fileEntries) {
-					writeFileSync(fd, `${JSON.stringify(e)}\n`);
-				}
-			} finally {
-				closeSync(fd);
-			}
-			this.flushed = true;
-		} else {
-			appendFileSync(this.sessionFile, `${JSON.stringify(entry)}\n`);
+	_persist(entry: SessionEntry | SessionRunEntry, plan?: CompactionPlan): boolean {
+		if (!this.persist || !this.sessionFile) return true;
+		mkdirSync(dirname(this.sessionFile), { recursive: true });
+		this._claim();
+		const lock = SessionFileLock.acquire(this.sessionFile);
+		try {
+			return this._persistLocked(entry, plan);
+		} finally {
+			lock.release();
 		}
 	}
 
+	private _persistLocked(entry: SessionEntry | SessionRunEntry, plan?: CompactionPlan): boolean {
+		if (!this.sessionFile) return true;
+
+		if (this.migrationPending) {
+			this._rewriteFile();
+			this.migrationPending = false;
+			this.flushed = true;
+			return true;
+		}
+		if (!this.flushed) {
+			if (!this._hasConversation()) return true;
+			mkdirSync(dirname(this.sessionFile), { recursive: true });
+			try {
+				const fd = openSync(this.sessionFile, "wx");
+				try {
+					for (const e of this.fileEntries) {
+						writeFileSync(fd, `${JSON.stringify(e)}\n`);
+					}
+				} finally {
+					closeSync(fd);
+				}
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+				const pending = entry;
+				this._loadEntries(loadEntriesFromFile(this.sessionFile));
+				this.flushed = true;
+				if (!this.byId.has(pending.id)) {
+					this.fileEntries.push(pending);
+					this.byId.set(pending.id, pending);
+					this.leafId = pending.id;
+					const fd = openSync(this.sessionFile, "a");
+					try {
+						writeFileSync(fd, `${JSON.stringify(pending)}\n`);
+						fsyncSync(fd);
+					} finally {
+						closeSync(fd);
+					}
+				}
+				this._noteWatermark();
+				return true;
+			}
+			this.flushed = true;
+			this._noteWatermark();
+		} else {
+			if (!existsSync(this.sessionFile)) throw new SessionFileDeletedError(this.sessionFile);
+			this._refreshNewEntries(entry);
+			if (plan && this._compactionPlanExpired(plan, entry)) {
+				this._dropPending(entry);
+				if (entry.type === "compaction" && entry.usage) this._appendUsageRecord(entry.parentId, entry.usage);
+				return false;
+			}
+			const fd = openSync(this.sessionFile, "a");
+			try {
+				writeFileSync(fd, `${JSON.stringify(entry)}\n`);
+				fsyncSync(fd);
+			} finally {
+				closeSync(fd);
+			}
+			this._noteWatermark();
+		}
+		return true;
+	}
+
+	private _dropPending(entry: SessionEntry | SessionRunEntry): void {
+		const index = this.fileEntries.lastIndexOf(entry as FileEntry);
+		if (index >= 0) this.fileEntries.splice(index, 1);
+		if (this.byId.get(entry.id) === entry) this.byId.delete(entry.id);
+	}
+
+	private _appendUsageRecord(parentId: string | null, usage: Usage): void {
+		const entry: UsageEntry = {
+			type: "usage",
+			id: generateId(this.byId),
+			parentId,
+			timestamp: this._entryTimestamp(),
+			kind: "compaction",
+			provider: "",
+			model: "",
+			usage,
+		};
+		this.fileEntries.push(entry);
+		this.byId.set(entry.id, entry);
+		this.leafId = entry.id;
+		const fd = openSync(this.sessionFile!, "a");
+		try {
+			writeFileSync(fd, `${JSON.stringify(entry)}\n`);
+			fsyncSync(fd);
+		} finally {
+			closeSync(fd);
+		}
+		this._noteWatermark();
+		this.generation++;
+	}
+
+	private _compactionPlanExpired(plan: CompactionPlan, pending: SessionEntry | SessionRunEntry): boolean {
+		if (plan.epoch !== this.navigationEpoch) return true;
+		const known = new Set(plan.compactionIds);
+		return this.fileEntries.some((entry) => entry !== pending && entry.type === "compaction" && !known.has(entry.id));
+	}
+
+	/** Snapshot a background compaction must still match when it is published. */
+	compactionPlan(): CompactionPlan {
+		return {
+			epoch: this.navigationEpoch,
+			leafId: this.leafId,
+			compactionIds: this.fileEntries.filter((entry) => entry.type === "compaction").map((entry) => entry.id),
+		};
+	}
+
 	/** Record a run without moving the leaf or invalidating a retry publication transaction. */
-	appendRunState(state: SessionRunEntry["state"], runId?: string, parentId = this.leafId): string {
+	appendRunState(
+		state: SessionRunEntry["state"],
+		runId?: string,
+		parentId = this.leafId,
+		bounds?: { questionId?: string; baseId?: string },
+	): string {
 		const id = randomUUID();
 		const entry: SessionRunEntry = {
 			type: "run_state",
@@ -1376,6 +1758,8 @@ export class SessionManager {
 			runId: runId ?? id,
 			state,
 			working: state === "started" ? "start" : "end",
+			...(bounds?.questionId ? { questionId: bounds.questionId } : {}),
+			...(bounds?.baseId ? { baseId: bounds.baseId } : {}),
 		};
 		this.fileEntries.push(entry);
 		this._persist(entry);
@@ -1393,6 +1777,25 @@ export class SessionManager {
 	 * any earlier end. User messages do not lift an end; files without flags
 	 * are read as if there were no record.
 	 */
+	/**
+	 * Where a second window should attach (C1b/C1c). An unfinished run contributes
+	 * its persisted question, or the boundary from before the run when there is no
+	 * question. An idle session contributes the default dialogue end.
+	 */
+	forkPoint(): string | null {
+		if (this.hasUnfinishedWork()) {
+			for (let i = this.fileEntries.length - 1; i >= 0; i--) {
+				const entry = this.fileEntries[i];
+				if (entry.type !== "run_state" || entry.sessionId !== this.sessionId) continue;
+				const working = entry.working ?? (entry.state === "started" ? "start" : "end");
+				if (working === "end") break;
+				if (entry.questionId ?? entry.baseId) return entry.questionId ?? entry.baseId ?? null;
+				break;
+			}
+		}
+		return this.getDefaultLeaf();
+	}
+
 	hasUnfinishedWork(): boolean {
 		const branchIds = new Set(this.getBranch().map((entry) => entry.id));
 		// A run belongs to the active branch when any of its records anchors on it;
@@ -1414,20 +1817,27 @@ export class SessionManager {
 		return false;
 	}
 
-	private _appendEntry(entry: SessionEntry): void {
+	private _appendEntry(entry: SessionEntry, plan?: CompactionPlan): void {
 		const previousLeafId = this.leafId;
 		this.fileEntries.push(entry);
 		this.byId.set(entry.id, entry);
 		this.leafId = entry.id;
 		try {
-			this._persist(entry);
+			if (!this._persist(entry, plan)) {
+				if (this.byId.get(entry.id) === entry) {
+					if (this.fileEntries.at(-1) === entry) this.fileEntries.pop();
+					this.byId.delete(entry.id);
+					this.leafId = previousLeafId;
+				}
+				return;
+			}
 		} catch (error) {
 			// Keep memory in line with the file: an entry that was not written must not become the
 			// parent of later entries, or the file would hold entries pointing to a missing parent.
-			this.fileEntries.pop();
+			if (this.fileEntries.at(-1) === entry) this.fileEntries.pop();
 			// A later append at the same length would otherwise look covered by the cached session name.
 			this.sessionNameCache = undefined;
-			this.byId.delete(entry.id);
+			if (this.byId.get(entry.id) === entry) this.byId.delete(entry.id);
 			this.leafId = previousLeafId;
 			throw error;
 		}
@@ -1441,7 +1851,9 @@ export class SessionManager {
 	 */
 	private _stateAppendedSince(commit: ContinuationCommit): CustomEntry[] {
 		// Tree entries appended since the retry started: byId keeps append order and holds only tree entries.
-		const newEntries = [...this.byId.values()].slice(commit.expectedEntryCount);
+		const newEntries = [...this.byId.values()]
+			.slice(commit.expectedEntryCount)
+			.filter((entry) => !this.externalIds.has(entry.id));
 		const appended: CustomEntry[] = [];
 		let parentId = commit.expectedLeafId;
 		for (const entry of newEntries) {
@@ -1478,14 +1890,27 @@ export class SessionManager {
 		if (this.sessionId !== commit.expectedSessionId) {
 			throw new Error("Session changed before retry continuation could be committed");
 		}
+		if (commit.messages.length === 0) {
+			throw new Error("Retry continuation commit requires at least one message");
+		}
+		if (this.persist && this.sessionFile) {
+			mkdirSync(dirname(this.sessionFile), { recursive: true });
+			const lock = SessionFileLock.acquire(this.sessionFile);
+			try {
+				this._refreshNewEntries();
+				return this._publishContinuation(commit);
+			} finally {
+				lock.release();
+			}
+		}
+		return this._publishContinuation(commit);
+	}
+
+	private _publishContinuation(commit: ContinuationCommit): string {
 		const carriedState = this._stateAppendedSince(commit);
 		if (commit.branchFromId !== null && !this.byId.has(commit.branchFromId)) {
 			throw new Error(`Entry ${commit.branchFromId} not found`);
 		}
-		if (commit.messages.length === 0) {
-			throw new Error("Retry continuation commit requires at least one message");
-		}
-
 		const entries: Array<SessionMessageEntry | CustomEntry> = [];
 		let parentId = commit.branchFromId;
 		const reservedIds = new Map(this.byId);
@@ -1556,7 +1981,7 @@ export class SessionManager {
 		const rawInputText = getRawInputText(message);
 		const entry: SessionMessageEntry = {
 			type: "message",
-			id: generateId(this.byId),
+			id: this._newId(),
 			parentId: this.leafId,
 			timestamp: this._entryTimestamp(),
 			...(rawInputText ? { __raw_inputText: rawInputText } : {}),
@@ -1570,7 +1995,7 @@ export class SessionManager {
 	appendThinkingLevelChange(thinkingLevel: string): string {
 		const entry: ThinkingLevelChangeEntry = {
 			type: "thinking_level_change",
-			id: generateId(this.byId),
+			id: this._newId(),
 			parentId: this.leafId,
 			timestamp: this._entryTimestamp(),
 			thinkingLevel,
@@ -1583,7 +2008,7 @@ export class SessionManager {
 	appendModelChange(provider: string, modelId: string): string {
 		const entry: ModelChangeEntry = {
 			type: "model_change",
-			id: generateId(this.byId),
+			id: this._newId(),
 			parentId: this.leafId,
 			timestamp: this._entryTimestamp(),
 			provider,
@@ -1597,7 +2022,7 @@ export class SessionManager {
 	appendUsage(kind: string, provider: string, model: string, usage: Usage, note?: string): UsageEntry {
 		const entry: UsageEntry = {
 			type: "usage",
-			id: generateId(this.byId),
+			id: this._newId(),
 			parentId: this.leafId,
 			timestamp: this._entryTimestamp(),
 			kind,
@@ -1631,8 +2056,9 @@ export class SessionManager {
 		details?: T,
 		fromHook?: boolean,
 		usage?: Usage,
+		plan?: CompactionPlan,
 	): string {
-		const id = generateId(this.byId);
+		const id = this._newId();
 		const branch = this.getBranch();
 		const keptIndex = firstKeptEntryId ? branch.findIndex((entry) => entry.id === firstKeptEntryId) : -1;
 		const kept =
@@ -1646,10 +2072,9 @@ export class SessionManager {
 			: Number.NEGATIVE_INFINITY;
 		const time = Math.max(Date.now(), latestKept + 1);
 		const timestamp = new Date(time).toISOString();
-		const parentId = kept ? kept.parentId : this.leafId;
-		const systemMessage = getCurrentSystemMessage(
-			parentId === null ? [] : buildSessionProjection(this.getEntries(), parentId, this.byId).messages,
-		);
+		// Tail-append layout (D5): the summary is a child of the current leaf.
+		const parentId = this.leafId;
+		const systemMessage = getCurrentSystemMessage(this.buildSessionProjection().messages);
 		const entry: CompactionEntry<T> = {
 			type: "compaction",
 			id,
@@ -1663,35 +2088,9 @@ export class SessionManager {
 			fromHook,
 			...(systemMessage ? { systemMessage: { ...systemMessage, timestamp: new Date(timestamp).getTime() } } : {}),
 		};
-		if (!kept) {
-			this._appendEntry(entry);
-			this.latestCompactionTime = Math.max(this.latestCompactionTime, time);
-			return entry.id;
-		}
-
-		if (this.persist && this.sessionFile && this.flushed) {
-			const lines = this.fileEntries.map((fileEntry) =>
-				JSON.stringify(fileEntry === kept ? { ...kept, parentId: id } : fileEntry),
-			);
-			const temporaryFile = `${this.sessionFile}.compaction-${process.pid}-${randomUUID()}.tmp`;
-			try {
-				this.continuationFileWriter(
-					temporaryFile,
-					this.sessionFile,
-					Buffer.from([...lines, JSON.stringify(entry)].map((line) => `${line}\n`).join("")),
-				);
-			} catch (error) {
-				rmSync(temporaryFile, { force: true });
-				throw error;
-			}
-		}
-		// Re-parent in place only after the write succeeded; existing references stay valid.
-		kept.parentId = id;
+		this._appendEntry(entry, plan);
+		if (!this.byId.has(entry.id)) return this.leafId ?? "";
 		this.latestCompactionTime = Math.max(this.latestCompactionTime, time);
-		this.fileEntries.push(entry);
-		this.byId.set(entry.id, entry);
-		this.generation++;
-		if (!this.flushed) this._persist(entry);
 		return entry.id;
 	}
 
@@ -1701,7 +2100,7 @@ export class SessionManager {
 			type: "custom",
 			customType,
 			data,
-			id: generateId(this.byId),
+			id: this._newId(),
 			parentId: this.leafId,
 			timestamp: this._entryTimestamp(),
 		};
@@ -1714,7 +2113,7 @@ export class SessionManager {
 		const sanitizedName = name.replace(/[\r\n]+/g, " ").trim();
 		const entry: SessionInfoEntry = {
 			type: "session_info",
-			id: generateId(this.byId),
+			id: this._newId(),
 			parentId: this.leafId,
 			timestamp: this._entryTimestamp(),
 			name: sanitizedName,
@@ -1766,7 +2165,7 @@ export class SessionManager {
 			display,
 			details,
 			...(origin !== undefined ? { origin } : {}),
-			id: generateId(this.byId),
+			id: this._newId(),
 			parentId: this.leafId,
 			timestamp: this._entryTimestamp(),
 		};
@@ -1805,7 +2204,7 @@ export class SessionManager {
 				: replacement;
 		const entry: ContextEditEntry = {
 			type: "context_edit",
-			id: generateId(this.byId),
+			id: this._newId(),
 			parentId: this.leafId,
 			timestamp: this._entryTimestamp(),
 			targetId,
@@ -1818,6 +2217,34 @@ export class SessionManager {
 	// =========================================================================
 	// Tree Traversal
 	// =========================================================================
+
+	/**
+	 * End of the path that holds the last real user or assistant message, in file
+	 * order. Metadata appended on a side branch does not move it. Returns null when
+	 * the session has no dialogue.
+	 */
+	/** Move the leaf to the last real dialogue, without counting as navigation. */
+	adoptDefaultLeaf(): void {
+		const leaf = this.getDefaultLeaf();
+		if (leaf && this.byId.has(leaf)) this.leafId = leaf;
+	}
+
+	getDefaultLeaf(): string | null {
+		let lastDialogue: string | null = null;
+		for (const entry of this.fileEntries) {
+			if (entry.type !== "message") continue;
+			const role = (entry.message as { role?: string } | undefined)?.role;
+			if (role === "user" || role === "assistant") lastDialogue = entry.id;
+		}
+		if (!lastDialogue) return null;
+		// Walk forward along direct children that are state, not new dialogue.
+		let cursor = lastDialogue;
+		for (const entry of this.fileEntries) {
+			if (entry.type === "session" || entry.type === "message") continue;
+			if (entry.parentId === cursor) cursor = entry.id;
+		}
+		return cursor;
+	}
 
 	getLeafId(): string | null {
 		return this.leafId;
@@ -1837,7 +2264,7 @@ export class SessionManager {
 	getChildren(parentId: string): SessionEntry[] {
 		const children: SessionEntry[] = [];
 		for (const entry of this.byId.values()) {
-			if (entry.parentId === parentId) {
+			if (entry.parentId === parentId && entry.type !== "run_state") {
 				children.push(entry);
 			}
 		}
@@ -1862,7 +2289,7 @@ export class SessionManager {
 		}
 		const entry: LabelEntry = {
 			type: "label",
-			id: generateId(this.byId),
+			id: this._newId(),
 			parentId: this.leafId,
 			timestamp: this._entryTimestamp(),
 			targetId,
@@ -1889,7 +2316,9 @@ export class SessionManager {
 		const startId = fromId ?? this.leafId;
 		let current = startId ? this.byId.get(startId) : undefined;
 		while (current) {
-			path.push(current);
+			// run_state is physical bookkeeping. The visible branch projects past it
+			// so callers see the real parent chain.
+			if (current.type !== "run_state") path.push(current);
 			current = current.parentId ? this.byId.get(current.parentId) : undefined;
 		}
 		path.reverse();
@@ -1994,12 +2423,39 @@ export class SessionManager {
 	 * will create a child of that entry, forming a new branch. Existing entries
 	 * are not modified or deleted.
 	 */
+	/**
+	 * Project the context for a target that sits before the tail compaction on the
+	 * current path. Returns the summary, the kept entries up to and including the
+	 * target, without moving the leaf or writing anything. A target not covered by
+	 * a summary returns its plain ancestor path.
+	 */
+	projectRollback(targetId: string): SessionEntry[] {
+		const path = this.getBranch();
+		const summary = [...path].reverse().find((entry) => entry.type === "compaction");
+		if (!summary || summary.type !== "compaction") {
+			return buildSessionPath(this.getEntries(), targetId, this.byId);
+		}
+		const targetPath = buildSessionPath(this.getEntries(), targetId, this.byId);
+		if (!targetPath.some((entry) => entry.id === summary.firstKeptEntryId) && targetId !== summary.firstKeptEntryId) {
+			return targetPath;
+		}
+		const projected: SessionEntry[] = [summary];
+		let started = false;
+		for (const entry of targetPath) {
+			if (entry.id === summary.firstKeptEntryId) started = true;
+			if (started) projected.push(entry);
+			if (entry.id === targetId) break;
+		}
+		return projected;
+	}
+
 	branch(branchFromId: string): void {
 		if (!this.byId.has(branchFromId)) {
 			throw new Error(`Entry ${branchFromId} not found`);
 		}
 		this.leafId = branchFromId;
 		this.generation++;
+		this.navigationEpoch++;
 	}
 
 	/**
@@ -2010,6 +2466,7 @@ export class SessionManager {
 	resetLeaf(): void {
 		this.leafId = null;
 		this.generation++;
+		this.navigationEpoch++;
 	}
 
 	/**
@@ -2032,7 +2489,7 @@ export class SessionManager {
 		this.generation++;
 		const entry: BranchSummaryEntry = {
 			type: "branch_summary",
-			id: generateId(this.byId),
+			id: this._newId(),
 			parentId: branchFromId,
 			timestamp: this._entryTimestamp(),
 			fromId,
@@ -2211,7 +2668,9 @@ export class SessionManager {
 		const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
 		const mostRecent = findMostRecentSession(dir, filterCwd ? cwd : undefined);
 		if (mostRecent) {
-			return new SessionManager(cwd, sessionDir, mostRecent, true);
+			const manager = new SessionManager(cwd, sessionDir, mostRecent, true);
+			manager.adoptDefaultLeaf();
+			return manager;
 		}
 		return new SessionManager(cwd, sessionDir, undefined, true);
 	}
