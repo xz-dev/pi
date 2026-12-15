@@ -155,12 +155,31 @@ for target in "${PLATFORMS_REQUESTED[@]}"; do
 		asset_args+=(--asset="$build_dir/native")
 		native_embedded=true
 	fi
-	session_lock="native/session-lock/prebuilds/$target/session-lock.node"
-	if [[ -f "$session_lock" ]]; then
-		mkdir -p "$build_dir/native/session-lock/prebuilds/$target"
-		cp "$session_lock" "$build_dir/native/session-lock/prebuilds/$target/session-lock.node"
-		if [[ "${native_embedded:-false}" == false ]]; then
-			asset_args+=(--asset="$build_dir/native")
+	# The loader reads native/session-lock/prebuilds/<platform>-<arch>, not the
+	# Bun target id. Linux gnu is the only place this smoke builds the addon.
+	if [[ "$target" == linux-* && "$target" != *musl* ]]; then
+		case "$target" in
+			linux-x64*) lock_arch="x64" ;;
+			linux-arm64*) lock_arch="arm64" ;;
+			*) lock_arch="" ;;
+		esac
+		if [[ -n "$lock_arch" && -f native/session-lock/linux/build.sh ]]; then
+			host_arch="$(uname -m)"
+			case "$host_arch" in
+				x86_64) host_arch="x64" ;;
+				aarch64 | arm64) host_arch="arm64" ;;
+			esac
+			if [[ "$host_arch" == "$lock_arch" ]]; then
+				bash native/session-lock/linux/build.sh
+			fi
+		fi
+		session_lock="native/session-lock/prebuilds/linux-$lock_arch/session-lock.node"
+		if [[ -n "$lock_arch" && -f "$session_lock" ]]; then
+			mkdir -p "$build_dir/native/session-lock/prebuilds/linux-$lock_arch"
+			cp "$session_lock" "$build_dir/native/session-lock/prebuilds/linux-$lock_arch/session-lock.node"
+			if [[ "${native_embedded:-false}" == false ]]; then
+				asset_args+=(--asset="$build_dir/native")
+			fi
 		fi
 	fi
 	# Windows has no POSIX shell for the runtime-written node launcher, so the
