@@ -30,6 +30,10 @@ test("a pi executable that does not take session locks fails", () => {
 });
 
 test("a compiled binary loads the embedded session-lock addon", () => {
+	const built = spawnSync(process.execPath, [join(codingAgent, "native", "session-lock", "build.mjs")], {
+		encoding: "utf8",
+	});
+	assert.equal(built.status, 0, `${built.stdout ?? ""}\n${built.stderr ?? ""}`);
 	const dir = mkdtempSync(join(tmpdir(), "pi-e2e-embedded-"));
 	const entry = join(dir, "hold.ts");
 	writeFileSync(

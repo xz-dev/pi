@@ -1,0 +1,3 @@
+# Host builds land here (build.mjs). Nothing in this directory is a release input.
+*
+!.gitignore
