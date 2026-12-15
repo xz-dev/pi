@@ -332,10 +332,7 @@ Extension tooling, skills, and subprocess environment.
   - Use case: English diagnostics can take fewer tokens when Pi sends tool output to the model. Savings depend on the tool, language and tokenizer. This does not translate output from tools that ignore the locale.
   - Patch branch: [`patch/env-overrides`](https://github.com/xz-dev/pi/tree/patch/env-overrides)
 
-- Cancel an unread HTTP response from the machine once it is collected.
-  - Use case: Dropping a response without reading its body frees that request's slot, socket and window, as Node's `fetch` does.
-  - Limits: A body someone started reading stays theirs to finish. The openHttp test and its assertions are unchanged. Retire this patch when upstream drops the settled response from the in-flight request callbacks.
-  - Patch branch: [`patch/env-http-response-release`](https://github.com/xz-dev/pi/tree/patch/env-http-response-release)
+- Retired `patch/env-http-response-release`: upstream `f8267c8ee1` drops `send()`'s promise settlers once the response promise resolves, so an unread response can be collected and cancelled on Node 22 and 24. The upstream test waits for collection, then for the socket to close. The branch is not an active sync input.
 
 - Drain already-queued output before ending native process collection at the post-exit silence deadline.
   - Use case: Preserve final protocol bytes when the process runner resumes after its deadline with output already queued.
