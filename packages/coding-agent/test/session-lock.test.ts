@@ -4,12 +4,16 @@
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 const require = createRequire(import.meta.url);
-const binding = require("../native/session-lock/prebuilds/linux-x64/session-lock.node") as {
+const bindingPath = fileURLToPath(
+	new URL(`../native/session-lock/prebuilds/${process.platform}-${process.arch}/session-lock.node`, import.meta.url),
+);
+const binding = require(bindingPath) as {
 	accountHome(): string;
 	fileIdentity(path: string): { dev: number; ino: number };
 	tryLock(path: string): { busy: boolean; handle?: unknown };
@@ -25,8 +29,8 @@ describe("session-lock binding", () => {
 
 	it("resolves the account home independent of HOME", () => {
 		const home = binding.accountHome();
-		expect(home.startsWith("/")).toBe(true);
-		expect(home).not.toBe("");
+		expect(home).toBe(userInfo().homedir);
+		expect(home.length).toBeGreaterThan(0);
 	});
 
 	it("reports a stable file identity", () => {
