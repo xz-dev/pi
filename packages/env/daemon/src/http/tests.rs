@@ -776,6 +776,8 @@ fn the_timeout_bounds_the_whole_head() {
         assert_eq!(code(exchange(&plain(), request).0), "ETIMEDOUT");
         assert!(started.elapsed() < Duration::from_secs(2), "{port}");
     }
+    // 1e22 ms is 1e19 seconds, past an i64. Every OS must answer EINVAL and must not connect:
+    // Windows' Instant would otherwise accept the duration and the closed port would be ECONNREFUSED.
     for huge in [1e300, 1e22] {
         let request = json!({ "method": "GET", "url": "http://127.0.0.1:1/", "timeoutMs": huge });
         assert_eq!(code(exchange(&plain(), request).0), "EINVAL", "{huge}");

@@ -71,6 +71,10 @@ impl Request {
                 .as_f64()
                 .filter(|ms| ms.is_finite() && *ms > 0.0)
                 .and_then(|ms| Duration::try_from_secs_f64(ms / 1000.0).ok())
+                // A deadline is an i64 second count on every OS we ship. Windows' Instant can add a
+                // duration past that, and the connect then fails with the socket error (ECONNREFUSED
+                // to a closed port) instead of EINVAL. Reject it here, before any connect.
+                .filter(|timeout| timeout.as_secs() <= i64::MAX as u64)
                 .ok_or_else(|| invalid("timeoutMs must be a positive number in range"))?,
         };
         Ok(Request {
