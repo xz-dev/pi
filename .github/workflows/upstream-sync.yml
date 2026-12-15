@@ -257,7 +257,7 @@ jobs:
         run: |
           # Schema defaults derive from SETTINGS_DEFAULTS, so a distribution overlay patch and a
           # feature patch can each be self-consistent while the merged default differs from both.
-          # Regenerate after the squash merges instead of forcing one patch to predict the other.
+          # Regenerate after the input replay instead of forcing one patch to predict the other.
           npm --prefix packages/coding-agent run generate:schemas
           if ! git diff --quiet -- packages/coding-agent/schemas; then
             git add -- packages/coding-agent/schemas
