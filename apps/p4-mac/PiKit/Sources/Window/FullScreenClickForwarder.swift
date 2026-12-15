@@ -56,7 +56,10 @@ final class FullScreenClickForwarder {
 			forwarding.removeAll()
 			return event
 		}
-		guard let source = event.window, source !== window, window.standardWindowButton(.closeButton)?.window === source
+		// An event made from a CGEvent can carry a window number and no window (macOS 26.7). The bar's
+		// window is the one with that number.
+		guard let source = event.window ?? NSApp.window(withWindowNumber: event.windowNumber),
+			source !== window, window.standardWindowButton(.closeButton)?.window === source
 		else { return event }
 		// The mouse's side buttons go through the page's history instead (PageHistory.swift).
 		if event.type.isOtherMouse, HistoryShortcuts.sideButton(event.buttonNumber) != nil { return event }
@@ -125,7 +128,20 @@ extension NSEvent {
 				copy.setDoubleValueField(field, value: original.getDoubleValueField(field))
 			}
 		}
-		return NSEvent(cgEvent: copy)
+		return Self.synthesized(copy, at: location)
+	}
+
+	/// Wraps a synthetic mouse or scroll event at its intended window point without moving its screen point.
+	@MainActor static func synthesized(_ event: CGEvent, at location: NSPoint) -> NSEvent? {
+		guard let wrapped = NSEvent(cgEvent: event) else { return nil }
+		let actual = wrapped.locationInWindow
+		guard actual != location else { return wrapped }
+		// macOS 26 can read the global Quartz point as window-local. Compensate only while AppKit
+		// constructs the event. Quartz's y axis runs down, the window's up.
+		let screen = event.location
+		event.location = CGPoint(x: screen.x + (location.x - actual.x), y: screen.y - (location.y - actual.y))
+		defer { event.location = screen }
+		return NSEvent(cgEvent: event)
 	}
 
 	/// A scroll's integer fields: its deltas in lines and points, whether it is a trackpad's, its phases.
