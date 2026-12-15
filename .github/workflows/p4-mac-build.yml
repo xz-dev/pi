@@ -4,7 +4,7 @@
 # (upstream a19c4cc791). The fork's Mac validation is validation-only — no
 # signing, notarization or distribution — and lives in p4-mac.yml +
 # p4-mac-macos.yml with the runner fallback lanes. This file exists so the
-# ci squash merge owns the path: without it upstream's version would merge
+# ci's integration owns the path: without it upstream's version would merge
 # into main silently and eventually run against a fork it was never meant
 # for. If you are here to adopt upstream's split, delete this file and
 # port the fork's lanes instead.
