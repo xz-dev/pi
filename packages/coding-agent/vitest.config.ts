@@ -1,11 +1,16 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig, mergeConfig } from "vitest/config";
 import baseConfig, { workspaceSourcePaths } from "../../vitest.base.ts";
+
+// Absolute: one focused test runs this config from the repo root, where a
+// relative ./test/ path is not packages/coding-agent/test.
+const sessionLockSetup = fileURLToPath(new URL("./test/session-lock-setup.ts", import.meta.url));
 
 export default mergeConfig(
 	baseConfig,
 	defineConfig({
 		test: {
-			globalSetup: ["./test/session-lock-setup.ts"],
+			globalSetup: [sessionLockSetup],
 			globals: true,
 			environment: "node",
 			testTimeout: 30000,
