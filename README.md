@@ -62,7 +62,7 @@ Features:
 - [Hide startup diagnostics by default](docs/downstream-changes.md#tui-and-display)
 - [Refresh model catalogs](docs/downstream-changes.md#models-and-providers) with `Ctrl+R` in `/model` or `/scoped-models`, or from the CLI with `pi --list-models --refresh`
 - [Set a default thinking level for each model](docs/downstream-changes.md#models-and-providers) in `/settings`
-- [Model and thinking switch hints](docs/downstream-changes.md#model-and-thinking-switches) (preview the latest switch, then show the value used)
+- [Model and thinking switch notices](docs/downstream-changes.md#model-and-thinking-switches) stay at the bottom until the switch applies, then freeze in place
 - Per-skill automatic invocation controls; manual `/skill:<name>` stays available
 - Detect slow extensions (opt-in)
 - Clean old binary backups in the install directory (`pi update --clean`)
