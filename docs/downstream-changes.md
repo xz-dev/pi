@@ -239,12 +239,14 @@ Use `app.tools.expand` (default `Ctrl+O`) to expand or collapse `Processing:`, `
 
 ### Model and thinking switches
 
-The footer tracks your selection immediately. Chat previews the latest switch for the model and thinking level independently. Once a chat request uses the selection, the same line shows the effective value.
+The footer tracks your selection immediately. Chat shows one notice for the switch. While a run is in progress the notice stays pinned to the bottom of the transcript, including while later tool output arrives. Once the selection is what the session is using, the notice freezes where it is and later messages render below it.
 
-- Example: `Model: A → B` becomes `Model: B → C` if you switch again before sending, then `Model: C` when the request goes out. `Thinking level: low → high` becomes `Thinking level: high` the same way. A round trip before sending leaves no permanent hint.
+- Idle: the session already has the new model or thinking level, so the notice freezes as soon as you switch. `Model: B` or `Thinking level: high`. Switching again before anything else is written updates that same notice, and a round trip back to the original removes it.
+- During a run: the current request keeps the selection it was prepared with. The notice stays last until the next request adopts the new one, then freezes. Repeated edits keep the original value on the left and the latest value on the right: `Model: A → C`, not `Model: B → C`. Switching back to the original removes the notice. A local failure before that request is sent leaves it pending.
+- Both in one window: one line, `Model: old_model:old_think -> new_model:new_think` while pending, and `Model: new_model:new_think` once applied.
 - Controls: Keyboard cycling, commands and selectors share this behavior. Saving a default still has its own confirmation. Changes made while a request runs apply to the next request, including a tool follow-up.
-- Limits: A server rejection counts as a sent request; retrying the same selection adds no duplicate. A local failure before sending leaves the preview pending. Background work and automatic routing alone add no hint. Hints are not saved in the conversation or sent to the model.
-- Patch branch: [`patch/message-origin`](https://github.com/xz-dev/pi/tree/patch/message-origin)
+- Limits: A server rejection counts as a sent request; retrying the same selection adds no duplicate. Background work and automatic routing alone add no hint. Notices are display-only: they are not saved in the session JSONL and are not sent to the model. Reloading the session does not show them. `model_change` and `thinking_level_change` entries are unchanged.
+- Patch branches: [`patch/message-origin`](https://github.com/xz-dev/pi/tree/patch/message-origin), [`patch/request-switch-notices`](https://github.com/xz-dev/pi/tree/patch/request-switch-notices)
 
 ## Models and providers
 
