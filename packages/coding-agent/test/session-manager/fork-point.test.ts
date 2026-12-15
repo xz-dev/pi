@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { SessionManager } from "../../src/core/session-manager.ts";
-import { assistantMsg, userMsg } from "../utilities.ts";
+import { assistantMsg, messageTexts, userMsg } from "../utilities.ts";
 
 describe("fork point", () => {
 	let tempDir: string;
@@ -29,16 +29,15 @@ describe("fork point", () => {
 		b.appendMessage(userMsg("B1"));
 
 		const reopened = SessionManager.open(file, tempDir);
-		const texts = reopened.getEntries().flatMap((entry) => {
-			if (entry.type !== "message") return [];
-			const content = entry.message.content;
-			if (typeof content === "string") return [content];
-			return content.flatMap((part) => (part.type === "text" ? [part.text] : []));
-		});
+		const texts = reopened
+			.getEntries()
+			.flatMap((entry) => (entry.type === "message" ? messageTexts(entry.message) : []));
 		expect(texts.filter((text) => text === "Q")).toHaveLength(1);
 		expect(texts).toContain("B1");
 		expect(texts).toContain("partial");
-		const b1 = reopened.getEntries().find((entry) => entry.type === "message" && entry.message.content === "B1");
+		const b1 = reopened
+			.getEntries()
+			.find((entry) => entry.type === "message" && messageTexts(entry.message).includes("B1"));
 		expect(b1?.parentId).toBe(question);
 	});
 
