@@ -646,14 +646,15 @@ merge_squash() {
 			git add package-lock.json
 		fi
 		if [[ "$flags" == *"readme-ok"* ]]; then
-			# ci's overlay deletes publish-model-catalog.yml (the fork ships its own
-			# publish-github-release.yml); when upstream touches that file it
-			# resurfaces as a modify/delete conflict — keep ci's deletion.
+			# ci's overlay deletes publish-model-catalog.yml and build-binaries.yml (the
+			# fork ships publish-github-release.yml and does not keep upstream's binary
+			# workflow). When upstream touches either file it resurfaces as a
+			# modify/delete conflict — keep ci's deletion.
 			local ci_conflicts
 			mapfile -t ci_conflicts < <(git diff --name-only --diff-filter=U)
 			for f in "${ci_conflicts[@]}"; do
 				case "$f" in
-				README.md|AGENTS.md|.github/APPROVED_CONTRIBUTORS|.github/workflows/publish-model-catalog.yml|.github/workflows/ci.yml|.github/workflows/p4-mac.yml|.github/workflows/p4-mac-build.yml|.github/workflows/p4-mac-ci.yml|.github/workflows/p4-mac-release.yml|test.sh) ;;
+				README.md|AGENTS.md|.github/APPROVED_CONTRIBUTORS|.github/workflows/publish-model-catalog.yml|.github/workflows/build-binaries.yml|.github/workflows/ci.yml|.github/workflows/p4-mac.yml|.github/workflows/p4-mac-build.yml|.github/workflows/p4-mac-ci.yml|.github/workflows/p4-mac-release.yml|test.sh) ;;
 				*) die "Unexpected $msg squash conflict: $f — rebase patch/$name onto upstream and rerun" ;;
 				esac
 			done
@@ -679,6 +680,9 @@ merge_squash() {
 			fi
 			if git diff --name-only --diff-filter=U | grep -qx '.github/workflows/publish-model-catalog.yml'; then
 				git rm -f .github/workflows/publish-model-catalog.yml
+			fi
+			if git diff --name-only --diff-filter=U | grep -qx '.github/workflows/build-binaries.yml'; then
+				git rm -f .github/workflows/build-binaries.yml
 			fi
 		else
 			local conflicts
