@@ -229,7 +229,9 @@ Interactive input, layout, selectors, thinking display, and startup screen.
   - Patch branch: [`patch/prompt-invocation-cards`](https://github.com/xz-dev/pi/tree/patch/prompt-invocation-cards)
 ### Prompt feedback
 
-After you submit a prompt, `Processing:` shows what you typed while `Working(pre-process)` indicates local preparation. When the turn starts, the normal Working indicator takes over. The preview disappears when the user message appears in chat. This does not signal that the message has been saved or sent, and does not shorten hook execution.
+After you submit a prompt, `Processing:` shows what you typed while `Working(pre-process)` indicates local preparation. When the turn starts, the normal Working indicator takes over. The preview disappears when the user message appears in chat. This does not signal that the message has been saved or sent.
+
+Before the agent accepts the turn, `app.interrupt` (Escape by default) stops waiting for that preparation and puts the original text back in the editor. A draft typed meanwhile stays after it, separated by a blank line. The cancelled text is not sent, and a late hook result cannot start the turn. A completion menu, dialog, compaction, or retry still takes the key. After the agent accepts the turn, interrupt keeps its existing behavior.
 
 Use `app.tools.expand` (default `Ctrl+O`) to expand or collapse `Processing:`, `Pending:`, `Steering:` and `Follow-up:` together. In fullscreen, click a truncated preview to toggle just that message. The whole area uses at most one third of the terminal height; scroll over it to read longer text without moving the transcript. Regular mode keeps native scrollback. Viewing messages does not dequeue them.
 
