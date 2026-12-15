@@ -28,11 +28,18 @@ const target = operatingSystemArchitecture() === "arm64" ? "linux-arm64-gnu" : "
 const bunAvailable = spawnSync("bun", ["--version"]).status === 0;
 const smokeScript = readFileSync(join(import.meta.dirname, "smoke-binary-release.mjs"), "utf8");
 
-test("linux gnu release smoke runs the concurrent session e2e when the script is present", () => {
+test("every release target fails acceptance when it cannot hold two session locks", () => {
+	assert.match(smokeScript, /concurrent session e2e is required for every release target/);
 	assert.match(smokeScript, /smoke-concurrent-session\.mjs/);
 	assert.match(smokeScript, /sessionSmoke, executable/);
 	assert.match(smokeScript, /evidence\?\.status !== "passed"/);
+	assert.match(smokeScript, /PI_CONCURRENT_SESSION_DEADLINE_MS/);
+	assert.doesNotMatch(smokeScript, /target\.os === "linux" && target\.libc !== "musl"/);
 	assert.doesNotMatch(smokeScript, /"skipped"/);
+	const packager = readFileSync(join(import.meta.dirname, "build-binaries.sh"), "utf8");
+	assert.match(packager, /session lock addon missing/);
+	assert.match(packager, /native\/session-lock\/build\.mjs/);
+	assert.doesNotMatch(packager, /native\/session-lock\/linux\/build\.sh/);
 });
 
 test("command kill timeout is a hang guard separate from the measured performance limit", () => {
