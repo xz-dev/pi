@@ -427,7 +427,7 @@ export interface ModelMutationOptions {
 
 type ModelSelectionOptions = ModelMutationOptions & {
 	/** Notify the selecting UI after applying the model and effort, before asynchronous model_select hooks. */
-	onSelected?: (previous: Model<string>, selected: Model<string>) => void;
+	onSelected?: (previous: Model<string>, selected: Model<string>, previousThinkingLevel: ThinkingLevel) => void;
 };
 
 /** Result from cycleModel() */
@@ -3601,8 +3601,9 @@ export class AgentSession {
 		previousModel: Model<any> | undefined,
 		source: "set" | "cycle" | "restore",
 		options: ModelSelectionOptions,
+		previousThinkingLevel: ThinkingLevel,
 	): Promise<void> {
-		if (previousModel) options.onSelected?.(previousModel, nextModel);
+		if (previousModel) options.onSelected?.(previousModel, nextModel, previousThinkingLevel);
 		if (modelsAreEqual(previousModel, nextModel)) return;
 		await this._extensionRunner.emit({
 			type: "model_select",
@@ -3624,6 +3625,7 @@ export class AgentSession {
 		}
 
 		const previousModel = this.model;
+		const previousThinkingLevel = this.thinkingLevel;
 		const thinkingLevel = this._getThinkingLevelForModelSwitch(model);
 		this.agent.state.model = model;
 		this.sessionManager.appendModelChange(model.provider, model.id);
@@ -3637,7 +3639,7 @@ export class AgentSession {
 		// Model persistence does not implicitly rewrite the global thinking default.
 		this.setThinkingLevel(thinkingLevel);
 
-		await this._emitModelSelect(model, previousModel, "set", options);
+		await this._emitModelSelect(model, previousModel, "set", options, previousThinkingLevel);
 	}
 
 	private _addPersistedDefaultToNonEmptyScope(model: Model<any>): void {
@@ -3686,6 +3688,7 @@ export class AgentSession {
 		if (nextIndex === undefined) return undefined;
 		const next = scopedModels[nextIndex];
 		const thinkingLevel = this._getThinkingLevelForModelSwitch(next.model, next.thinkingLevel);
+		const previousThinkingLevel = this.thinkingLevel;
 
 		// Apply model
 		this.agent.state.model = next.model;
@@ -3702,7 +3705,7 @@ export class AgentSession {
 		// Model persistence does not implicitly rewrite the global thinking default.
 		this.setThinkingLevel(thinkingLevel);
 
-		await this._emitModelSelect(next.model, currentModel, "cycle", options);
+		await this._emitModelSelect(next.model, currentModel, "cycle", options, previousThinkingLevel);
 
 		return { model: next.model, thinkingLevel: this.thinkingLevel, isScoped: true };
 	}
@@ -3717,6 +3720,7 @@ export class AgentSession {
 		const nextIndex = getNextCycleIndex(currentIndex, availableModels.length, direction);
 		if (nextIndex === undefined) return undefined;
 		const nextModel = availableModels[nextIndex];
+		const previousThinkingLevel = this.thinkingLevel;
 
 		const thinkingLevel = this._getThinkingLevelForModelSwitch(nextModel);
 		this.agent.state.model = nextModel;
@@ -3730,7 +3734,7 @@ export class AgentSession {
 		// Model persistence does not implicitly rewrite the global thinking default.
 		this.setThinkingLevel(thinkingLevel);
 
-		await this._emitModelSelect(nextModel, currentModel, "cycle", options);
+		await this._emitModelSelect(nextModel, currentModel, "cycle", options, previousThinkingLevel);
 
 		return { model: nextModel, thinkingLevel: this.thinkingLevel, isScoped: false };
 	}
