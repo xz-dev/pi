@@ -300,6 +300,14 @@ case "$1" in
     echo 'pi-smoke: dynamic SDK loaded (startup)'
     echo 'pi-smoke: dynamic SDK loaded (reload)';;
   -p) exec "${process.execPath}" "${driver}" "$@";;
+  --session)
+    runtime="$("${process.execPath}" -e 'process.stdout.write(require("node:os").userInfo().homedir)')/.pi-session-runtime"
+    mkdir -p "$runtime"
+    lock="$runtime/fixture-$$"
+    printf '%s\n' $$ > "$lock"
+    cat >/dev/null
+    rm -f "$lock"
+    ;;
   *) exit 0;;
 esac
 `); chmodSync(pi, 0o755);
