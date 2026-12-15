@@ -1835,10 +1835,10 @@ export class SessionManager {
 		} catch (error) {
 			// Keep memory in line with the file: an entry that was not written must not become the
 			// parent of later entries, or the file would hold entries pointing to a missing parent.
-			if (this.fileEntries.at(-1) === entry) this.fileEntries.pop();
+			this.fileEntries.pop();
 			// A later append at the same length would otherwise look covered by the cached session name.
 			this.sessionNameCache = undefined;
-			if (this.byId.get(entry.id) === entry) this.byId.delete(entry.id);
+			this.byId.delete(entry.id);
 			this.leafId = previousLeafId;
 			throw error;
 		}
