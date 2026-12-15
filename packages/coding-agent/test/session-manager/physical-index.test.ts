@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { SessionManager } from "../../src/core/session-manager.ts";
+import { messageTexts } from "../utilities.ts";
 
 function header(id: string): string {
 	return JSON.stringify({ type: "session", version: 3, id, timestamp: "2025-01-01T00:00:00Z", cwd: "/tmp" });
@@ -59,7 +60,9 @@ describe("physical index and visible projection", () => {
 		]);
 		const branch = session
 			.getBranch()
-			.map((entry) => (entry.type === "message" ? entry.message.content : entry.type));
+			.map((entry) =>
+				entry.type === "message" ? (messageTexts(entry.message)[0] ?? entry.type) : entry.type,
+			);
 		expect(branch).toEqual(["Q1", "A1", "Q2"]);
 	});
 
@@ -73,7 +76,9 @@ describe("physical index and visible projection", () => {
 		]);
 		const branch = session
 			.getBranch()
-			.map((entry) => (entry.type === "message" ? entry.message.content : entry.type));
+			.map((entry) =>
+				entry.type === "message" ? (messageTexts(entry.message)[0] ?? entry.type) : entry.type,
+			);
 		expect(branch).toEqual(["A1", "Q2"]);
 		expect(branch).not.toContain("SIBLING");
 	});
@@ -97,7 +102,9 @@ describe("physical index and visible projection", () => {
 		// Unknown custom entries are real records. The branch reaches Q2 through them.
 		const branch = session
 			.getBranch()
-			.map((entry) => (entry.type === "message" ? entry.message.content : entry.type));
+			.map((entry) =>
+				entry.type === "message" ? (messageTexts(entry.message)[0] ?? entry.type) : entry.type,
+			);
 		expect(branch).toEqual(["Q1", "custom", "Q2"]);
 	});
 

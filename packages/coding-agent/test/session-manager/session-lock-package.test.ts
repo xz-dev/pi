@@ -34,13 +34,14 @@ describe("session lock package path", () => {
 	});
 
 	it("fails writes when the package has no addon and still allows an in-memory session", () => {
-		dir = mkdtempSync(join(tmpdir(), "session-lock-missing-"));
-		mkdirSync(join(dir, "native"), { recursive: true });
-		writeFileSync(join(dir, "session-lock.node"), "decoy");
-		process.env.PI_PACKAGE_DIR = dir;
+		const packageDir = mkdtempSync(join(tmpdir(), "session-lock-missing-"));
+		dir = packageDir;
+		mkdirSync(join(packageDir, "native"), { recursive: true });
+		writeFileSync(join(packageDir, "session-lock.node"), "decoy");
+		process.env.PI_PACKAGE_DIR = packageDir;
 		expect(getSessionLockPath()).toBeUndefined();
-		expect(() => SessionFileLock.acquire(join(dir, "session.jsonl"))).toThrow(SessionLockUnavailableError);
-		const memory = SessionManager.inMemory(dir);
+		expect(() => SessionFileLock.acquire(join(packageDir, "session.jsonl"))).toThrow(SessionLockUnavailableError);
+		const memory = SessionManager.inMemory(packageDir);
 		expect(memory.appendMessage(userMsg("kept"))).toBeTruthy();
 		memory.close();
 	});
