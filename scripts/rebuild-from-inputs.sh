@@ -120,6 +120,7 @@ PATCH_ORDER=(
 	embedded-bun-capture-env
 	single-executable
 	env-process-output-drain
+	env-http-response-release
 	agent-run-failure-seam
 	managed-tool-executions
 	esc-abort
