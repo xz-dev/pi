@@ -5,6 +5,7 @@ export default mergeConfig(
 	baseConfig,
 	defineConfig({
 		test: {
+			globalSetup: ["./test/session-lock-setup.ts"],
 			globals: true,
 			environment: "node",
 			testTimeout: 30000,
