@@ -5,8 +5,9 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
-import { getSessionLockPath } from "../config.ts";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { getSessionLockPath, isBunBinary } from "../config.ts";
 import { commitLock } from "./session-lock-names.ts";
 
 const require = createRequire(import.meta.url);
@@ -27,8 +28,23 @@ export class SessionLockUnavailableError extends Error {
 	}
 }
 
+function bundledLockPath(): string | undefined {
+	if (!isBunBinary) return undefined;
+	// copyFileSync cannot read /$bunfs. Write the bytes out, then require that path.
+	const embedded = `${process.platform === "win32" ? "B:/~BUN/root" : "/$bunfs/root"}/native/session-lock/prebuilds/${process.platform}-${process.arch}/session-lock.node`;
+	try {
+		const bytes = readFileSync(embedded);
+		const dest = join(tmpdir(), "pi-session-lock", `${process.platform}-${process.arch}`, "session-lock.node");
+		mkdirSync(dirname(dest), { recursive: true });
+		writeFileSync(dest, bytes);
+		return dest;
+	} catch {
+		return undefined;
+	}
+}
+
 function loadBinding(): LockBinding {
-	const path = getSessionLockPath();
+	const path = bundledLockPath() ?? getSessionLockPath();
 	if (!path) throw new SessionLockUnavailableError(process.platform, process.arch);
 	if (binding) return binding;
 	binding = require(path) as LockBinding;
