@@ -153,6 +153,15 @@ for target in "${PLATFORMS_REQUESTED[@]}"; do
 			cp "$CLIPBOARD_MUSL_DIR/native/LICENSE" "$build_dir/native/native/LICENSE"
 		fi
 		asset_args+=(--asset="$build_dir/native")
+		native_embedded=true
+	fi
+	session_lock="native/session-lock/prebuilds/$target/session-lock.node"
+	if [[ -f "$session_lock" ]]; then
+		mkdir -p "$build_dir/native/session-lock/prebuilds/$target"
+		cp "$session_lock" "$build_dir/native/session-lock/prebuilds/$target/session-lock.node"
+		if [[ "${native_embedded:-false}" == false ]]; then
+			asset_args+=(--asset="$build_dir/native")
+		fi
 	fi
 	# Windows has no POSIX shell for the runtime-written node launcher, so the
 	# product reads a packaged native executable next to the binary and fails

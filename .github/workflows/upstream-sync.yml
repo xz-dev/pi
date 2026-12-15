@@ -127,6 +127,7 @@ jobs:
             +refs/heads/patch/tui-unconsumed-input:refs/remotes/origin/patch/tui-unconsumed-input \
             +refs/heads/patch/p4-mac-xcode-26:refs/remotes/origin/patch/p4-mac-xcode-26 \
             +refs/heads/patch/extension-prebundle:refs/remotes/origin/patch/extension-prebundle \
+            +refs/heads/patch/concurrent-session-branches:refs/remotes/origin/patch/concurrent-session-branches \
 
           # Driver source: the replay script comes
           # from the reviewed ci snapshot, never from a stale generated-main
@@ -207,6 +208,7 @@ jobs:
             tui-unconsumed-input \
             p4-mac-xcode-26 \
             extension-prebundle \
+            concurrent-session-branches \
           ; do
             rebuild_args+=(--patch "$ref=$(git rev-parse "origin/patch/$ref")")
           done
