@@ -322,6 +322,8 @@ Extension tooling, skills, and subprocess environment.
   - Limits: A variable `import()`, a directory entry, or a missing dependency stays on jiti. Node has no `Bun.build` and records jiti. A dependency refresh uses jiti until the next install prepare. esbuild stays a repository tool and is not on the install path.
   - Details: [Extension loading](extension-loading.md)
   - Patch branch: [`patch/extension-prebundle`](https://github.com/xz-dev/pi/tree/patch/extension-prebundle)
+- Two processes can append to one JSONL session. The release binary embeds `session-lock.node` when that prebuild is in the tree, and the Linux gnu publish smoke fails if the staged `pi` does not hold two locks.
+  - Patch branch: [`patch/concurrent-session-branches`](https://github.com/xz-dev/pi/tree/patch/concurrent-session-branches)
 - p4-mac CI tries `macos-26` with Xcode 26.6 first and `xcode-27` with Xcode 27.2 only when the first job was cancelled before any step. A failure after a runner was acquired is not run again. The app's floor remains `MACOSX_DEPLOYMENT_TARGET` 26.2. Automatic p4-mac triggers stay paused; a dispatch runs the chain.
   - Patch branch: [`patch/p4-mac-xcode-26`](https://github.com/xz-dev/pi/tree/patch/p4-mac-xcode-26) for the Swift compile fixes. The workflow lives on `ci`.
 - Set `LC_ALL=C.UTF-8`, `LANG=C.UTF-8`, `LANGUAGE=en` at startup so tools, MCP servers, and extension subprocesses run with an English locale while Pi's own UI locale stays unchanged. Override with global `envOverrides` (`KEY=VALUE` list, replaces the default); `[]` disables.
