@@ -70,6 +70,7 @@ Features:
 
 Fixes:
 
+- [Cancel an unread machine HTTP response](docs/downstream-changes.md) once it is collected, so it does not keep its request slot
 - [Discover slash-command arguments](docs/downstream-changes.md#tui-and-display) with Space or a second Tab, without typing a prefix
 - Esc aborts stuck hooks and streams ([#6234](https://github.com/earendil-works/pi/issues/6234)). A focused overlay, including Escape that closes it, gets the key first; extensions can watch what it did not consume
 - Ctrl-D quits during the Radius startup intro. Ctrl-C still only leaves that animation
