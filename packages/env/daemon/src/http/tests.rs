@@ -776,9 +776,8 @@ fn the_timeout_bounds_the_whole_head() {
         assert_eq!(code(exchange(&plain(), request).0), "ETIMEDOUT");
         assert!(started.elapsed() < Duration::from_secs(2), "{port}");
     }
-    // 1e22 ms is past the end of a Unix clock (seconds in an i64), not of Windows' (in a u64).
-    let huge: &[f64] = if cfg!(unix) { &[1e300, 1e22] } else { &[1e300] };
-    for &huge in huge {
+    // Keep the same upper bound on every platform, even if Windows accepts a longer duration.
+    for huge in [1e300, 1e22] {
         let request = json!({ "method": "GET", "url": "http://127.0.0.1:1/", "timeoutMs": huge });
         assert_eq!(code(exchange(&plain(), request).0), "EINVAL", "{huge}");
     }
