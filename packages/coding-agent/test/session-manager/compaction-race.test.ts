@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadEntriesFromFile, SessionManager } from "../../src/core/session-manager.ts";
-import { userMsg } from "../utilities.ts";
+import { messageTexts, userMsg } from "../utilities.ts";
 
 const usage = {
 	input: 1,
@@ -28,7 +28,7 @@ describe("compaction and continuation against the latest file", () => {
 	function texts(file: string): string[] {
 		return loadEntriesFromFile(file).flatMap((entry) => {
 			if (entry.type === "compaction") return [entry.summary];
-			if (entry.type === "message" && typeof entry.message.content === "string") return [entry.message.content];
+			if (entry.type === "message") return messageTexts(entry.message);
 			return [];
 		});
 	}
