@@ -1792,6 +1792,7 @@ export class SessionManager {
 			if (!this._persist(entry, plan)) {
 				if (this.byId.get(entry.id) === entry) {
 					if (this.fileEntries.at(-1) === entry) this.fileEntries.pop();
+					this.sessionNameCache = undefined;
 					this.byId.delete(entry.id);
 					this.leafId = previousLeafId;
 				}
