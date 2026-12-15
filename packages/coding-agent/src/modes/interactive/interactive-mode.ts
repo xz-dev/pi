@@ -1400,7 +1400,7 @@ export class InteractiveMode {
 			sessionId: this.sessionManager.getSessionId(),
 			leafId: this.sessionManager.getLeafId(),
 			generation: this.sessionManager.getGeneration(),
-			eligible: this.sessionManager.hasUnfinishedWork(),
+			eligible: this.sessionManager.hasUnfinishedWork() && this.sessionManager.tryTakeover(),
 		};
 		this.startupRecovery = startupRecovery;
 

@@ -219,7 +219,11 @@ export type RpcResponse =
 			type: "response";
 			command: "get_tree";
 			success: true;
-			data: { tree: SessionTreeNode[]; leafId: string | null };
+			data: {
+				tree: SessionTreeNode[];
+				leafId: string | null;
+				occupancy: { entryId: string | null; current: boolean; otherCount: number; pendingCount: number }[] | null;
+			};
 	  }
 	| {
 			id?: string;

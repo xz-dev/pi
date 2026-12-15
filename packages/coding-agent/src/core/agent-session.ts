@@ -165,6 +165,7 @@ import {
 	SessionManager,
 	type SessionProjection,
 } from "./session-manager.ts";
+import { cleanupBinding } from "./session-route.ts";
 import {
 	applyToolModifiers,
 	type CacheWarmingMode,
@@ -2351,6 +2352,7 @@ export class AgentSession {
 			this._cacheWarmer.onWarmed = undefined;
 			this._cacheWarmer.cancel();
 		}
+		cleanupBinding(this.sessionManager.getBindingId());
 		cleanupSessionResources(this.sessionId);
 	}
 
@@ -2685,6 +2687,11 @@ export class AgentSession {
 	/** Current session ID */
 	get sessionId(): string {
 		return this.sessionManager.getSessionId();
+	}
+
+	/** This window's route key. Independent of `sessionId`. */
+	get bindingId(): string {
+		return this.sessionManager.getBindingId();
 	}
 
 	/** Current session display name, if set */
@@ -4381,6 +4388,7 @@ export class AgentSession {
 			const pathEntries = this.sessionManager.getBranch();
 
 			const preparation = prepareCompaction(pathEntries, settings);
+			const compactionPlan = this.sessionManager.compactionPlan();
 			if (!preparation) {
 				// Check why we can't compact
 				if (getEntriesAfterLatestCompaction(pathEntries)?.length === 0) {
@@ -4461,6 +4469,7 @@ export class AgentSession {
 				details,
 				fromExtension,
 				usage,
+				compactionPlan,
 			);
 			// A committed compaction clears any outstanding background-failure notice.
 			this._clearBackgroundCompactionFailureNotice();
@@ -4813,6 +4822,7 @@ export class AgentSession {
 			}
 			const pathEntries = this.sessionManager.getBranch();
 			const preparation = prepareCompaction(pathEntries, settings);
+			const compactionPlan = this.sessionManager.compactionPlan();
 			if (!preparation) {
 				if (waitedForBackground) {
 					this._emit({ type: "compaction_end", reason, result: undefined, aborted: false, willRetry: false });
@@ -4849,6 +4859,7 @@ export class AgentSession {
 				details,
 				fromExtension,
 				usage,
+				compactionPlan,
 			);
 			// A committed compaction clears any outstanding background-failure notice.
 			this._clearBackgroundCompactionFailureNotice();
