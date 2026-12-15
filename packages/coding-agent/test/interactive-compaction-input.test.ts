@@ -1,12 +1,18 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fauxAssistantMessage, type ImageContent } from "@earendil-works/pi-ai";
 import { Container } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import type { AgentSessionEvent, PromptOptions } from "../src/core/agent-session.ts";
 import type { AgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
+import { createSyntheticSourceInfo } from "../src/core/source-info.ts";
+import type { CustomEditor } from "../src/modes/interactive/components/custom-editor.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme, stopThemeWatcher } from "../src/modes/interactive/theme/theme.ts";
-import { createHarness } from "./suite/harness.ts";
+import { createHarness, type Harness } from "./suite/harness.ts";
+import { createTestExtensionsResult, createTestResourceLoader } from "./utilities.ts";
 
 // Test private rendering seam without starting a terminal or loading real resources.
 const prototype = InteractiveMode.prototype as unknown as {
@@ -261,5 +267,284 @@ describe("compaction input display", () => {
 		release();
 		await prompt;
 		expect(fake.submittedInput).toBeUndefined();
+	});
+});
+
+describe("preparation interrupt", () => {
+	const ESCAPE = "\x1b";
+	const CTRL_X = "\x18";
+
+	async function openMode(harness: Harness, agentDir?: string) {
+		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+		if (agentDir) process.env.PI_CODING_AGENT_DIR = agentDir;
+		const terminal = new VirtualTerminal(100, 30);
+		const runtime = {
+			session: harness.session,
+			setBeforeSessionInvalidate: vi.fn(),
+			setRebindSession: vi.fn(),
+			takeUnreportedDiagnostics: () => [],
+		};
+		const mode = new InteractiveMode(runtime as unknown as AgentSessionRuntime, {
+			terminal,
+			tuiMode: "regular",
+			initialThemeSetting: "dark",
+		});
+		await mode.init();
+		const editor = Reflect.get(mode, "editor") as CustomEditor;
+		const chat = () => {
+			const container = Reflect.get(mode, "chatContainer") as { render(width: number): string[] };
+			return container.render(100).join("\n");
+		};
+		return {
+			terminal,
+			mode,
+			editor,
+			chat,
+			async stop() {
+				mode.stop();
+				stopThemeWatcher();
+				if (agentDir) {
+					if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+					else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+				}
+			},
+		};
+	}
+
+	async function skillLoader(dir: string, entered: PromiseWithResolvers<void>, release: PromiseWithResolvers<void>) {
+		const skillPath = join(dir, "review.md");
+		writeFileSync(skillPath, "# Review\n\nExpanded review body.");
+		const extensionsResult = await createTestExtensionsResult([
+			(pi) => {
+				pi.on("before_agent_start", async () => {
+					entered.resolve();
+					await release.promise;
+				});
+			},
+		]);
+		return {
+			...createTestResourceLoader({ extensionsResult }),
+			getSkills: () => ({
+				skills: [
+					{
+						name: "review",
+						description: "Review skill",
+						filePath: skillPath,
+						disableModelInvocation: false,
+						baseDir: dir,
+						sourceInfo: createSyntheticSourceInfo(skillPath, {
+							source: "local",
+							scope: "project",
+							origin: "top-level",
+							baseDir: dir,
+						}),
+					},
+				],
+				diagnostics: [],
+			}),
+		};
+	}
+
+	it("restores the draft while an input hook is still blocked and does not send", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const harness = await createHarness({
+			settings: { theme: "dark", quietStartup: true },
+			extensionFactories: [
+				(pi) => {
+					pi.on("input", async () => {
+						entered.resolve();
+						await release.promise;
+					});
+				},
+			],
+		});
+		harness.setResponses([fauxAssistantMessage("should not run")]);
+		const ui = await openMode(harness);
+		let run: Promise<void> | undefined;
+		try {
+			run = prototype.promptWithPendingDisplay.call(ui.mode, "检查日志");
+			await entered.promise;
+			await ui.terminal.waitForRender();
+			expect(ui.terminal.getViewport().join("\n")).toContain("Processing: 检查日志");
+			ui.terminal.sendInput(ESCAPE);
+			expect(Reflect.get(ui.mode, "lastEscapeTime")).toBe(0);
+			await ui.terminal.waitForRender();
+			expect(ui.editor.getText()).toBe("检查日志");
+			const frame = ui.terminal.getViewport().join("\n");
+			expect(frame).not.toContain("Processing:");
+			expect(frame).not.toContain("Working(pre-process)");
+			expect(ui.chat()).not.toContain("Extension");
+			expect(harness.faux.state.callCount).toBe(0);
+			release.resolve();
+			await run;
+			expect(harness.faux.state.callCount).toBe(0);
+			expect(ui.editor.getText()).toBe("检查日志");
+		} finally {
+			release.resolve();
+			await run?.catch(() => {});
+			await ui.stop();
+			harness.cleanup();
+		}
+	});
+
+	it("restores the raw command and a typed draft while before_agent_start is blocked", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-prep-skill-"));
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const harness = await createHarness({
+			settings: { theme: "dark", quietStartup: true },
+			resourceLoader: await skillLoader(dir, entered, release),
+		});
+		harness.setResponses([fauxAssistantMessage("should not run")]);
+		const ui = await openMode(harness);
+		let run: Promise<void> | undefined;
+		try {
+			run = prototype.promptWithPendingDisplay.call(ui.mode, "/skill:review src/a.ts");
+			await entered.promise;
+			ui.terminal.sendInput("检查测试");
+			ui.terminal.sendInput(ESCAPE);
+			await ui.terminal.waitForRender();
+			expect(ui.editor.getText()).toBe("/skill:review src/a.ts\n\n检查测试");
+			expect(ui.editor.getText()).not.toContain("Expanded review body");
+			expect(ui.terminal.getViewport().join("\n")).not.toContain("Processing:");
+			expect(ui.chat()).not.toContain("Expanded review body");
+			expect(harness.faux.state.callCount).toBe(0);
+			release.resolve();
+			await run;
+			expect(harness.faux.state.callCount).toBe(0);
+			expect(ui.editor.getText()).toBe("/skill:review src/a.ts\n\n检查测试");
+		} finally {
+			release.resolve();
+			await run?.catch(() => {});
+			await ui.stop();
+			harness.cleanup();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("restores once when agent_start is interrupted and does not send", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const harness = await createHarness({
+			settings: { theme: "dark", quietStartup: true },
+			extensionFactories: [
+				(pi) => {
+					pi.on("agent_start", async () => {
+						entered.resolve();
+						await release.promise;
+					});
+				},
+			],
+		});
+		harness.setResponses([fauxAssistantMessage("should not run")]);
+		const ui = await openMode(harness);
+		let run: Promise<void> | undefined;
+		try {
+			run = prototype.promptWithPendingDisplay.call(ui.mode, "already running");
+			await entered.promise;
+			ui.terminal.sendInput(ESCAPE);
+			await ui.terminal.waitForRender();
+			expect(ui.editor.getText()).toBe("already running");
+			expect(harness.faux.state.callCount).toBe(0);
+			release.resolve();
+			await run;
+			expect(ui.editor.getText()).toBe("already running");
+			expect(harness.faux.state.callCount).toBe(0);
+		} finally {
+			release.resolve();
+			await run?.catch(() => {});
+			await ui.stop();
+			harness.cleanup();
+		}
+	});
+
+	it("ignores raw Escape when interrupt is rebound and still cancels on the bound key", async () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "pi-prep-keys-"));
+		mkdirSync(agentDir, { recursive: true });
+		writeFileSync(join(agentDir, "keybindings.json"), JSON.stringify({ "app.interrupt": "ctrl+x" }));
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const harness = await createHarness({
+			settings: { theme: "dark", quietStartup: true },
+			extensionFactories: [
+				(pi) => {
+					pi.on("input", async (_event, ctx) => {
+						ctx.ui.setWorkingVisible(false);
+						entered.resolve();
+						await release.promise;
+					});
+				},
+			],
+		});
+		harness.setResponses([fauxAssistantMessage("should not run")]);
+		const ui = await openMode(harness, agentDir);
+		let run: Promise<void> | undefined;
+		try {
+			run = prototype.promptWithPendingDisplay.call(ui.mode, "hidden indicator");
+			await entered.promise;
+			await ui.terminal.waitForRender();
+			expect(ui.terminal.getViewport().join("\n")).not.toContain("Working(pre-process)");
+			ui.terminal.sendInput(ESCAPE);
+			await ui.terminal.waitForRender();
+			expect(ui.terminal.getViewport().join("\n")).toContain("Processing: hidden indicator");
+			expect(ui.editor.getText()).toBe("");
+			expect(harness.faux.state.callCount).toBe(0);
+			ui.terminal.sendInput(CTRL_X);
+			await ui.terminal.waitForRender();
+			expect(ui.editor.getText()).toBe("hidden indicator");
+			expect(ui.terminal.getViewport().join("\n")).not.toContain("Processing:");
+			release.resolve();
+			await run;
+			expect(harness.faux.state.callCount).toBe(0);
+		} finally {
+			release.resolve();
+			await run?.catch(() => {});
+			await ui.stop();
+			harness.cleanup();
+			rmSync(agentDir, { recursive: true, force: true });
+		}
+	});
+
+	it("lets an open completion menu consume Escape without cancelling preparation", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const harness = await createHarness({
+			settings: { theme: "dark", quietStartup: true },
+			extensionFactories: [
+				(pi) => {
+					pi.on("input", async () => {
+						entered.resolve();
+						await release.promise;
+					});
+				},
+			],
+		});
+		harness.setResponses([fauxAssistantMessage("should not run")]);
+		const ui = await openMode(harness);
+		let run: Promise<void> | undefined;
+		try {
+			run = prototype.promptWithPendingDisplay.call(ui.mode, "complete me");
+			await entered.promise;
+			ui.terminal.sendInput("/");
+			await ui.terminal.waitForRender();
+			expect(ui.editor.isShowingAutocomplete()).toBe(true);
+			ui.terminal.sendInput(ESCAPE);
+			await ui.terminal.waitForRender();
+			expect(ui.editor.isShowingAutocomplete()).toBe(false);
+			expect(ui.terminal.getViewport().join("\n")).toContain("Processing: complete me");
+			expect(harness.faux.state.callCount).toBe(0);
+			ui.terminal.sendInput(ESCAPE);
+			await ui.terminal.waitForRender();
+			expect(ui.editor.getText()).toContain("complete me");
+			release.resolve();
+			await run;
+			expect(harness.faux.state.callCount).toBe(0);
+		} finally {
+			release.resolve();
+			await run?.catch(() => {});
+			await ui.stop();
+			harness.cleanup();
+		}
 	});
 });
