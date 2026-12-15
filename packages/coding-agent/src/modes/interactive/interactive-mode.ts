@@ -15,7 +15,6 @@ import {
 	isRetryableAssistantError,
 	type Message,
 	type Model,
-	modelsAreEqual,
 	type Usage,
 } from "@earendil-works/pi-ai/compat";
 import type {
@@ -300,7 +299,24 @@ class BuiltInHeader extends ExpandableText {
 	}
 }
 
-type PendingSwitch<T> = { from: T; to: T; notice: SwitchNotice };
+/** User-facing model and thinking selection a switch notice compares. */
+type SwitchSelection = { provider: string; id: string; thinking: ThinkingLevel };
+
+/**
+ * One display-only switch notice.
+ * Pending: a run is in flight, so the selection applies on a later request and the notice stays last.
+ * Applied: the session already shows this selection, or a request adopted it, and the notice stays put.
+ */
+type SwitchWindow = {
+	anchor: SwitchSelection;
+	target: SwitchSelection;
+	phase: "pending" | "applied";
+	/** A request may still rewrite or consume this notice. */
+	revisable: boolean;
+	/** A later user switch extends this window instead of starting a new one. */
+	extendable: boolean;
+	notice: SwitchNotice;
+};
 
 class SwitchNotice extends Container {
 	message: string;
@@ -311,6 +327,43 @@ class SwitchNotice extends Container {
 		this.addChild(new Spacer(1));
 		this.addChild(new ThemedText(() => theme.fg("dim", this.message), 1, 0));
 	}
+}
+
+function sameSwitchSelection(a: SwitchSelection, b: SwitchSelection): boolean {
+	return a.provider === b.provider && a.id === b.id && a.thinking === b.thinking;
+}
+
+function switchSelectionChanged(
+	anchor: SwitchSelection,
+	target: SwitchSelection,
+): { model: boolean; thinking: boolean } {
+	return {
+		model: anchor.provider !== target.provider || anchor.id !== target.id,
+		thinking: anchor.thinking !== target.thinking,
+	};
+}
+
+/** Pending text keeps the window's original selection. Applied text is the selection now in effect. */
+function switchNoticeText(
+	anchor: SwitchSelection,
+	target: SwitchSelection,
+	phase: "pending" | "applied",
+	sent?: { model: string; thinking: ThinkingLevel },
+): string | undefined {
+	const changed = switchSelectionChanged(anchor, target);
+	if (!changed.model && !changed.thinking) return undefined;
+	if (phase === "pending") {
+		if (changed.model && changed.thinking) {
+			return `Model: ${anchor.id}:${anchor.thinking} -> ${target.id}:${target.thinking}`;
+		}
+		if (changed.model) return `Model: ${anchor.id} → ${target.id}`;
+		return `Thinking level: ${anchor.thinking} → ${target.thinking}`;
+	}
+	const modelId = sent?.model ?? target.id;
+	const thinking = sent?.thinking ?? target.thinking;
+	if (changed.model && changed.thinking) return `Model: ${modelId}:${thinking}`;
+	if (changed.model) return `Model: ${modelId}`;
+	return `Thinking level: ${thinking}`;
 }
 
 type ExtensionDialogComponent = Component & { dispose?(): void };
@@ -4467,14 +4520,9 @@ export class InteractiveMode {
 	 */
 	private showStatus(message: string): void {
 		const children = this.chatContainer.children;
-		// A preview isn't a permanent status and shouldn't split successive default confirmations.
+		// A switch notice isn't a permanent status and shouldn't split successive default confirmations.
 		let end = children.length;
-		while (
-			end > 0 &&
-			(children[end - 1] === this.pendingModelSwitch?.notice ||
-				children[end - 1] === this.pendingThinkingLevelSwitch?.notice)
-		)
-			end--;
+		while (end > 0 && children[end - 1] === this.switchWindow?.notice) end--;
 		const last = children[end - 1];
 		const secondLast = children[end - 2];
 
@@ -4495,80 +4543,258 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
-	private pendingModelSwitch?: PendingSwitch<{ provider: string; id: string }>;
-	private pendingThinkingLevelSwitch?: PendingSwitch<ThinkingLevel>;
+	/** Last selection a request adopted, or the selection at the start of the open window. */
+	private appliedSelection: SwitchSelection | undefined;
+	/** The one open model/thinking notice. Model and thinking edits share it until it seals. */
+	private switchWindow: SwitchWindow | undefined;
+	private switchPinInstalled = false;
+	/** Transcript rebuild replays entries; that must not seal or bury the open notice. */
+	private replayingTranscript = false;
+	/**
+	 * The user returned to the anchor while a run was active, so the open notice was removed.
+	 * The in-flight request may still have been prepared at the intermediate selection.
+	 */
+	private revertedDuringRun = false;
 
-	private setPendingModelSwitch(oldModel: Model<string>, newModel: Model<string>): void {
-		// Reselecting a model can reset a pending effort to its per-model default.
-		if (this.pendingThinkingLevelSwitch) {
-			this.setPendingThinkingLevelSwitch(this.pendingThinkingLevelSwitch.to, this.session.thinkingLevel);
-		}
-		if (modelsAreEqual(oldModel, newModel)) return;
-		const pending = this.pendingModelSwitch;
-		this.pendingModelSwitch = {
-			from: pending?.from ?? oldModel,
-			to: newModel,
-			notice: this.showSwitchNotice(`Model: ${oldModel.id} → ${newModel.id}`, pending?.notice),
-		};
+	private selectionSnapshot(): SwitchSelection | undefined {
+		const model = this.session.model;
+		if (!model) return undefined;
+		return { provider: model.provider, id: model.id, thinking: this.session.thinkingLevel };
 	}
 
-	private setPendingThinkingLevelSwitch(oldLevel: ThinkingLevel, newLevel: ThinkingLevel): void {
-		if (oldLevel === newLevel) return;
-		const pending = this.pendingThinkingLevelSwitch;
-		this.pendingThinkingLevelSwitch = {
-			from: pending?.from ?? oldLevel,
-			to: newLevel,
-			notice: this.showSwitchNotice(`Thinking level: ${oldLevel} → ${newLevel}`, pending?.notice),
-		};
+	/** Capture the selection before setModel, then record whatever the session settled on. */
+	private beginModelSwitch(): (
+		previous: Model<string>,
+		selected: Model<string>,
+		previousThinkingLevel: ThinkingLevel,
+	) => void {
+		// setModel awaits the auth check before it reads what it replaces. The session reports both the
+		// replaced model and its thinking level, so an auth wait can span another user change.
+		return (previousModel, _selected, previousThinkingLevel) =>
+			this.noteUserSwitch({
+				provider: previousModel.provider,
+				id: previousModel.id,
+				thinking: previousThinkingLevel,
+			});
+	}
+
+	/**
+	 * Record a user model or thinking change.
+	 * Idle: the session state is already the new selection, so the notice freezes immediately.
+	 * Busy: the in-flight request keeps the prepared selection, so the notice stays pending and last
+	 * until a later request_sent adopts the target.
+	 */
+	private noteUserSwitch(previous: SwitchSelection | undefined): void {
+		const target = this.selectionSnapshot();
+		if (!target || !previous) return;
+		// A command that reselects the current value changes nothing, so it must not confirm an
+		// open notice or unpin it.
+		if (sameSwitchSelection(previous, target)) return;
+		this.installSwitchPin();
+		if (!this.appliedSelection) this.appliedSelection = previous;
+		const existing = this.switchWindow?.extendable ? this.switchWindow : undefined;
+		const anchor = existing?.anchor ?? previous;
+		if (sameSwitchSelection(anchor, target)) {
+			if (!existing) return;
+			// Net change is zero. While a run is active, request_sent may still confirm the
+			// intermediate selection this request was prepared with.
+			if (!this.session.isIdle) this.revertedDuringRun = true;
+			this.clearSwitchWindow();
+			return;
+		}
+		const phase = this.session.isIdle ? "applied" : "pending";
+		const text = switchNoticeText(anchor, target, phase);
+		if (!text) return;
+		// A new or updated target replaces a round trip; request_sent reads this window instead.
+		this.revertedDuringRun = false;
+		const notice = this.showSwitchNotice(text, existing?.notice);
+		this.switchWindow = { anchor, target, phase, revisable: true, extendable: true, notice };
+		if (phase === "pending") this.repositionPendingNotice();
 	}
 
 	private showRequestSwitches(event: Extract<AgentSessionEvent, { type: "request_sent" }>): void {
-		const { selection } = event;
-		if (this.pendingModelSwitch) {
-			this.pendingModelSwitch = this.confirmSwitch(
-				this.pendingModelSwitch,
-				selection,
-				this.session.model,
-				(a, b) => a.provider === b.provider && a.id === b.id,
-				`Model: ${event.model}`,
-			);
+		const sent: SwitchSelection = {
+			provider: event.selection.provider,
+			id: event.selection.id,
+			thinking: event.selection.thinkingLevel,
+		};
+		const display = { model: event.model, thinking: event.thinkingLevel };
+		const window = this.switchWindow;
+		if (!window?.revisable) {
+			this.confirmRevertedSwitch(sent, display);
+			return;
 		}
-		if (this.pendingThinkingLevelSwitch) {
-			this.pendingThinkingLevelSwitch = this.confirmSwitch(
-				this.pendingThinkingLevelSwitch,
-				selection.thinkingLevel,
-				this.session.thinkingLevel,
-				(a, b) => a === b,
-				`Thinking level: ${event.thinkingLevel}`,
-			);
+		if (sameSwitchSelection(sent, window.target) && !sameSwitchSelection(sent, window.anchor)) {
+			this.sealSwitchWindow(sent, display);
+			return;
 		}
+		if (sameSwitchSelection(sent, window.anchor)) {
+			const current = this.selectionSnapshot();
+			if (!current || sameSwitchSelection(current, window.anchor)) {
+				this.clearSwitchWindow();
+				this.appliedSelection = sent;
+			}
+			return;
+		}
+		// Neither the window's target nor its anchor. It is an intermediate hop only while the session
+		// still holds the target. An extension or router replaced the selection otherwise, so the user
+		// switch this notice describes never reached a request.
+		const current = this.selectionSnapshot();
+		if (!current || !sameSwitchSelection(current, window.target)) {
+			this.clearSwitchWindow();
+			this.appliedSelection = sent;
+			return;
+		}
+		// The request was prepared at an intermediate selection. Freeze that, and keep what the
+		// user selected afterwards pending.
+		this.sealSwitchWindow(sent, display);
+		this.openPendingSwitch(sent);
 	}
 
-	private confirmSwitch<T>(
-		pending: PendingSwitch<T>,
-		selection: T,
-		active: T | undefined,
-		equal: (a: T, b: T) => boolean,
-		message: string,
-	): PendingSwitch<T> | undefined {
-		const current = equal(pending.to, selection);
-		// Keep a newer preview only if the session still has that selection. An extension can override it.
-		const waiting = !current && active !== undefined && equal(pending.to, active);
-		if (equal(pending.from, selection) || (!current && !waiting)) {
-			if (waiting) return pending;
-			this.chatContainer.removeChild(pending.notice);
-			this.ui.requestRender();
-			return undefined;
+	/**
+	 * A busy round trip removed the notice. If this request was prepared at the intermediate
+	 * selection, freeze that hop and keep a pending notice for wherever the user is now.
+	 */
+	private confirmRevertedSwitch(sent: SwitchSelection, display: { model: string; thinking: ThinkingLevel }): void {
+		const previous = this.appliedSelection;
+		const reverted = this.revertedDuringRun;
+		this.revertedDuringRun = false;
+		if (!reverted || !previous || sameSwitchSelection(previous, sent)) {
+			this.appliedSelection = sent;
+			return;
 		}
+		const text = switchNoticeText(previous, sent, "applied", display);
+		if (!text) {
+			this.appliedSelection = sent;
+			return;
+		}
+		this.installSwitchPin();
+		const notice = this.showSwitchNotice(text);
+		this.switchWindow = {
+			anchor: previous,
+			target: sent,
+			phase: "applied",
+			revisable: false,
+			extendable: false,
+			notice,
+		};
+		this.appliedSelection = sent;
+		this.openPendingSwitch(sent);
+	}
 
-		// An earlier request can be confirmed after the next selection. Keep the newer preview pending.
-		const preview = pending.notice.message;
-		this.showSwitchNotice(message, pending.notice);
-		if (current) return undefined;
-		return { from: selection, to: pending.to, notice: this.showSwitchNotice(preview) };
+	/** Freeze the open notice on the selection a request adopted. It no longer follows the tail. */
+	private sealSwitchWindow(adopted: SwitchSelection, sent: { model: string; thinking: ThinkingLevel }): void {
+		const window = this.switchWindow;
+		if (!window) return;
+		const text = switchNoticeText(window.anchor, adopted, "applied", sent);
+		if (!text) {
+			this.clearSwitchWindow();
+			this.appliedSelection = adopted;
+			return;
+		}
+		window.notice.message = text;
+		window.notice.invalidate();
+		window.phase = "applied";
+		window.revisable = false;
+		window.extendable = false;
+		window.target = adopted;
+		this.appliedSelection = adopted;
+		this.ui.requestRender();
+	}
+
+	/** Start a pending notice from a selection a request just adopted to the live session selection. */
+	private openPendingSwitch(sent: SwitchSelection): void {
+		const current = this.selectionSnapshot();
+		if (!current || sameSwitchSelection(current, sent)) return;
+		const text = switchNoticeText(sent, current, "pending");
+		if (!text) return;
+		const notice = this.showSwitchNotice(text);
+		this.switchWindow = {
+			anchor: sent,
+			target: current,
+			phase: "pending",
+			revisable: true,
+			extendable: true,
+			notice,
+		};
+		this.repositionPendingNotice();
+	}
+
+	private clearSwitchWindow(): void {
+		if (!this.switchWindow) return;
+		this.chatContainer.removeChild(this.switchWindow.notice);
+		this.switchWindow = undefined;
+		this.ui.requestRender();
+	}
+
+	/** Drop notices when the transcript is replaced by another branch or session. */
+	private resetSwitchBaseline(): void {
+		this.clearSwitchWindow();
+		this.revertedDuringRun = false;
+		this.appliedSelection = this.selectionSnapshot();
+	}
+
+	private installSwitchPin(): void {
+		if (this.switchPinInstalled) return;
+		const container = this.chatContainer;
+		const original = container.addChild.bind(container);
+		container.addChild = (component: Component) => {
+			original(component);
+			this.onChatChildAdded(component);
+		};
+		this.switchPinInstalled = true;
+	}
+
+	private onChatChildAdded(component: Component): void {
+		const window = this.switchWindow;
+		if (!window || component === window.notice) return;
+		// A rebuild places the notice once after the whole transcript, so replay must not insert it
+		// among older entries.
+		if (this.replayingTranscript) return;
+		if (window.phase === "pending") {
+			this.repositionPendingNotice();
+			return;
+		}
+		// An applied notice keeps its place. Later content never follows it, and a request may still
+		// reconcile its text with the selection that request actually used.
+		window.extendable = false;
+		this.appliedSelection = {
+			provider: window.target.provider,
+			id: window.target.id,
+			thinking: window.target.thinking,
+		};
+	}
+
+	/** Keep a pending notice after whatever was just appended. */
+	private repositionPendingNotice(): void {
+		const window = this.switchWindow;
+		if (!window || window.phase !== "pending") return;
+		this.placeNoticeLast(window.notice);
+	}
+
+	/** Put the open notice back after a transcript rebuild removed it. */
+	private restoreSwitchNoticeAfterReplay(): void {
+		const window = this.switchWindow;
+		if (!window?.revisable) return;
+		if (window.phase === "pending") {
+			this.repositionPendingNotice();
+			return;
+		}
+		// An idle notice froze where it was. The rebuild has no record of that position, so the tail
+		// is the only position that keeps later messages below it.
+		this.placeNoticeLast(window.notice);
+	}
+
+	private placeNoticeLast(notice: SwitchNotice): void {
+		const children = this.chatContainer.children;
+		const index = children.indexOf(notice);
+		if (index === children.length - 1 && index !== -1) return;
+		if (index !== -1) children.splice(index, 1);
+		children.push(notice);
 	}
 
 	private showSwitchNotice(message: string, notice?: SwitchNotice): SwitchNotice {
+		this.installSwitchPin();
 		if (notice) {
 			notice.message = message;
 			notice.invalidate();
@@ -4599,6 +4825,7 @@ export class InteractiveMode {
 			const streamingIndex = this.chatContainer.children.indexOf(this.streamingComponent);
 			if (streamingIndex >= 0) {
 				this.chatContainer.children.splice(streamingIndex, 0, component);
+				this.repositionPendingNotice();
 				return;
 			}
 		}
@@ -4878,16 +5105,25 @@ export class InteractiveMode {
 			}
 			return messages;
 		});
-		this.renderSessionItems(items, messageMeta, options);
-		if (this.pendingModelSwitch) this.chatContainer.addChild(this.pendingModelSwitch.notice);
-		if (this.pendingThinkingLevelSwitch) this.chatContainer.addChild(this.pendingThinkingLevelSwitch.notice);
+		this.replayingTranscript = true;
+		try {
+			this.renderSessionItems(items, messageMeta, options);
+		} finally {
+			this.replayingTranscript = false;
+			// Callers extract this method and invoke it on a partial receiver. Only the open
+			// window is touched, so a receiver without one is unchanged.
+			if (this.switchWindow?.revisable && this.chatContainer) this.restoreSwitchNoticeAfterReplay();
+		}
 	}
 
 	private addCacheWarmingUsage(entry: UsageEntry): void {
 		if (!this.settingsManager.getNotices().cacheWarming) return;
 		// Back-to-back warms collapse into one line with the cumulative cost.
 		const previous = this.cacheWarmingNotice;
-		if (previous && this.chatContainer.children.at(-1) === previous.component && previous.note === entry.note) {
+		// A pending switch notice is pinned last, so the warm row it sits under is still the tail.
+		const children = this.chatContainer.children;
+		const tail = children.at(-1) === this.switchWindow?.notice ? children.at(-2) : children.at(-1);
+		if (previous && tail === previous.component && previous.note === entry.note) {
 			previous.total.cost += entry.usage.cost.total;
 			previous.component.invalidate();
 			return;
@@ -4977,10 +5213,7 @@ export class InteractiveMode {
 	}
 
 	renderInitialMessages(): void {
-		if (this.pendingModelSwitch) this.chatContainer.removeChild(this.pendingModelSwitch.notice);
-		if (this.pendingThinkingLevelSwitch) this.chatContainer.removeChild(this.pendingThinkingLevelSwitch.notice);
-		this.pendingModelSwitch = undefined;
-		this.pendingThinkingLevelSwitch = undefined;
+		this.resetSwitchBaseline();
 		const entries = this.sessionManager.buildContextEntries();
 		this.renderSessionEntries(entries, {
 			updateFooter: true,
@@ -5379,20 +5612,20 @@ export class InteractiveMode {
 	}
 
 	private cycleThinkingLevel(): void {
-		const previousLevel = this.session.thinkingLevel;
+		const previous = this.selectionSnapshot();
 		const newLevel = this.session.cycleThinkingLevel();
 		if (newLevel === undefined) {
 			this.showStatus("Current model does not support thinking");
 		} else {
 			this.footer.invalidate();
 			this.updateEditorBorderColor();
-			this.setPendingThinkingLevelSwitch(previousLevel, newLevel);
+			this.noteUserSwitch(previous);
 		}
 	}
 
 	private async cycleModel(direction: "forward" | "backward"): Promise<void> {
 		try {
-			const result = await this.session.cycleModel(direction, { onSelected: this.setPendingModelSwitch.bind(this) });
+			const result = await this.session.cycleModel(direction, { onSelected: this.beginModelSwitch() });
 			if (result === undefined) {
 				const msg = this.session.scopedModels.length > 0 ? "Only one model in scope" : "Only one model available";
 				this.showStatus(msg);
@@ -6055,11 +6288,11 @@ export class InteractiveMode {
 
 	private selectThinkingLevel(level: ThinkingLevel, persist: boolean): void {
 		try {
-			const previousLevel = this.session.thinkingLevel;
+			const previous = this.selectionSnapshot();
 			this.session.setThinkingLevel(level, { persist });
 			this.footer.invalidate();
 			this.updateEditorBorderColor();
-			this.setPendingThinkingLevelSwitch(previousLevel, this.session.thinkingLevel);
+			this.noteUserSwitch(previous);
 			if (persist) this.showStatus(`Default thinking level: ${level}`);
 		} catch (error) {
 			this.showError(error instanceof Error ? error.message : String(error));
@@ -6096,7 +6329,7 @@ export class InteractiveMode {
 		const model = await this.findExactModelMatch(searchTerm);
 		if (model) {
 			try {
-				await this.session.setModel(model, { persist: false, onSelected: this.setPendingModelSwitch.bind(this) });
+				await this.session.setModel(model, { persist: false, onSelected: this.beginModelSwitch() });
 				this.footer.invalidate();
 				this.updateEditorBorderColor();
 				void this.maybeWarnAboutAnthropicSubscriptionAuth(model);
@@ -6242,7 +6475,7 @@ export class InteractiveMode {
 		this.showSelector((done) => {
 			const selectModel = async (model: Model<any>, persist: boolean) => {
 				try {
-					await this.session.setModel(model, { persist, onSelected: this.setPendingModelSwitch.bind(this) });
+					await this.session.setModel(model, { persist, onSelected: this.beginModelSwitch() });
 					this.updateAvailableProviderCount();
 					this.footer.invalidate();
 					this.updateEditorBorderColor();
