@@ -13,6 +13,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { KeyId } from "@earendil-works/pi-tui";
 import { type Theme, theme } from "../../modes/interactive/theme/theme.ts";
+import { raceWithAbortSignal } from "../../utils/abort.ts";
 import { sanitizeTerminalSingleLine } from "../../utils/ansi.ts";
 import type { CacheWarmingAction } from "../cache-warmer.ts";
 import type { ResourceDiagnostic } from "../diagnostics.ts";
@@ -1234,11 +1235,32 @@ export class ExtensionRunner {
 		}
 	}
 
+	/**
+	 * Wait for one handler. An aborted preparation signal rejects without starting the
+	 * handler, and a handler already running is not reported as a slow hook or extension error.
+	 */
+	private async awaitHandler<T>(
+		event: string,
+		extension: Extension,
+		handlerIndex: number,
+		handler: () => T | Promise<T>,
+		signal?: AbortSignal,
+	): Promise<T> {
+		if (signal?.aborted) throw signal.reason;
+		const result = await raceWithAbortSignal(
+			this.runHandler(event, extension, handlerIndex, handler, signal),
+			signal,
+		);
+		if (signal?.aborted) throw signal.reason;
+		return result;
+	}
+
 	private async runHandler<T>(
 		event: string,
 		extension: Extension,
 		handlerIndex: number,
 		handler: () => T | Promise<T>,
+		signal?: AbortSignal,
 	): Promise<T> {
 		const startedAt = performance.now();
 		let status: "end" | "error" = "end";
@@ -1278,7 +1300,14 @@ export class ExtensionRunner {
 						slow,
 					});
 				}
-				if (slow && this.mode === "tui" && this.hasUI() && (!isShutdown || !this.shutdownProgressListener)) {
+				// Cancellation abandons the wait. The handler's own duration is not a slow-hook warning.
+				if (
+					slow &&
+					!signal?.aborted &&
+					this.mode === "tui" &&
+					this.hasUI() &&
+					(!isShutdown || !this.shutdownProgressListener)
+				) {
 					this.onSlowHook?.({
 						event,
 						extensionPath: extension.resolvedPath,
@@ -1680,6 +1709,7 @@ export class ExtensionRunner {
 	async emitBeforeAgentStart(
 		trigger: BeforeAgentStartTrigger,
 		systemPromptOptions: BuildSystemPromptOptions,
+		signal?: AbortSignal,
 	): Promise<BeforeAgentStartCombinedResult> {
 		const currentOptions = normalizeBuildSystemPromptOptions(systemPromptOptions);
 		const renderCurrentSystemPrompt = (): string => buildSystemPrompt(currentOptions);
@@ -1704,10 +1734,15 @@ export class ExtensionRunner {
 						},
 						systemPromptOptions: currentOptions,
 					};
-					const handlerResult = await this.runHandler("before_agent_start", ext, handlerIndex, () =>
-						handler(event, ctx),
+					const handlerResult = await this.awaitHandler(
+						"before_agent_start",
+						ext,
+						handlerIndex,
+						() => handler(event, ctx),
+						signal,
 					);
 
+					if (signal?.aborted) throw signal.reason;
 					if (handlerResult) {
 						const result = handlerResult as BeforeAgentStartEventResult;
 						if (result.message) {
@@ -1720,6 +1755,7 @@ export class ExtensionRunner {
 						}
 					}
 				} catch (err) {
+					if (signal?.aborted && err === signal.reason) throw err;
 					const message = err instanceof Error ? err.message : String(err);
 					const stack = err instanceof Error ? err.stack : undefined;
 					this.emitError({
@@ -1729,6 +1765,7 @@ export class ExtensionRunner {
 						stack,
 					});
 				}
+				if (signal?.aborted) throw signal.reason;
 			}
 		}
 
@@ -1789,6 +1826,7 @@ export class ExtensionRunner {
 		source: InputSource,
 		streamingBehavior?: "steer" | "followUp",
 		origin?: MessageOrigin,
+		signal?: AbortSignal,
 	): Promise<InputEventResult> {
 		const ctx = this.createContext();
 		let currentText = text;
@@ -1805,15 +1843,21 @@ export class ExtensionRunner {
 						origin,
 						streamingBehavior,
 					};
-					const result = (await this.runHandler("input", ext, handlerIndex, () => handler(event, ctx))) as
-						| InputEventResult
-						| undefined;
+					const result = (await this.awaitHandler(
+						"input",
+						ext,
+						handlerIndex,
+						() => handler(event, ctx),
+						signal,
+					)) as InputEventResult | undefined;
+					if (signal?.aborted) throw signal.reason;
 					if (result?.action === "handled") return result;
 					if (result?.action === "transform") {
 						currentText = result.text;
 						currentImages = result.images ?? currentImages;
 					}
 				} catch (err) {
+					if (signal?.aborted && err === signal.reason) throw err;
 					this.emitError({
 						extensionPath: ext.path,
 						event: "input",
@@ -1821,6 +1865,7 @@ export class ExtensionRunner {
 						stack: err instanceof Error ? err.stack : undefined,
 					});
 				}
+				if (signal?.aborted) throw signal.reason;
 			}
 		}
 		return currentText !== text || currentImages !== images
