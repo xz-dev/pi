@@ -127,6 +127,7 @@ jobs:
             +refs/heads/patch/stabilize-extension-message-clicks:refs/remotes/origin/patch/stabilize-extension-message-clicks \
             +refs/heads/patch/tui-unconsumed-input:refs/remotes/origin/patch/tui-unconsumed-input \
             +refs/heads/patch/p4-mac-xcode-26:refs/remotes/origin/patch/p4-mac-xcode-26 \
+            +refs/heads/patch/p4-subagent-test-rules:refs/remotes/origin/patch/p4-subagent-test-rules \
             +refs/heads/patch/extension-prebundle:refs/remotes/origin/patch/extension-prebundle \
             +refs/heads/patch/concurrent-session-branches:refs/remotes/origin/patch/concurrent-session-branches \
 
@@ -209,6 +210,7 @@ jobs:
             stabilize-extension-message-clicks \
             tui-unconsumed-input \
             p4-mac-xcode-26 \
+            p4-subagent-test-rules \
             extension-prebundle \
             concurrent-session-branches \
           ; do
