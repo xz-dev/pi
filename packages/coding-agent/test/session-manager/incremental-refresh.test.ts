@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadEntriesFromFile, SessionManager } from "../../src/core/session-manager.ts";
-import { userMsg } from "../utilities.ts";
+import { messageTexts, userMsg } from "../utilities.ts";
 
 describe("incremental refresh", () => {
 	let tempDir: string;
@@ -19,9 +19,7 @@ describe("incremental refresh", () => {
 	function texts(session: SessionManager): string[] {
 		return session
 			.getEntries()
-			.flatMap((entry) =>
-				entry.type === "message" && typeof entry.message.content === "string" ? [entry.message.content] : [],
-			);
+			.flatMap((entry) => (entry.type === "message" ? messageTexts(entry.message) : []));
 	}
 
 	it("keeps both branches when two managers interleave A1, B1, B2, A2", () => {
@@ -107,7 +105,7 @@ describe("incremental refresh", () => {
 		const loaded = loadEntriesFromFile(target);
 		const last = loaded.at(-1);
 		expect(last?.type).toBe("message");
-		if (last?.type === "message") expect(last.message.content).toBe(content);
+		if (last?.type === "message") expect(messageTexts(last.message).join("")).toBe(content);
 		expect(file).toBeTruthy();
 	});
 });
