@@ -698,7 +698,9 @@ export class InteractiveMode {
 	private version: string;
 	private isInitialized = false;
 	private onInputCallback?: (text: string) => void;
-	private submittedInput: { text: string; processing: boolean; started: boolean } | undefined;
+	private submittedInput:
+		| { text: string; processing: boolean; started: boolean; preparation?: AbortController }
+		| undefined;
 	private submittedInputPending = false;
 	private pendingUserInputs: string[] = [];
 	private activeStatusIndicator: StatusIndicator | undefined = undefined;
@@ -1603,7 +1605,9 @@ export class InteractiveMode {
 		source: "interactive" | "cli" = "interactive",
 	): Promise<void> {
 		const processing = source === "interactive" && !this.isExtensionCommand(text);
-		const submission = { text, processing, started: false };
+		// One controller per submission. A hook may start another prompt; that prompt is not this signal.
+		const preparation = processing ? new AbortController() : undefined;
+		const submission = { text, processing, started: false, preparation };
 		this.submittedInput = submission;
 		try {
 			if (processing) {
@@ -1614,13 +1618,19 @@ export class InteractiveMode {
 			await this.session.prompt(text, {
 				images,
 				source,
+				preparationSignal: preparation?.signal,
 				// Another run can start while input hooks are waiting. Its messages don't own this preview.
 				preflightResult: (result) => {
 					submission.started = result === "started";
+					// started hands Esc back before agent_start. handled and queued end preparation
+					// so the key is not consumed twice and the draft is not restored twice.
+					submission.preparation = undefined;
 				},
 			});
 		} catch (error) {
+			const cancelled = preparation?.signal.aborted === true;
 			if (this.submittedInput === submission) this.restoreSubmittedInput();
+			if (cancelled) return;
 			throw error;
 		} finally {
 			// A command can replace the session, or input hooks can consume the prompt without a turn.
@@ -3792,6 +3802,15 @@ export class InteractiveMode {
 			// Interrupt cancels a pending cold-start recovery even while idle; the
 			// ordinary chains below still run so Esc keeps its normal meaning.
 			this.cancelStartupRecovery();
+			// Preparation owns the key until preflight hands the run to the agent.
+			// Streaming, bash, compaction, retry, and idle each keep the branch below.
+			const preparation = this.submittedInput?.preparation;
+			if (preparation && !preparation.signal.aborted) {
+				const error = new Error("Prompt preparation cancelled");
+				error.name = "AbortError";
+				preparation.abort(error);
+				return;
+			}
 			if (this.session.isStreaming) {
 				this.restoreQueuedMessagesToEditor({ abort: true });
 			} else if (this.session.isBashRunning) {
