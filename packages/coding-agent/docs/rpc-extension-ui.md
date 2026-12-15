@@ -15,6 +15,7 @@ Some `ExtensionUIContext` methods are not supported or degraded in RPC mode beca
 
 - `custom()` returns `undefined`.
 - `onTerminalInput()` returns a no-op unsubscribe function.
+- `onIdleInterrupt()` returns a no-op unsubscribe function. The idle interrupt event is delivered only in interactive mode.
 - `setWorkingMessage()`, `setWorkingVisible()`, `setWorkingIndicator()`, `setHiddenThinkingLabel()`, `setFooter()`, `setHeader()`, `addAutocompleteProvider()`, `setEditorComponent()`, and `setToolsExpanded()` are no-ops.
 - `getEditorText()` returns `""` and `getEditorComponent()` returns `undefined`.
 - `getToolsExpanded()` returns `false`.
