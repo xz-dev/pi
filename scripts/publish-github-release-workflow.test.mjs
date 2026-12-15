@@ -35,11 +35,16 @@ function assertPatchIntegrated(script, name) {
 		orderBlock(script).includes(`\n\t${name}\n`),
 		`PATCH_ORDER must list ${name}`,
 	);
-	// Integration happens through the generic loop: squash merge for
-	// independent patches, predecessor-relative range apply for chain
-	// descendants. There are no per-patch merge call sites anymore.
-	assert.match(script, /merge_squash "\$p" "merge patch\/\$p branch"/);
-	assert.match(script, /apply_range "\$p" "merge patch\/\$p branch" "\$local_pred"/);
+	// Integration replays each patch's own commits. Chain descendants pass
+	// the predecessor so only predecessor..tip is replayed. There are no
+	// per-patch call sites anymore.
+	assert.match(script, /replay_input "\$p" "merge patch\/\$p branch" "" "\$local_pred"/);
+	assert.match(script, /replay_input "\$p" "merge patch\/\$p branch"\n/);
+	assert.match(script, /Downstream-Input:/);
+	assert.match(script, /git cherry-pick -n/);
+	assert.match(script, /GIT_AUTHOR_NAME="\$name"/);
+	assert.match(script, /dropped empty replay of/);
+	assert.match(script, /align %s replay to integration tree/);
 }
 
 function assertChainEdge(script, predecessor, descendant) {
@@ -89,8 +94,8 @@ test("upstream sync rejects patch branches that touch upstream changelogs", () =
   assert.match(script, /git diff --name-only "\$base\.\.\$ref" -- 'packages\/\*\/CHANGELOG\.md'/);
   assert.match(script, /modifies an upstream-maintained packages\/\*\/CHANGELOG\.md/);
   assert.ok(
-    script.indexOf("offenders") < script.indexOf("merge_squash ci"),
-    "changelog guard must run before any squash merge",
+    script.indexOf("offenders") < script.indexOf("replay_input ci"),
+    "changelog guard must run before any input is replayed",
   );
   assert.match(readFileSync(join(ROOT, "MAINTAIN.md"), "utf8"), /never carry `packages\/\*\/CHANGELOG\.md` hunks/);
 });
@@ -333,7 +338,7 @@ test("upstream sync regenerates package-lock.json instead of merging it", () => 
   const script = readFileSync(join(ROOT, "scripts", "rebuild-from-inputs.sh"), "utf8");
   assert.match(script, /git checkout --theirs -- package-lock\.json/);
   assert.match(script, /npm install --package-lock-only --ignore-scripts/);
-  assert.match(script, /git commit -m "regenerate package-lock\.json after upstream integration"/);
+  assert.match(script, /bot_commit -m "regenerate package-lock\.json after upstream integration"/);
   // The regeneration must land before the input marker commit so the pushed
   // tree carries the consistent lockfile.
   assert.match(script, /\tintegrate_lockfile\n\tcommit_input_marker/);
@@ -349,6 +354,7 @@ test("upstream sync requires ci to merge cleanly without source rewriting", () =
   const script = readFileSync(join(ROOT, "scripts", "rebuild-from-inputs.sh"), "utf8");
   assert.match(script, /git merge --squash "origin\/\$\(label_of "\$name"\)"/);
   assert.match(script, /Unexpected .*squash conflict/);
+  assert.match(script, /replay_input ci "merge ci branch" readme-ok,skip-check/);
   // README.md and AGENTS.md are allowed conflicts: both are full fork rewrites
   // on ci, so the sync takes the ci version. .github/APPROVED_CONTRIBUTORS is
   // deleted downstream, so upstream's modify/delete conflict re-deletes it.
