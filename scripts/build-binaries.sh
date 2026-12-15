@@ -159,13 +159,6 @@ for platform in "${PLATFORMS[@]}"; do
     native_path="native/${native_platform%-*}/prebuilds"
     mkdir -p "$OUTPUT_DIR/$platform/$native_path"
     cp -R "../tui/$native_path/$native_platform" "$OUTPUT_DIR/$platform/$native_path/"
-
-    # Copy only the session-lock addon built for this target. A missing one stays missing.
-    session_lock="native/session-lock/prebuilds/$platform"
-    if [[ -d "$session_lock" ]]; then
-        mkdir -p "$OUTPUT_DIR/$platform/native/session-lock/prebuilds"
-        cp -R "$session_lock" "$OUTPUT_DIR/$platform/native/session-lock/prebuilds/"
-    fi
 done
 
 # Create archives
