@@ -15,7 +15,9 @@ import {
 } from "@earendil-works/pi-ai";
 import { callAbortable } from "./abort.ts";
 import { runAgentLoop, runAgentLoopContinue } from "./agent-loop.ts";
+import { BackgroundExecutionCoordinator } from "./background-executions.ts";
 import {
+	type BackgroundToolCallRule,
 	type BackgroundToolCalls,
 	type ManagedExecutionNotification,
 	ManagedExecutionRegistry,
@@ -154,6 +156,8 @@ export interface AgentOptions {
 	 */
 	identity?: ClientIdentity;
 	backgroundToolCalls?: BackgroundToolCalls;
+	/** Dynamic per-tool detach rules. When set, it replaces `backgroundToolCalls` in loop config. */
+	getBackgroundToolCallRule?: (toolName: string) => BackgroundToolCallRule | undefined;
 	onManagedExecutionComplete?: (notification: ManagedExecutionNotification) => void | Promise<void>;
 }
 
@@ -248,6 +252,7 @@ export class Agent {
 	public finishTurn?: FinishTurn;
 	public prepareInput?: PrepareInput;
 	public prepareRequest?: PrepareRequest;
+	public beforeModelRequest?: AgentLoopConfig["beforeModelRequest"];
 	public prepareNextTurn?: (
 		signal?: AbortSignal,
 	) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
@@ -274,6 +279,10 @@ export class Agent {
 	public readonly managedExecutions = new ManagedExecutionRegistry();
 	/** Per-tool detach rules. Omitted tools execute normally. */
 	public backgroundToolCalls: BackgroundToolCalls;
+	/** Dynamic per-tool detach rules, for policies that cannot be enumerated at startup. */
+	public getBackgroundToolCallRule?: (toolName: string) => BackgroundToolCallRule | undefined;
+	/** Execution ancestry shared with nested tool dispatch. */
+	public readonly backgroundExecutions = new BackgroundExecutionCoordinator();
 
 	constructor(options: AgentOptions) {
 		// Older compiled consumers may omit options or streamFn even though the current API requires them.
@@ -302,6 +311,7 @@ export class Agent {
 		this.toolExecution = runtimeOptions.toolExecution ?? "parallel";
 		this.identity = runtimeOptions.identity;
 		this.backgroundToolCalls = runtimeOptions.backgroundToolCalls ?? {};
+		this.getBackgroundToolCallRule = runtimeOptions.getBackgroundToolCallRule;
 		this.managedExecutions.setCompletionHandler(runtimeOptions.onManagedExecutionComplete);
 	}
 
@@ -538,12 +548,15 @@ export class Agent {
 			identity: this.identity,
 			toolExecution: this.toolExecution,
 			backgroundToolCalls: this.backgroundToolCalls,
+			getBackgroundToolCallRule: this.getBackgroundToolCallRule,
+			backgroundExecutions: this.backgroundExecutions,
 			managedExecutions: this.managedExecutions,
 			beforeToolCall: this.beforeToolCall,
 			afterToolCall: this.afterToolCall,
 			finishTurn: this.finishTurn,
 			prepareInput: this.prepareInput,
 			prepareRequest: this.prepareRequest,
+			beforeModelRequest: this.beforeModelRequest,
 			prepareNextTurn:
 				this.prepareNextTurnWithContext || this.prepareNextTurn
 					? async (context) => {
