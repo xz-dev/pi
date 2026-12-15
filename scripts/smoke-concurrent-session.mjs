@@ -68,7 +68,8 @@ function hold() {
 const first = hold();
 const second = hold();
 try {
-	const deadline = Date.now() + 20_000;
+	const budget = Number(process.env.PI_CONCURRENT_SESSION_DEADLINE_MS);
+	const deadline = Date.now() + (Number.isFinite(budget) && budget > 0 ? budget : 20_000);
 	let added = 0;
 	while (Date.now() < deadline) {
 		if (first.failed || second.failed) break;
