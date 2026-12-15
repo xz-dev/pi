@@ -59,9 +59,11 @@ describe("issue #9178: tree navigation during manual compaction", () => {
 		}
 		await compactionPromise;
 
-		expect(harness.sessionManager.getEntries().at(-1)).toMatchObject({ type: "compaction" });
-		// The compaction is inserted at its kept boundary; the leaf stays where it was.
-		expect(harness.sessionManager.getLeafId()).toBe(originalLeafId);
+		const compaction = harness.sessionManager.getEntries().at(-1);
+		expect(compaction).toMatchObject({ type: "compaction", parentId: originalLeafId });
+		// The summary is appended as a child of the leaf that was active during compaction,
+		// and that summary becomes the leaf. Navigation stays rejected until this point.
+		expect(harness.sessionManager.getLeafId()).toBe(compaction?.id);
 		expect(harness.session.messages.map(getMessageText)).toContain("second assistant");
 	});
 

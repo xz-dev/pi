@@ -464,11 +464,13 @@ describe("input compaction ordering", () => {
 			expect(harness.events.findIndex((event) => event.type === "compaction_end")).toBeLessThan(delivered);
 			if (kind === "virtual") {
 				expect(routes).toEqual(["user"]);
-				// Router state was recorded before the compaction and is kept below its summary.
+				// Router state was recorded on the pre-compaction leaf. The summary is a child
+				// of that leaf, so the state stays above the summary and is not a new entry.
 				const state = branch.findIndex(
 					(entry) => entry.type === "custom" && entry.customType === VIRTUAL_MODEL_STATE_ENTRY,
 				);
-				expect(state).toBeGreaterThan(compactionIndex);
+				expect(state).toBeGreaterThan(-1);
+				expect(state).toBeLessThan(compactionIndex);
 				expect(after.some((entry) => entry.id === branch[state].id)).toBe(false);
 			}
 		},
