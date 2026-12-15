@@ -177,6 +177,7 @@ PATCH_ORDER=(
 	tui-unconsumed-input
 	p4-mac-xcode-26
 	extension-prebundle
+	concurrent-session-branches
 )
 
 # Dependent chains: the descendant patch must keep the predecessor patch tip
@@ -223,6 +224,7 @@ CHAIN_EDGES=(
 	process-ownership:extension-node-fallback
 	extension-node-fallback:node-fallback-pi-fabric-compat
 	node-fallback-pi-fabric-compat:extension-prebundle
+	tui-prompt-feedback:concurrent-session-branches
 )
 
 print_marker() {
