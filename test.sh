@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Compile the session lock for this machine before any suite. The addon is not
+# committed; macOS and Linux CI both need a binary that matches the host.
+if [[ -f packages/coding-agent/native/session-lock/build.mjs ]]; then
+	node packages/coding-agent/native/session-lock/build.mjs
+fi
+
 # Isolate user resources, credentials, temporary files, and tool configuration.
 temp_parent="${TMPDIR:-/tmp}"
 temp_parent="${temp_parent%/}"
