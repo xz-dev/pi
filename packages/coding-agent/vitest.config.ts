@@ -14,7 +14,9 @@ export const shared = mergeConfig(
 	baseConfig,
 	defineConfig({
 		test: {
-			globalSetup: ["./test/session-lock-setup.ts"],
+			// Absolute: one focused test runs this config from the repo root, where a
+			// relative ./test/ path is not packages/coding-agent/test.
+			globalSetup: [fileURLToPath(new URL("./test/session-lock-setup.ts", import.meta.url))],
 			globals: true,
 			environment: "node",
 			testTimeout: 30000,
