@@ -18,9 +18,9 @@ Pi Durable 的现有代码或公共接口满足需求时，优先直接复用，
 
 下游**绝不**运行 `npm run release:patch|minor|major`、`npm version`，也不在 main 上 commit 版本 bump 或 `Release vX.Y.Z` 提交。原因：
 
-- 基础版本号（`0.87.x`）唯一来源是 `packages/*/package.json` 的 `version` 字段，由**上游 release** bump，经 upstream-sync squash 流入我们的 main。
+- 基础版本号（`0.87.x`）唯一来源是 `packages/*/package.json` 的 `version` 字段，由**上游 release** bump，经 upstream-sync replay 流入我们的 main。
 - 下游发布是 **CI 自动的**：每次 main push，`publish-github-release.yml` 用 `package.json.version + "-xz." + GITHUB_RUN_NUMBER + ".1.g" + SHA` 生成 tag 并发布（第三段固定为 1，与重跑次数无关，所以 `gh run rerun --failed` 只重建部分平台也能对齐版本）。run number 单调递增，无需人工发版。
-- main 由 sync workflow 重建（upstream + patch 分支 squash），main-only 的 `Release vX.Y.Z` commit 会在下次重建时被丢弃 → package.json 版本回退 → 后续 publish 产出更低 semver 的更新构建 → GitHub 将其标为 Latest → `pi update self` 因 `latest < current` 拒绝安装 → 用户永久卡在旧版。
+- main 由 sync workflow 重建（upstream + 各下游输入的原始提交 replay），main-only 的 `Release vX.Y.Z` commit 会在下次重建时被丢弃 → package.json 版本回退 → 后续 publish 产出更低 semver 的更新构建 → GitHub 将其标为 Latest → `pi update self` 因 `latest < current` 拒绝安装 → 用户永久卡在旧版。
 - 若误发了一个高 semver 的下游 release（如 `0.87.2-xz.210` 在上游仍是 `0.87.1` 时），必须删除该 GitHub Release + 其 `xz-v*` tag + 对应本地/远端 `v*` tag，否则版本链断裂后所有用户无法 update。
 
 下游需要"发版"时的正确动作：直接触发 sync（`gh workflow run "Upstream Sync" --ref ci`）。修复随 sync 后的 publish workflow 自动上线，不需要任何版本号操作。
@@ -41,14 +41,14 @@ For retired models in upstream tests, use `scripts/catalog-drift.mjs` on `ci`. C
 
 This repository is the `xz-dev/pi` downstream distribution fork of `earendil-works/pi`. Do not treat `main` as a normal long-lived development branch.
 
-`main` is automatically rebuilt from upstream and downstream branches by `.github/workflows/upstream-sync.yml`. Direct downstream-only changes committed only to `main` are temporary and can disappear on the next sync. Every downstream change that must persist must live on an appropriate downstream branch, then be brought back to `main` through the sync workflow's squash-merge process.
+`main` is automatically rebuilt from upstream and downstream branches by `.github/workflows/upstream-sync.yml`. Direct downstream-only changes committed only to `main` are temporary and can disappear on the next sync. Every downstream change that must persist must live on an appropriate downstream branch, then be brought back to `main` through the sync workflow's replay (see [docs/AGENTS.md](docs/AGENTS.md)).
 
 Branch placement rules:
 
 - Put fork CI, publishing, packaging, release automation, GitHub Actions, and sync workflow changes on `ci`.
 - Put downstream code fixes or behavior patches on a dedicated patch branch such as `patch/esc-abort-and-manual-retry`.
-- If a new downstream branch is introduced, update `.github/workflows/upstream-sync.yml` in the persistent workflow branch (`ci`) so the sync job fetches that branch, squash-merges it in the correct order, and uses an explicit commit message such as `merge <branch> branch`.
-- After changing any persistent downstream branch that participates in sync, rebuild `main` from the upstream sync base and recreate the squash merge commits. Do not leave the only copy of the change as a standalone `main` commit.
+- If a new downstream branch is introduced, update `.github/workflows/upstream-sync.yml` in the persistent workflow branch (`ci`) so the sync job fetches that branch and replays it in the correct order.
+- After changing any persistent downstream branch that participates in sync, rebuild `main` from the upstream sync base. Do not leave the only copy of the change as a standalone `main` commit. The rebuilt history keeps each input commit's author.
 - When a patch branch conflicts with moved upstream, repair it by rebasing onto the latest `upstream/main` (preserving the branch's own commit sequence; rebase rewrites SHAs but keeps the development history readable). Do not add resolver scripts, accumulated compat branches, or exact-conflict-shape pins to the sync machinery — that double-layer was removed because every upstream drift cost a manual repair in two places at once.
 - Before saying a downstream change is complete, verify both the persistent branch and the rebuilt `main` contain the intended result.
 
@@ -56,8 +56,8 @@ Operational checklist for downstream sync work:
 
 - Create downstream code patch branches from the latest `upstream/main`, not from the rebuilt downstream `main`.
 - Keep workflow/packaging changes on `ci`; keep runtime behavior changes on a named patch branch. When a fix spans both, split it across branches instead of mixing branch responsibilities.
-- Sync model: `main` = upstream + ci + each `patch/*` squash-merged in `PATCH_ORDER`. No resolvers, no `*-on-accumulated` branches, no `COMPAT_RANGES`. When sync fails on a merge conflict, the repair is exactly one action: rebase the named patch branch onto the latest `upstream/main` (or onto its predecessor patch tip for dependent chains like `manual-retry` → `slow-hook-tui-only`), force-push it, rerun sync. Dependent patches must keep their predecessor patch tip in their ancestry so their squash-merge applies after the predecessor's content.
-- When adding a new patch branch, update BOTH `scripts/rebuild-from-inputs.sh` (PATCH_ORDER entry, merge_squash block; no commit-ID pins) AND `.github/workflows/upstream-sync.yml` (fetch refspec + rebuild_args list) on `ci`, push `ci` and the patch branch to `origin`, then trigger the sync workflow from the updated `ci` ref if an immediate remote `main` rebuild is needed. Before pushing, replay locally: `scripts/rebuild-from-inputs.sh --source <repo> --target <fresh-path>` must complete green — never use CI as the debugger.
+- Sync model: `main` = upstream + each commit of `ci`, each `patch/*` in `PATCH_ORDER`, and `openspec`, replayed with the original author. The contract is in [docs/AGENTS.md](docs/AGENTS.md). No resolvers, no `*-on-accumulated` branches, no `COMPAT_RANGES`. When sync fails on a merge conflict, the repair is exactly one action: rebase the named patch branch onto the latest `upstream/main` (or onto its predecessor patch tip for dependent chains like `manual-retry` → `slow-hook-tui-only`), force-push it, rerun sync. Dependent patches must keep their predecessor patch tip in their ancestry so their commits apply after the predecessor's content.
+- When adding a new patch branch, update BOTH `scripts/rebuild-from-inputs.sh` (PATCH_ORDER entry; no commit-ID pins) AND `.github/workflows/upstream-sync.yml` (fetch refspec + rebuild_args list) on `ci`, push `ci` and the patch branch to `origin`, then trigger the sync workflow from the updated `ci` ref if an immediate remote `main` rebuild is needed. Before pushing, replay locally: `scripts/rebuild-from-inputs.sh --source <repo> --target <fresh-path>` must complete green — never use CI as the debugger.
 - Never hand-expand a short SHA into a full one. Always resolve with `git rev-parse`/`git ls-remote`; fabricated SHA tails cost real debugging rounds.
 - After the sync workflow succeeds, fetch `origin/main` and force-sync the local `main` to it before reporting final status. Do not trust a locally rebuilt `main` as the final remote state.
 - For fork package versions, remember that SemVer prerelease versions such as `0.80.6-xz.29.1.g<sha>` are valid. Do not remove release assets such as `CHANGELOG.md` to hide downstream packaging symptoms. Preserve the real fork package version and add explicit package metadata or parser handling when a stable upstream changelog baseline is needed.
