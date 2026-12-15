@@ -393,6 +393,15 @@ export interface CompactOptions {
  */
 export type ExtensionMode = "tui" | "rpc" | "json" | "print";
 
+/** Current session activity, independent of the visible status indicator. */
+export interface SessionActivity {
+	readonly state: "idle" | "working" | "retry" | "compaction" | "branchSummary";
+	readonly runActive: boolean;
+	readonly backgroundCompaction: boolean;
+	readonly ordinaryTasks: number;
+	readonly longTurnTasks: number;
+}
+
 export interface ExtensionContext {
 	/** UI methods for user interaction */
 	ui: ExtensionUIContext;
@@ -415,8 +424,12 @@ export interface ExtensionContext {
 	scopedModels: readonly ScopedModel[];
 	/** Current thinking level, when provided by the session runtime. */
 	thinkingLevel?: ThinkingLevel;
-	/** Whether the agent is idle (not streaming) */
+	/** Whether the foreground is idle, even if a managed task is still active. */
 	isIdle(): boolean;
+	/** Read foreground activity and concurrent work in this session. */
+	getSessionActivity(): SessionActivity;
+	/** Receive changes in order until unsubscribed or the extension binding is replaced. */
+	onSessionActivityChange(listener: (activity: SessionActivity) => void): () => void;
 	/** Whether project-local trust is active for this context. */
 	isProjectTrusted(): boolean;
 	/** The current abort signal, or undefined when the agent is not streaming. */
@@ -2335,6 +2348,8 @@ export interface ExtensionContextActions {
 	getModel: () => Model<any> | undefined;
 	getScopedModels: () => readonly ScopedModel[];
 	isIdle: () => boolean;
+	getSessionActivity: ExtensionContext["getSessionActivity"];
+	onSessionActivityChange: ExtensionContext["onSessionActivityChange"];
 	isProjectTrusted: () => boolean;
 	getSignal: () => AbortSignal | undefined;
 	abort: () => void;

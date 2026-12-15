@@ -117,11 +117,17 @@ describe("AgentSession background compaction", () => {
 		});
 		harnesses.push(scenario.harness);
 
+		const ctx = scenario.harness.session.extensionRunner.createContext();
+		const activity: boolean[] = [];
+		ctx.onSessionActivityChange((s) => activity.push(s.backgroundCompaction));
 		await scenario.harness.session.prompt("go");
+		expect(ctx.getSessionActivity()).toMatchObject({ state: "idle", backgroundCompaction: true });
 		expect(scenario.requestsDuringSummary()).toBeGreaterThanOrEqual(2);
 		expect(scenario.compactions()).toHaveLength(0);
 		release.resolve();
 		await vi.waitFor(() => expect(scenario.harness.session.isBackgroundCompacting).toBe(false));
+		expect(activity).toContain(true);
+		expect(activity.at(-1)).toBe(false);
 		// A summary can finish after the last tool turn; supply its adoption turn explicitly.
 		await scenario.harness.session.prompt("next");
 
