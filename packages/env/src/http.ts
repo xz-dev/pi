@@ -239,11 +239,21 @@ function send(http: Connection, exchange: Exchange): Promise<Response> {
 	}
 	const abort = new AbortController();
 	const { promise, resolve, reject } = Promise.withResolvers<Response>();
+	// The connection keeps onEvent and the request's rejection handler until the
+	// daemon answers. Those closures must not keep the settlers: a fulfilled
+	// promise holds its Response, so the in-flight request would keep an unread
+	// response alive and its FinalizationRegistry callback would never cancel it.
+	let settle: { resolve: typeof resolve; reject: typeof reject } | undefined = { resolve, reject };
+	const takeSettle = () => {
+		const current = settle;
+		settle = undefined;
+		return current;
+	};
 	let body: Body | undefined;
 	let request: { id: number; session: number } | undefined;
 	const onAbort = () => {
 		abort.abort();
-		reject(signal.reason);
+		takeSettle()?.reject(signal.reason);
 		body?.fail(signal.reason);
 	};
 	signal.addEventListener("abort", onAbort, { once: true });
@@ -263,14 +273,14 @@ function send(http: Connection, exchange: Exchange): Promise<Response> {
 		const status = Number(json.status);
 		if (status < 200 || status > 599) {
 			abort.abort();
-			reject(new RemoteError({ code: "EPROTO", message: `The server answered with status ${status}` }));
+			takeSettle()?.reject(new RemoteError({ code: "EPROTO", message: `The server answered with status ${status}` }));
 			return;
 		}
 		const empty = NULL_BODY_STATUSES.has(status) || exchange.method === "HEAD";
 		body = empty ? undefined : new Body(grant, () => abort.abort());
 		const result = response(body?.stream ?? null, status, json.headers, exchange);
 		if (body !== undefined) dropped.register(result, { stream: body.stream, abort });
-		resolve(result);
+		takeSettle()?.resolve(result);
 	};
 	http
 		.request(
@@ -289,7 +299,7 @@ function send(http: Connection, exchange: Exchange): Promise<Response> {
 			() => body?.end(),
 			(error: unknown) => {
 				const reason = signal.aborted ? signal.reason : error;
-				reject(reason);
+				takeSettle()?.reject(reason);
 				body?.fail(reason);
 			},
 		)
