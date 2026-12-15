@@ -71,6 +71,7 @@ jobs:
             +refs/heads/patch/embedded-bun-capture-env:refs/remotes/origin/patch/embedded-bun-capture-env \
             +refs/heads/patch/single-executable:refs/remotes/origin/patch/single-executable \
             +refs/heads/patch/env-process-output-drain:refs/remotes/origin/patch/env-process-output-drain \
+            +refs/heads/patch/env-http-response-release:refs/remotes/origin/patch/env-http-response-release \
             +refs/heads/patch/agent-run-failure-seam:refs/remotes/origin/patch/agent-run-failure-seam \
             +refs/heads/patch/managed-tool-executions:refs/remotes/origin/patch/managed-tool-executions \
             +refs/heads/patch/esc-abort:refs/remotes/origin/patch/esc-abort \
@@ -152,6 +153,7 @@ jobs:
             embedded-bun-capture-env \
             single-executable \
             env-process-output-drain \
+            env-http-response-release \
             agent-run-failure-seam \
             managed-tool-executions \
             esc-abort \
