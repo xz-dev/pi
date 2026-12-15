@@ -60,9 +60,7 @@ describe("physical index and visible projection", () => {
 		]);
 		const branch = session
 			.getBranch()
-			.map((entry) =>
-				entry.type === "message" ? (messageTexts(entry.message)[0] ?? entry.type) : entry.type,
-			);
+			.map((entry) => (entry.type === "message" ? (messageTexts(entry.message)[0] ?? entry.type) : entry.type));
 		expect(branch).toEqual(["Q1", "A1", "Q2"]);
 	});
 
@@ -76,9 +74,7 @@ describe("physical index and visible projection", () => {
 		]);
 		const branch = session
 			.getBranch()
-			.map((entry) =>
-				entry.type === "message" ? (messageTexts(entry.message)[0] ?? entry.type) : entry.type,
-			);
+			.map((entry) => (entry.type === "message" ? (messageTexts(entry.message)[0] ?? entry.type) : entry.type));
 		expect(branch).toEqual(["A1", "Q2"]);
 		expect(branch).not.toContain("SIBLING");
 	});
@@ -102,9 +98,7 @@ describe("physical index and visible projection", () => {
 		// Unknown custom entries are real records. The branch reaches Q2 through them.
 		const branch = session
 			.getBranch()
-			.map((entry) =>
-				entry.type === "message" ? (messageTexts(entry.message)[0] ?? entry.type) : entry.type,
-			);
+			.map((entry) => (entry.type === "message" ? (messageTexts(entry.message)[0] ?? entry.type) : entry.type));
 		expect(branch).toEqual(["Q1", "custom", "Q2"]);
 	});
 
