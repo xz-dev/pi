@@ -152,6 +152,8 @@ test("upstream sync runs the full CI test suite before publication", () => {
   const daemon = steps.findIndex((step) => step.name === "Build the pi-env daemon");
   const push = steps.findIndex((step) => step.name === "Push rebuilt main");
   assert.ok(daemon >= 0 && full > daemon && push > full);
+  const bun = steps.findIndex((step) => step.name === "Setup Bun");
+  assert.ok(bun >= 0 && bun < full, "Bun must be installed before the full suite runs test:scripts");
   // The same workspace groups as ci.yml and upstream CI; ungrouped ./test.sh would also gate apps/*.
   assert.equal(steps[full].run.trim(), "for group in coding-agent durable other; do\n  PI_TEST_WORKSPACE_GROUP=$group ./test.sh\ndone");
   // Publication validates the source with the same workspace groups.
