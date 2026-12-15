@@ -330,6 +330,8 @@ Extension tooling, skills, and subprocess environment.
   - Patch branch: [`patch/concurrent-session-branches`](https://github.com/xz-dev/pi/tree/patch/concurrent-session-branches)
 - p4-mac CI tries `macos-26` with Xcode 26.6 first and `xcode-27` with Xcode 27.2 only when the first job was cancelled before any step. A failure after a runner was acquired is not run again. The app's floor remains `MACOSX_DEPLOYMENT_TARGET` 26.2. Automatic p4-mac triggers stay paused; a dispatch runs the chain.
   - Patch branch: [`patch/p4-mac-xcode-26`](https://github.com/xz-dev/pi/tree/patch/p4-mac-xcode-26) for the Swift compile fixes. The workflow lives on `ci`.
+- Subagent list tests compare a missing row with `assert.ok(query === null)` and the starting-state mutation searches for `groupOf(row) === "running"`. The no-route `sidePart` mutation searches for the `Omit` overload that also drops `tabName`, and still changes that value type from `undefined` to `never`. The repository checks stay as they are.
+  - Patch branch: [`patch/p4-subagent-test-rules`](https://github.com/xz-dev/pi/tree/patch/p4-subagent-test-rules)
 - Set `LC_ALL=C.UTF-8`, `LANG=C.UTF-8`, `LANGUAGE=en` at startup so tools, MCP servers, and extension subprocesses run with an English locale while Pi's own UI locale stays unchanged. Override with global `envOverrides` (`KEY=VALUE` list, replaces the default); `[]` disables.
   - Use case: English diagnostics can take fewer tokens when Pi sends tool output to the model. Savings depend on the tool, language and tokenizer. This does not translate output from tools that ignore the locale.
   - Patch branch: [`patch/env-overrides`](https://github.com/xz-dev/pi/tree/patch/env-overrides)
