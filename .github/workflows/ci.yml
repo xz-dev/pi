@@ -118,6 +118,13 @@ jobs:
         if: matrix.name == 'other'
         run: npm run build:daemon --workspace packages/env
 
+      # The other suite runs npm run test:scripts, which compiles with Bun.
+      - name: Setup Bun
+        if: matrix.name == 'other'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
       - name: Test
         run: |
           # With the default macOS TMPDIR, pi-env's agent.sock reaches the 104-byte Unix socket limit.
