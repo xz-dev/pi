@@ -1,7 +1,8 @@
-// Build session-lock.node for the release target running this script.
-// POSIX targets use the host C compiler (flock). musl is cross-compiled with zig
-// because that binary is built on a glibc host. Windows uses zig cc (LockFileEx).
-// The release build fails when this script fails: every target must get an addon.
+// The only producer of session-lock.node. Tests and the release build both run this
+// script; no platform binary is committed. With no arguments it compiles for this
+// host into prebuilds/<platform>-<arch>. Release passes --target and --out.
+// POSIX uses the host C compiler (flock). musl is cross-compiled with zig because
+// that binary is built on a glibc host. Windows uses zig cc (LockFileEx).
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
