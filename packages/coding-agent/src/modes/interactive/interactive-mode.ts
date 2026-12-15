@@ -194,6 +194,7 @@ import {
 	OAuthSelectorComponent,
 } from "./components/oauth-selector.ts";
 import { formatMessageOrigin, OriginMessageComponent } from "./components/origin-message.ts";
+import { PendingMessage, PendingMessagesView } from "./components/pending-message.ts";
 import { piLogoLines, piWordmark, supportsPiLogo } from "./components/pi-logo.ts";
 import { PromptInvocationMessageComponent } from "./components/prompt-invocation-message.ts";
 import { createLoginMenuSelector } from "./components/radius-login-selector.ts";
@@ -644,9 +645,10 @@ export class InteractiveMode {
 	private version: string;
 	private isInitialized = false;
 	private onInputCallback?: (text: string) => void;
-	private submittedInput: string | undefined;
-	/** Show the submitted text only while compaction delays its delivery. */
-	private showSubmittedInput = false;
+	private submittedInput:
+		| { text: string; processing: boolean; started: boolean; preparation?: AbortController }
+		| undefined;
+	private submittedInputPending = false;
 	private pendingUserInputs: string[] = [];
 	private activeStatusIndicator: StatusIndicator | undefined = undefined;
 	private backgroundCompactionIndicator: StatusIndicator | undefined;
@@ -1213,7 +1215,11 @@ export class InteractiveMode {
 		this.renderWidgets(); // Initialize with default spacer
 		const viewport = createChatViewport({
 			document: this.documentContainer,
-			pendingMessages: this.pendingMessagesContainer,
+			pendingMessages: new PendingMessagesView(this.pendingMessagesContainer, this.ui.terminal, {
+				scrollbar: this.settingsManager.getFullscreenScrollbar(),
+				scrollbarTrackStyle: (text) => theme.fg("scrollbarTrack", text),
+				scrollbarThumbStyle: (text) => theme.fg("scrollbarThumb", text),
+			}),
 			status: this.statusContainer,
 			widgetsAbove: this.widgetContainerAbove,
 			editor: this.editorContainer,
@@ -1545,20 +1551,49 @@ export class InteractiveMode {
 		images?: ImageContent[],
 		source: "interactive" | "cli" = "interactive",
 	): Promise<void> {
-		this.submittedInput = text;
+		const processing = source === "interactive" && !this.isExtensionCommand(text);
+		// One controller per submission. A hook may start another prompt; that prompt is not this signal.
+		const preparation = processing ? new AbortController() : undefined;
+		const submission = { text, processing, started: false, preparation };
+		this.submittedInput = submission;
 		try {
-			await this.session.prompt(text, { images, source });
+			if (processing) {
+				this.updatePendingMessagesDisplay();
+				this.refreshWorkingForActiveTasks();
+				this.ui.requestRender();
+			}
+			await this.session.prompt(text, {
+				images,
+				source,
+				preparationSignal: preparation?.signal,
+				// Another run can start while input hooks are waiting. Its messages don't own this preview.
+				preflightResult: (result) => {
+					submission.started = result === "started";
+					// started hands Esc back before agent_start. handled and queued end preparation
+					// so the key is not consumed twice and the draft is not restored twice.
+					submission.preparation = undefined;
+				},
+			});
 		} catch (error) {
-			this.restoreSubmittedInput();
+			const cancelled = preparation?.signal.aborted === true;
+			if (this.submittedInput === submission) this.restoreSubmittedInput();
+			if (cancelled) return;
 			throw error;
 		} finally {
-			this.clearSubmittedInput();
+			// A command can replace the session, or input hooks can consume the prompt without a turn.
+			if (this.submittedInput === submission) this.clearSubmittedInput();
 		}
 	}
 
+	private get preparingInput(): boolean {
+		return !!this.submittedInput?.processing && (!this.submittedInput.started || !this.foregroundWorking);
+	}
+
 	private clearSubmittedInput(): void {
+		const preparing = this.preparingInput;
 		this.submittedInput = undefined;
-		this.showSubmittedInput = false;
+		this.submittedInputPending = false;
+		if (preparing) this.refreshWorkingForActiveTasks();
 		this.updatePendingMessagesDisplay();
 		this.ui.requestRender();
 	}
@@ -1566,7 +1601,7 @@ export class InteractiveMode {
 	private restoreSubmittedInput(): void {
 		if (this.submittedInput === undefined) return;
 		const editorText = this.editor.getExpandedText?.() ?? this.editor.getText();
-		this.editor.setText([this.submittedInput, editorText].filter((text) => text.trim()).join("\n\n"));
+		this.editor.setText([this.submittedInput.text, editorText].filter((text) => text.trim()).join("\n\n"));
 		this.clearSubmittedInput();
 	}
 
@@ -2788,9 +2823,14 @@ export class InteractiveMode {
 		this.activeStatusIndicator = indicator;
 		if (indicator instanceof WorkingStatusIndicator) {
 			indicator.setMessageDecorator((message) => {
-				if (this.workingMessage !== undefined || !this.activeTaskSummary) return message;
-				const label = this.foregroundWorking ? message : this.defaultWorkingMessage;
-				return `${label} | ${this.activeTaskSummary}`;
+				if (this.workingMessage !== undefined) return message;
+				// Keep the transport-owned base message intact while showing the local submission phase.
+				const label = this.preparingInput
+					? `${this.defaultWorkingMessage}(pre-process)`
+					: this.foregroundWorking
+						? message
+						: this.defaultWorkingMessage;
+				return this.activeTaskSummary ? `${label} | ${this.activeTaskSummary}` : label;
 			});
 		}
 		this.refreshStatusIndicators();
@@ -2804,7 +2844,12 @@ export class InteractiveMode {
 		const clearedIndicatorWasEmbedded = this.activeWorkingIndicatorEmbedded;
 		clearedIndicator?.dispose();
 		this.activeStatusIndicator = undefined;
-		if (kind && kind !== "working" && this.activeTaskSummary && this.workingVisible) {
+		if (
+			kind &&
+			kind !== "working" &&
+			(this.preparingInput || this.foregroundWorking || this.activeTaskSummary) &&
+			this.workingVisible
+		) {
 			this.showWorkingStatusIndicator();
 			return;
 		}
@@ -2852,7 +2897,7 @@ export class InteractiveMode {
 			this.ui.requestRender();
 			return;
 		}
-		if (!this.activeStatusIndicator && (this.session.isStreaming || this.activeTaskSummary)) {
+		if (!this.activeStatusIndicator && (this.preparingInput || this.session.isStreaming || this.activeTaskSummary)) {
 			this.showWorkingStatusIndicator();
 		}
 		this.ui.requestRender();
@@ -3703,6 +3748,15 @@ export class InteractiveMode {
 			// Interrupt cancels a pending cold-start recovery even while idle; the
 			// ordinary chains below still run so Esc keeps its normal meaning.
 			this.cancelStartupRecovery();
+			// Preparation owns the key until preflight hands the run to the agent.
+			// Streaming, bash, compaction, retry, and idle each keep the branch below.
+			const preparation = this.submittedInput?.preparation;
+			if (preparation && !preparation.signal.aborted) {
+				const error = new Error("Prompt preparation cancelled");
+				error.name = "AbortError";
+				preparation.abort(error);
+				return;
+			}
 			if (this.session.isStreaming) {
 				this.restoreQueuedMessagesToEditor({ abort: true });
 			} else if (this.session.isBashRunning) {
@@ -4054,11 +4108,11 @@ export class InteractiveMode {
 
 	private refreshWorkingForActiveTasks(): void {
 		if (!this.workingVisible) return;
-		if (!this.foregroundWorking && !this.activeTaskSummary) {
+		if (!this.preparingInput && !this.foregroundWorking && !this.activeTaskSummary) {
 			this.clearStatusIndicator("working");
 		} else if (this.activeStatusIndicator instanceof WorkingStatusIndicator) {
 			this.activeStatusIndicator.refreshMessage();
-		} else if (!this.activeStatusIndicator && this.activeTaskSummary) {
+		} else if (!this.activeStatusIndicator) {
 			this.showWorkingStatusIndicator();
 		}
 	}
@@ -4068,6 +4122,8 @@ export class InteractiveMode {
 		this.unsubscribeFromActiveTasks = undefined;
 		this.activeTaskSummary = "";
 		this.foregroundWorking = false;
+		this.submittedInput = undefined;
+		this.submittedInputPending = false;
 		this.clearStatusIndicator("working");
 	}
 
@@ -4122,7 +4178,9 @@ export class InteractiveMode {
 					this.ui.terminal.setProgress(true);
 				}
 				if (this.workingVisible) {
-					if (this.activeStatusIndicator?.kind !== "working") {
+					if (this.activeStatusIndicator instanceof WorkingStatusIndicator) {
+						this.activeStatusIndicator.refreshMessage();
+					} else {
 						this.showWorkingStatusIndicator();
 					}
 				} else {
@@ -4188,8 +4246,10 @@ export class InteractiveMode {
 					this.addMessageToChat(event.message);
 					this.ui.requestRender();
 				} else if (event.message.role === "user") {
-					this.submittedInput = undefined;
-					this.showSubmittedInput = false;
+					if (this.submittedInput?.started) {
+						this.submittedInput = undefined;
+						this.submittedInputPending = false;
+					}
 					this.addMessageToChat(event.message);
 					this.updatePendingMessagesDisplay();
 					this.ui.requestRender();
@@ -4255,7 +4315,7 @@ export class InteractiveMode {
 
 			case "message_end":
 				if (
-					this.submittedInput !== undefined &&
+					this.submittedInput?.started &&
 					event.message.role === "assistant" &&
 					(event.message.stopReason === "error" || event.message.stopReason === "aborted")
 				)
@@ -4369,7 +4429,7 @@ export class InteractiveMode {
 				}
 				this.pendingTools.clear();
 				this.foregroundWorking = false;
-				if (this.activeTaskSummary) this.refreshWorkingForActiveTasks();
+				if (this.activeTaskSummary || this.preparingInput) this.refreshWorkingForActiveTasks();
 
 				this.ui.requestRender();
 				break;
@@ -4417,7 +4477,7 @@ export class InteractiveMode {
 				}
 				// Compaction runs before the submitted input is delivered; keep the text visible meanwhile.
 				if (this.submittedInput !== undefined) {
-					this.showSubmittedInput = true;
+					this.submittedInputPending = true;
 					this.updatePendingMessagesDisplay();
 				}
 				this.ui.requestRender();
@@ -4436,6 +4496,10 @@ export class InteractiveMode {
 					this.autoCompactionEscapeHandler = undefined;
 				}
 				this.clearStatusIndicator("compaction");
+				if (this.submittedInput?.processing) {
+					this.submittedInputPending = false;
+					this.updatePendingMessagesDisplay();
+				}
 				if (event.aborted) {
 					if (event.reason === "manual") {
 						this.showError("Compaction cancelled");
@@ -5706,20 +5770,24 @@ export class InteractiveMode {
 	 * Get all queued messages (read-only).
 	 * Combines session queue and compaction queue.
 	 */
-	private getAllQueuedMessages(): { steering: string[]; followUp: string[] } {
+	private getAllQueuedMessages() {
 		const inputs = this.session.getQueuedInputs();
 		const label = (message: (typeof inputs.steering)[number]) => {
 			const text = this.getUserMessageDisplayText(message);
-			return message.origin?.type === "interactive" ? text : `[${formatMessageOrigin(message.origin)}] ${text}`;
+			return {
+				source: message,
+				text: message.origin?.type === "interactive" ? text : `[${formatMessageOrigin(message.origin)}] ${text}`,
+			};
 		};
+		const queued = (source: CompactionQueuedMessage) => ({ source, text: source.text });
 		return {
 			steering: [
 				...inputs.steering.map(label),
-				...this.compactionQueuedMessages.filter((msg) => msg.mode === "steer").map((msg) => msg.text),
+				...this.compactionQueuedMessages.filter((msg) => msg.mode === "steer").map(queued),
 			],
 			followUp: [
 				...inputs.followUp.map(label),
-				...this.compactionQueuedMessages.filter((msg) => msg.mode === "followUp").map((msg) => msg.text),
+				...this.compactionQueuedMessages.filter((msg) => msg.mode === "followUp").map(queued),
 			],
 		};
 	}
@@ -5746,28 +5814,31 @@ export class InteractiveMode {
 	}
 
 	private updatePendingMessagesDisplay(): void {
+		// Keep per-message toggles across queue changes, even for identical drafts.
+		const previous = new Map<object, PendingMessage>();
+		for (const child of this.pendingMessagesContainer.children) {
+			if (child instanceof PendingMessage) previous.set(child.source, child);
+		}
+		const addPreview = (source: object, content: string) => {
+			const preview = previous.get(source) ?? new PendingMessage(source, this.toolOutputExpanded);
+			preview.setContent(content);
+			this.pendingMessagesContainer.addChild(preview);
+		};
 		this.pendingMessagesContainer.clear();
 		// User bash output shown while the agent works lives here until it moves to the chat.
 		for (const component of this.pendingBashComponents) {
 			this.pendingMessagesContainer.addChild(component);
 		}
-		if (this.showSubmittedInput && this.submittedInput) {
+		if (this.submittedInput && (this.submittedInput.processing || this.submittedInputPending)) {
+			const label = this.submittedInputPending ? "Pending" : "Processing";
 			this.pendingMessagesContainer.addChild(new Spacer(1));
-			this.pendingMessagesContainer.addChild(
-				new TruncatedText(theme.fg("dim", `Pending: ${this.submittedInput}`), 1, 0),
-			);
+			addPreview(this.submittedInput, `${label}: ${this.submittedInput.text}`);
 		}
 		const { steering: steeringMessages, followUp: followUpMessages } = this.getAllQueuedMessages();
 		if (steeringMessages.length > 0 || followUpMessages.length > 0) {
 			this.pendingMessagesContainer.addChild(new Spacer(1));
-			for (const message of steeringMessages) {
-				const text = theme.fg("dim", `Steering: ${message}`);
-				this.pendingMessagesContainer.addChild(new TruncatedText(text, 1, 0));
-			}
-			for (const message of followUpMessages) {
-				const text = theme.fg("dim", `Follow-up: ${message}`);
-				this.pendingMessagesContainer.addChild(new TruncatedText(text, 1, 0));
-			}
+			for (const { source, text } of steeringMessages) addPreview(source, `Steering: ${text}`);
+			for (const { source, text } of followUpMessages) addPreview(source, `Follow-up: ${text}`);
 			const dequeueHint = this.getAppKeyDisplay("app.message.dequeue");
 			const hintText = theme.fg("dim", `↳ ${dequeueHint} to edit queued terminal drafts`);
 			this.pendingMessagesContainer.addChild(new TruncatedText(hintText, 1, 0));
@@ -8217,7 +8288,7 @@ export class InteractiveMode {
 		// retry active, and rapid clicks or a racing /retry must not start a second run.
 		if (this.retryCommandInFlight) return;
 		this.retryCommandInFlight = true;
-		this.clearStatusIndicator();
+		if (!this.preparingInput) this.clearStatusIndicator();
 		try {
 			await this.session.retry(shouldStart);
 		} catch (error) {
@@ -8228,7 +8299,7 @@ export class InteractiveMode {
 	}
 
 	private async handleCompactCommand(customInstructions?: string): Promise<void> {
-		this.clearStatusIndicator();
+		if (!this.preparingInput) this.clearStatusIndicator();
 
 		try {
 			await this.session.compact(customInstructions);
