@@ -441,4 +441,83 @@ describe("interactive managed tasks", () => {
 			ui.cleanup();
 		}
 	});
+
+	it("keeps background tasks when preparation is cancelled", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const ui = await setup({
+			extensionFactories: [
+				(pi) => {
+					pi.on("before_agent_start", async () => {
+						entered.resolve();
+						await release.promise;
+					});
+				},
+			],
+		});
+		ui.harness.setResponses([fauxAssistantMessage("should not run")]);
+		let run: Promise<void> | undefined;
+		try {
+			await ui.mode.init();
+			const task = registerTask(ui.registry, "long_turn");
+			run = ui.submit("while tasks run");
+			await entered.promise;
+			expect(ui.status()?.renderInBorder(110)).toContain("1 long-turn task");
+			ui.terminal.sendInput("\x1b");
+			await ui.terminal.waitForRender();
+			expect(ui.editor().getText()).toBe("while tasks run");
+			expect(ui.registry.info(task.id)?.status).toBe("running");
+			expect(ui.status()?.renderInBorder(110)).toContain("1 long-turn task");
+			expect(ui.harness.faux.state.callCount).toBe(0);
+			release.resolve();
+			await run;
+			expect(ui.harness.faux.state.callCount).toBe(0);
+			await task.finish();
+		} finally {
+			release.resolve();
+			await run?.catch(() => {});
+			ui.cleanup();
+		}
+	});
+
+	it("does not write the old draft into the editor after a session switch", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const ui = await setup({
+			extensionFactories: [
+				(pi) => {
+					pi.on("input", async ({ text }) => {
+						if (text !== "old session") return;
+						entered.resolve();
+						await release.promise;
+					});
+				},
+			],
+		});
+		const replacement = await createHarness({ settings: { theme: "dark", quietStartup: true } });
+		replacement.session.agent.managedExecutions.setCompletionHandler(undefined);
+		let run: Promise<void> | undefined;
+		try {
+			await ui.mode.init();
+			ui.harness.setResponses([fauxAssistantMessage("old")]);
+			replacement.setResponses([fauxAssistantMessage("new")]);
+			run = ui.submit("old session");
+			await entered.promise;
+			await ui.replace(replacement.session);
+			const nextTask = registerTask(replacement.session.agent.managedExecutions, "ordinary");
+			ui.editor().setText("kept");
+			expect(ui.status()?.renderInBorder(110)).toContain("Working | 1 task");
+			release.resolve();
+			await run?.catch(() => {});
+			expect(ui.editor().getText()).toBe("kept");
+			expect(ui.status()?.renderInBorder(110)).toContain("Working | 1 task");
+			expect(replacement.faux.state.callCount).toBe(0);
+			await nextTask.finish();
+		} finally {
+			release.resolve();
+			await run?.catch(() => {});
+			ui.cleanup();
+			replacement.cleanup();
+		}
+	});
 });
