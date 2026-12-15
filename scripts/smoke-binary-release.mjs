@@ -158,6 +158,18 @@ try {
 			throw new Error(`owner lifecycle failed: ${ownerLifecycle?.error || ownerResult.stderr || ownerResult.error?.message || "missing evidence"}`);
 		}
 	}
+	// Linux gnu only: the session lock addon is not built for musl, macOS, or Windows here.
+	const sessionSmoke = join(import.meta.dirname, "smoke-concurrent-session.mjs");
+	if (target.os === "linux" && target.libc !== "musl" && existsSync(sessionSmoke)) {
+		const started = performance.now();
+		const result = spawnSync(process.execPath, [sessionSmoke, executable], { encoding: "utf8", timeout: 60_000 });
+		let evidence;
+		try { evidence = JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1)); } catch {}
+		commands.push({ name: "concurrent-session", command: `${process.execPath} smoke-concurrent-session.mjs ${executable}`, status: result.status, elapsedMs: Math.round(performance.now() - started) });
+		if (result.status !== 0 || evidence?.status !== "passed") {
+			throw new Error(`concurrent session e2e failed: ${evidence?.error || result.stderr || result.error?.message || "missing evidence"}`);
+		}
+	}
 	// Resource materialization: the paste-probed TUI session below unfolds the
 	// embedded native helper into the per-user tmpdir cache (Linux needs a
 	// display, which CI provides via Xvfb; Windows loads the helper at TUI
