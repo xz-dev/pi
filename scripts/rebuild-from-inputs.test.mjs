@@ -223,7 +223,7 @@ test("complete marker and workflow declare the same common-first patch vector", 
 		assert.deepEqual(applied, ["ci", ...order, "openspec"]);
 		assert.equal(applied.filter(name => name === "session-shutdown-contract").length, 1);
 		assert.equal((marker.match(/^origin\/patch\/session-shutdown-contract /gm) ?? []).length, 1);
-		assert.equal(order.length, 66);
+		assert.equal(order.length, 65);
 		assert.equal(order[order.indexOf("embedded-bun-capture-env") + 1], "single-executable");
 		// radius-credential-gateway-fixture retired: upstream 72e6db45af fixed the same red.
 		assert.ok(!order.includes("env-connection-close-windows"));
@@ -1043,8 +1043,8 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(sync.includes("refs/heads/patch/env-native-test-fixtures:refs/remotes/origin/patch/env-native-test-fixtures"));
 	assert.ok(sync.includes("            env-native-test-fixtures \\\n"));
 	const order = readFileSync(SCRIPT, "utf8").match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
-	assert.equal(order.length, 66);
-	assert.equal(order[order.indexOf("env-process-output-drain") + 1], "env-http-response-release");
+	assert.equal(order.length, 65);
+	assert.equal(order[order.indexOf("env-process-output-drain") + 1], "agent-run-failure-seam");
 	assert.equal(order[0], "session-shutdown-contract");
 	assert.equal(order.filter(name => name === "session-shutdown-contract").length, 1);
 	assert.equal(order[order.indexOf("async-compaction") + 1], "session-compression");
@@ -1072,8 +1072,10 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(sync.includes("refs/heads/patch/process-ownership:refs/remotes/origin/patch/process-ownership"));
 	assert.ok(sync.includes("            process-ownership \\\n"));
 	assert.equal(order[order.indexOf("single-executable") + 1], "env-process-output-drain");
-	assert.equal(order[order.indexOf("env-process-output-drain") + 1], "env-http-response-release");
-	assert.equal(order[order.indexOf("env-http-response-release") + 1], "agent-run-failure-seam");
+	assert.equal(order[order.indexOf("env-process-output-drain") + 1], "agent-run-failure-seam");
+	assert.ok(!order.includes("env-http-response-release"));
+	assert.ok(!sync.includes("refs/heads/patch/env-http-response-release"));
+	assert.ok(!sync.includes("            env-http-response-release \\\n"));
 	assert.ok(!order.includes("chord-registry-gc-observation"));
 	assert.ok(!sync.includes("refs/heads/patch/chord-registry-gc-observation"));
 	assert.ok(!sync.includes("            chord-registry-gc-observation \\\n"));
@@ -1099,7 +1101,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 		"extension-prebundle",
 		"concurrent-session-branches",
 	]);
-	for (const name of ["env-process-output-drain", "env-http-response-release", "chord-sync-test-timeout", "env-windows-rename-retry", "ai-gc-weakref-settle", "collapse-expanded-input", "prompt-invocation-cards", "plugin-dependency-updates", "long-turn-runner", "tui-prompt-feedback", "bun-native-sdk-import", "llama-compression-probe", "radius-intro-quit", "p4-mac-xcode-26", "extension-prebundle", "concurrent-session-branches"]) {
+	for (const name of ["env-process-output-drain", "chord-sync-test-timeout", "env-windows-rename-retry", "ai-gc-weakref-settle", "collapse-expanded-input", "prompt-invocation-cards", "plugin-dependency-updates", "long-turn-runner", "tui-prompt-feedback", "bun-native-sdk-import", "llama-compression-probe", "radius-intro-quit", "p4-mac-xcode-26", "extension-prebundle", "concurrent-session-branches"]) {
 		assert.ok(sync.includes(`refs/heads/patch/${name}:refs/remotes/origin/patch/${name}`));
 		assert.ok(sync.includes(`            ${name} \\\n`));
 		assert.ok(downstreamChanges.includes(`patch/${name}`));
