@@ -18,6 +18,7 @@ import {
 	closeSync,
 	createReadStream,
 	existsSync,
+	fstatSync,
 	fsyncSync,
 	mkdirSync,
 	openSync,
@@ -1216,6 +1217,8 @@ export class SessionManager {
 	private navigationEpoch = 0;
 	private consumedBytes = 0;
 	private consumedIdentity = "";
+	/** Read descriptor for the file the watermark indexed. Holds that inode so a reuse cannot hide a replacement. */
+	private watermarkFd: number | undefined;
 	private bytesReadLastRefresh = 0;
 	private externalIds = new Set<string>();
 	/** Entries recorded after a compaction must not predate it (see getEntriesAfterLatestCompaction). */
@@ -1266,6 +1269,7 @@ export class SessionManager {
 	}
 
 	private _setSessionFile(sessionFile: string, preloadedFileEntries?: FileEntry[]): void {
+		this._closeWatermark();
 		this.sessionFile = resolvePath(sessionFile);
 		if (existsSync(this.sessionFile)) {
 			const entries = preloadedFileEntries ?? loadEntriesFromFile(this.sessionFile);
@@ -1375,6 +1379,7 @@ export class SessionManager {
 	}
 
 	close(): void {
+		this._closeWatermark();
 		cleanupBinding(this.bindingId);
 		this.liveLock?.release();
 		this.takeoverLock?.release();
@@ -1522,11 +1527,45 @@ export class SessionManager {
 		return this.idAllocator(this.byId);
 	}
 
+	/**
+	 * The open file the watermark indexes, and the path's current size.
+	 * Device and inode are not enough: ext4 reuses an inode number as soon as the
+	 * previous file is unlinked, and the new inode often keeps the same birth time
+	 * when that happens in the same timestamp tick. A read descriptor holds the
+	 * indexed inode, so the kernel cannot hand that number to the replacement
+	 * until the descriptor is closed. The path is a replacement when it names a
+	 * different device or inode, or when the descriptor's link count has dropped
+	 * to zero. Appends keep the descriptor and only grow the file, so the bytes
+	 * after the watermark are the new tail. A shorter file is not a tail of the
+	 * old one. Both cases are read from the start.
+	 */
+	private _fileGeneration(file: string): { identity: string; size: number; replaced: boolean } {
+		const st = statSync(file, { bigint: true });
+		const identity = `${st.dev}:${st.ino}:${st.birthtimeNs}`;
+		let replaced = this.consumedIdentity !== "" && identity !== this.consumedIdentity;
+		if (this.watermarkFd !== undefined) {
+			const held = fstatSync(this.watermarkFd, { bigint: true });
+			if (held.nlink === 0n || held.dev !== st.dev || held.ino !== st.ino) replaced = true;
+		}
+		return { identity, size: Number(st.size), replaced };
+	}
+
+	private _closeWatermark(): void {
+		if (this.watermarkFd === undefined) return;
+		closeSync(this.watermarkFd);
+		this.watermarkFd = undefined;
+	}
+
 	private _noteWatermark(): void {
 		if (!this.sessionFile || !existsSync(this.sessionFile)) return;
-		const st = statSync(this.sessionFile);
-		this.consumedIdentity = `${st.dev}:${st.ino}`;
-		this.consumedBytes = st.size;
+		const marked = this._fileGeneration(this.sessionFile);
+		if (marked.replaced || this.watermarkFd === undefined) {
+			this._closeWatermark();
+			this.watermarkFd = openSync(this.sessionFile, "r");
+		}
+		const held = fstatSync(this.watermarkFd, { bigint: true });
+		this.consumedIdentity = `${held.dev}:${held.ino}:${held.birthtimeNs}`;
+		this.consumedBytes = marked.size;
 	}
 
 	/** Index entries another writer committed. Does not move the local leaf. */
@@ -1538,16 +1577,15 @@ export class SessionManager {
 			if (pending && pendingWasLeaf) this.leafId = pending.id;
 			else if (leafBefore !== null && this.byId.has(leafBefore)) this.leafId = leafBefore;
 		};
-		const st = statSync(this.sessionFile);
-		const identity = `${st.dev}:${st.ino}`;
-		if (identity === this.consumedIdentity && st.size === this.consumedBytes) {
+		const { replaced, size } = this._fileGeneration(this.sessionFile);
+		if (!replaced && size === this.consumedBytes) {
 			this.bytesReadLastRefresh = 0;
 			return;
 		}
 		const remember = (id: string, known: Set<string>) => {
 			if (!known.has(id)) this.externalIds.add(id);
 		};
-		if (identity !== this.consumedIdentity || st.size < this.consumedBytes) {
+		if (replaced || size < this.consumedBytes) {
 			const leaf = pending ? pending.parentId : this.leafId;
 			const known = new Set(this.byId.keys());
 			if (pending && this.byId.get(pending.id) === pending) this.byId.delete(pending.id);
@@ -1563,13 +1601,13 @@ export class SessionManager {
 				this.byId.set(pending.id, pending);
 				restoreLeaf();
 			}
-			this.bytesReadLastRefresh = st.size;
+			this.bytesReadLastRefresh = size;
 			this._noteWatermark();
 			return;
 		}
 		const fd = openSync(this.sessionFile, "r");
 		try {
-			const length = st.size - this.consumedBytes;
+			const length = size - this.consumedBytes;
 			const buffer = Buffer.allocUnsafe(length);
 			const read = readSync(fd, buffer, 0, length, this.consumedBytes);
 			this.bytesReadLastRefresh = read;
