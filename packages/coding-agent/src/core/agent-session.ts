@@ -74,6 +74,7 @@ import {
 	streamSimple,
 } from "@earendil-works/pi-ai/compat";
 import { getThemeByName, theme } from "../modes/interactive/theme/theme.ts";
+import { raceWithAbortSignal } from "../utils/abort.ts";
 import { stripFrontmatter } from "../utils/frontmatter.ts";
 import { processImage } from "../utils/image-process.ts";
 import { sleep } from "../utils/sleep.ts";
@@ -453,6 +454,12 @@ export interface PromptOptions {
 	origin?: MessageOrigin;
 	/** Internal hook used by RPC mode to observe how an accepted prompt was dispatched. Not called if the prompt is rejected. */
 	preflightResult?: (disposition: PromptDisposition) => void;
+	/**
+	 * Cancels this interactive submission's preparation. Input hooks, credential checks,
+	 * image normalization, and before_agent_start stop being awaited. Callers that omit it,
+	 * including SDK and RPC, wait for those steps as before.
+	 */
+	preparationSignal?: AbortSignal;
 }
 
 /** Options for model/thinking mutations. */
@@ -2983,6 +2990,7 @@ export class AgentSession {
 		trigger: BeforeAgentStartTrigger,
 		onStarted?: () => void,
 		rawInputText?: string,
+		preparationSignal?: AbortSignal,
 	): Promise<void> {
 		let messages: AgentMessage[];
 		this._assertNotShuttingDown();
@@ -2990,7 +2998,9 @@ export class AgentSession {
 		this._agentRunAbortRequested = false;
 		this._notifySessionActivity();
 		try {
-			messages = await this._prepareRun(trigger, rawInputText);
+			this._throwIfPreparationAborted(preparationSignal);
+			messages = await this._prepareRun(trigger, rawInputText, preparationSignal);
+			this._throwIfPreparationAborted(preparationSignal);
 			this._assertNotShuttingDown();
 		} catch (error) {
 			this._isAgentRunActive = false;
@@ -3044,19 +3054,30 @@ export class AgentSession {
 	 * message followed by pending nextTurn messages (consumed here) and handler messages, with a
 	 * system patch first when the prompt changed.
 	 */
-	private async _prepareRun(trigger: BeforeAgentStartTrigger, rawInputText?: string): Promise<AgentMessage[]> {
+	private async _prepareRun(
+		trigger: BeforeAgentStartTrigger,
+		rawInputText?: string,
+		preparationSignal?: AbortSignal,
+	): Promise<AgentMessage[]> {
 		this._assertNotShuttingDown();
+		this._throwIfPreparationAborted(preparationSignal);
 		// Check overflow recovery before sending (including aborted responses). Threshold
 		// checks wait for prepareInput, where pending input and the routed model are known.
 		// The starting message is sent below, so do not call agent.continue() here.
+		// Compaction keeps its own interrupt; this signal only stops the prompt after it returns.
 		const lastAssistant = this._findLastAssistantMessage();
 		if (lastAssistant) {
 			await this._checkCompaction(lastAssistant, false, false, false);
 		}
 
+		this._throwIfPreparationAborted(preparationSignal);
 		this._assertNotShuttingDown();
 		const selectedToolsBefore = this._baseSystemPromptOptions.selectedTools;
-		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, this._currentBaseSystemPromptOptions());
+		const result = await raceWithAbortSignal(
+			this._extensionRunner.emitBeforeAgentStart(trigger, this._currentBaseSystemPromptOptions(), preparationSignal),
+			preparationSignal,
+		);
+		this._throwIfPreparationAborted(preparationSignal);
 		this._assertNotShuttingDown();
 		// Handlers may edit event.systemPromptOptions.selectedTools or call setActiveTools(),
 		// which updates the live loadout instead. An explicit edit wins; otherwise the live
@@ -3072,7 +3093,7 @@ export class AgentSession {
 		} else {
 			// Normalize images after before_agent_start so extension-driven model selection
 			// determines the resize profile used for the request and history.
-			const normalized = await this._normalizePromptImages(trigger.images);
+			const normalized = await this._normalizePromptImages(trigger.images, preparationSignal);
 			const text =
 				normalized.hints.length > 0 ? `${trigger.prompt}\n\n${normalized.hints.join("\n")}` : trigger.prompt;
 			const message: UserMessage = {
@@ -3084,8 +3105,10 @@ export class AgentSession {
 			setRawInputText(message, rawInputText);
 			messages.push(message);
 		}
+		this._throwIfPreparationAborted(preparationSignal);
 		this._assertNotShuttingDown();
-		// Inject any pending "nextTurn" messages as context alongside the starting message
+		// Inject any pending "nextTurn" messages as context alongside the starting message.
+		// A cancelled preparation must not consume them or apply the handler's prompt and tools.
 		messages.push(...this._pendingNextTurnMessages);
 		this._pendingNextTurnMessages = [];
 		for (const msg of result.messages) {
@@ -3310,13 +3333,19 @@ export class AgentSession {
 		source: InputSource,
 		streamingBehavior?: "steer" | "followUp",
 		origin?: MessageOrigin,
+		preparationSignal?: AbortSignal,
 	): Promise<{ text: string; images: ImageContent[] | undefined } | undefined> {
 		this._assertNotShuttingDown();
+		this._throwIfPreparationAborted(preparationSignal);
 		if (!this._extensionRunner.hasHandlers("input")) {
 			return { text, images };
 		}
 
-		const inputResult = await this._extensionRunner.emitInput(text, images, source, streamingBehavior, origin);
+		const inputResult = await raceWithAbortSignal(
+			this._extensionRunner.emitInput(text, images, source, streamingBehavior, origin, preparationSignal),
+			preparationSignal,
+		);
+		this._throwIfPreparationAborted(preparationSignal);
 		this._assertNotShuttingDown();
 		if (inputResult.action === "handled") {
 			// An extension swallowed this input (e.g. takeover capture) and will re-issue it via
@@ -3334,16 +3363,21 @@ export class AgentSession {
 
 	private async _normalizePromptImages(
 		images: ImageContent[] | undefined,
+		preparationSignal?: AbortSignal,
 	): Promise<{ images: ImageContent[]; hints: string[] }> {
 		if (!images) return { images: [], hints: [] };
 
 		const normalizedImages: ImageContent[] = [];
 		const hints: string[] = [];
 		for (const image of images) {
-			const processed = await processImage(Buffer.from(image.data, "base64"), image.mimeType, {
-				autoResizeImages: this.settingsManager.getImageAutoResize(),
-				resizeOptions: this._limitsModel()?.inputLimits?.images?.resize,
-			});
+			this._throwIfPreparationAborted(preparationSignal);
+			const processed = await raceWithAbortSignal(
+				processImage(Buffer.from(image.data, "base64"), image.mimeType, {
+					autoResizeImages: this.settingsManager.getImageAutoResize(),
+					resizeOptions: this._limitsModel()?.inputLimits?.images?.resize,
+				}),
+				preparationSignal,
+			);
 			if (!processed.ok) {
 				hints.push(processed.message);
 				continue;
@@ -3366,8 +3400,15 @@ export class AgentSession {
 	 */
 	async prompt(text: string, options?: PromptOptions): Promise<void> {
 		this._assertNotShuttingDown();
+		const preparationSignal = options?.preparationSignal;
+		this._throwIfPreparationAborted(preparationSignal);
 		if (this._isEmittingAgentSettled) {
-			this._deferredSettledActions.push(async () => await this.prompt(text, options));
+			// The deferred call runs after this prompt() has already returned to the TUI.
+			// Drop it when preparation was cancelled instead of failing session settlement.
+			this._deferredSettledActions.push(async () => {
+				if (preparationSignal?.aborted) return;
+				await this.prompt(text, options);
+			});
 			return;
 		}
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
@@ -3400,13 +3441,16 @@ export class AgentSession {
 			| undefined;
 		try {
 			prepared = await this._preparePrompt(text, options);
+			this._throwIfPreparationAborted(preparationSignal);
 			if (!prepared) return;
 			// A prompt sent while a run streams is queued into it, without requiring a model and auth.
+			// Cancellation belongs to this submission and must not take another run's queue.
 			if (this.isStreaming) {
 				await this._queuePrompt(prepared.text, prepared.images, prepared.origin, options, prepared.rawInputText);
 				return;
 			}
-			await this._validateModelAndAuth();
+			await this._validateModelAndAuth(preparationSignal);
+			this._throwIfPreparationAborted(preparationSignal);
 		} finally {
 			this._promptPreflightCount--;
 		}
@@ -3414,6 +3458,7 @@ export class AgentSession {
 		// the same tick may have started a run meanwhile (#12186). Starting a second run would fail in
 		// agent.prompt() after before_agent_start ran and nextTurn messages were consumed. No await
 		// separates this check from _startRun marking the run active, so only one prompt can start.
+		this._throwIfPreparationAborted(preparationSignal);
 		if (this.isStreaming) {
 			await this._queuePrompt(prepared.text, prepared.images, prepared.origin, options, prepared.rawInputText);
 			return;
@@ -3422,7 +3467,17 @@ export class AgentSession {
 			{ messageType: "user", prompt: prepared.text, images: prepared.images, origin: prepared.origin },
 			() => preflightResult?.("started"),
 			prepared.rawInputText,
+			preparationSignal,
 		);
+	}
+
+	/** Reject when this submission's preparation was cancelled. Other callers pass no signal. */
+	private _throwIfPreparationAborted(signal?: AbortSignal): void {
+		if (!signal?.aborted) return;
+		if (signal.reason !== undefined) throw signal.reason;
+		const error = new Error("Prompt preparation cancelled");
+		error.name = "AbortError";
+		throw error;
 	}
 
 	/**
@@ -3446,6 +3501,7 @@ export class AgentSession {
 			origin.type,
 			this.isStreaming ? options?.streamingBehavior : undefined,
 			origin,
+			options?.preparationSignal,
 		);
 		if (!processedInput) {
 			preflightResult?.("handled");
@@ -3466,14 +3522,19 @@ export class AgentSession {
 	}
 
 	/** Throw when no model is selected or its provider has no usable auth. */
-	private async _validateModelAndAuth(): Promise<void> {
+	private async _validateModelAndAuth(preparationSignal?: AbortSignal): Promise<void> {
 		if (!this.model) {
 			throw new Error(formatNoModelSelectedMessage());
 		}
 
+		this._throwIfPreparationAborted(preparationSignal);
+		// checkAuth may ignore the signal. Stop waiting either way, then discard a late result.
 		const hasConfiguredAuth =
 			this._modelRuntime.hasConfiguredAuth(this.model.provider) ||
-			(await this._modelRuntime.checkAuth(this.model.provider)) !== undefined;
+			(await raceWithAbortSignal(
+				this._modelRuntime.checkAuth(this.model.provider, { signal: preparationSignal }),
+				preparationSignal,
+			)) !== undefined;
 		this._assertNotShuttingDown();
 		if (!hasConfiguredAuth) {
 			const isOAuth = this._modelRuntime.isUsingOAuth(this.model.provider);
