@@ -1107,6 +1107,174 @@ describe("ExtensionRunner", () => {
 			expect(chained.messages).toEqual([]);
 			expect(buildSystemPrompt(chained.systemPromptOptions)).toMatch(/base[\s\S]*\nfirst\nsecond$/);
 		});
+
+		it("stops the hook chain when preparation is cancelled and ignores a late result", async () => {
+			const runtime = createExtensionRuntime();
+			const eventBus = createEventBus();
+			const started = Promise.withResolvers<void>();
+			const gate = Promise.withResolvers<void>();
+			let secondRan = false;
+			const first = await loadExtensionFromFactory(
+				(pi) => {
+					pi.on("before_agent_start", async () => {
+						started.resolve();
+						await gate.promise;
+						return { systemPrompt: "from-late-handler" };
+					});
+				},
+				tempDir,
+				eventBus,
+				runtime,
+			);
+			const second = await loadExtensionFromFactory(
+				(pi) => {
+					pi.on("before_agent_start", () => {
+						secondRan = true;
+						return { systemPrompt: "from-second" };
+					});
+				},
+				tempDir,
+				eventBus,
+				runtime,
+			);
+			const runner = new ExtensionRunner([first, second], runtime, tempDir, sessionManager, modelRegistry, () => 0);
+			runner.setUIContext({} as ExtensionUIContext, "tui");
+			const errors: string[] = [];
+			const slow: string[] = [];
+			runner.onError((error) => errors.push(error.error));
+			runner.setSlowHookSink((entry) => slow.push(entry.event));
+			const controller = new AbortController();
+			const pending = runner.emitBeforeAgentStart(
+				{ messageType: "user", prompt: "hello" },
+				{ cwd: tempDir, customPrompt: "base" },
+				controller.signal,
+			);
+			await started.promise;
+			controller.abort();
+			await expect(pending).rejects.toBe(controller.signal.reason);
+			expect(secondRan).toBe(false);
+			expect(errors).toEqual([]);
+			expect(slow).toEqual([]);
+			gate.resolve();
+			await gate.promise;
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			expect(secondRan).toBe(false);
+			expect(errors).toEqual([]);
+			expect(slow).toEqual([]);
+		});
+	});
+
+	describe("cancellable input hooks", () => {
+		async function inputRunner(
+			factories: ExtensionFactory[],
+			thresholdMs: number,
+		): Promise<{ runner: ExtensionRunner; errors: string[]; slow: string[] }> {
+			const runtime = createExtensionRuntime();
+			const eventBus = createEventBus();
+			const extensions = [];
+			for (const factory of factories) {
+				extensions.push(await loadExtensionFromFactory(factory, tempDir, eventBus, runtime));
+			}
+			const runner = new ExtensionRunner(
+				extensions,
+				runtime,
+				tempDir,
+				sessionManager,
+				modelRegistry,
+				() => thresholdMs,
+			);
+			runner.setUIContext({} as ExtensionUIContext, "tui");
+			const errors: string[] = [];
+			const slow: string[] = [];
+			runner.onError((error) => errors.push(error.error));
+			runner.setSlowHookSink((entry) => slow.push(entry.event));
+			return { runner, errors, slow };
+		}
+
+		it("runs input handlers in order when no preparation signal is set", async () => {
+			const seen: string[] = [];
+			const { runner, errors } = await inputRunner(
+				[
+					(pi) => {
+						pi.on("input", (event) => {
+							seen.push(event.text);
+							return { action: "transform", text: "rewritten" };
+						});
+					},
+					(pi) => {
+						pi.on("input", (event) => {
+							seen.push(event.text);
+						});
+					},
+				],
+				-1,
+			);
+			await expect(runner.emitInput("original", undefined, "interactive")).resolves.toEqual({
+				action: "transform",
+				text: "rewritten",
+			});
+			expect(seen).toEqual(["original", "rewritten"]);
+			expect(errors).toEqual([]);
+		});
+
+		it("does not run later handlers or report a late rejection after cancellation", async () => {
+			const started = Promise.withResolvers<void>();
+			const gate = Promise.withResolvers<void>();
+			let secondRan = false;
+			const { runner, errors, slow } = await inputRunner(
+				[
+					(pi) => {
+						pi.on("input", async () => {
+							started.resolve();
+							await gate.promise;
+							throw new Error("late failure");
+						});
+					},
+					(pi) => {
+						pi.on("input", () => {
+							secondRan = true;
+							return { action: "transform", text: "should-not-apply" };
+						});
+					},
+				],
+				0,
+			);
+			const controller = new AbortController();
+			const pending = runner.emitInput(
+				"original",
+				undefined,
+				"interactive",
+				undefined,
+				undefined,
+				controller.signal,
+			);
+			await started.promise;
+			controller.abort();
+			await expect(pending).rejects.toBe(controller.signal.reason);
+			expect(secondRan).toBe(false);
+			expect(errors).toEqual([]);
+			expect(slow).toEqual([]);
+			gate.reject(new Error("late failure"));
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			expect(secondRan).toBe(false);
+			expect(errors).toEqual([]);
+			expect(slow).toEqual([]);
+		});
+
+		it("still reports a slow input hook that finishes before cancellation", async () => {
+			const { runner, slow } = await inputRunner(
+				[
+					(pi) => {
+						pi.on("input", async () => {
+							await new Promise((resolve) => setTimeout(resolve, 5));
+						});
+					},
+				],
+				0,
+			);
+			await runner.emitInput("original", undefined, "interactive");
+			expect(slow).toEqual(["input"]);
+		});
 	});
 
 	// Issue #10285: the MCP extension renders calls to tools that are not registered.
