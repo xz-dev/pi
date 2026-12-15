@@ -324,6 +324,8 @@ Extension tooling, skills, and subprocess environment.
   - Limits: A variable `import()`, a directory entry, or a missing dependency stays on jiti. Node has no `Bun.build` and records jiti. A dependency refresh uses jiti until the next install prepare. esbuild stays a repository tool and is not on the install path.
   - Details: [Extension loading](extension-loading.md)
   - Patch branch: [`patch/extension-prebundle`](https://github.com/xz-dev/pi/tree/patch/extension-prebundle)
+- An HTTP `timeoutMs` that does not fit in an i64 number of seconds is `EINVAL` before the daemon connects, on every OS. A longer value is not turned into the socket error of a closed port.
+  - Patch branch: [`patch/env-http-timeout-range`](https://github.com/xz-dev/pi/tree/patch/env-http-timeout-range)
 - Two processes can append to one JSONL session on every release target. The publish build compiles `session-lock.node` for that target's platform and architecture (non-blocking `flock` on POSIX, `LockFileEx` on Windows) and fails if the addon is missing. Publish acceptance fails that target when the staged `pi` does not hold two locks.
   - Patch branch: [`patch/concurrent-session-branches`](https://github.com/xz-dev/pi/tree/patch/concurrent-session-branches)
 - p4-mac CI tries `macos-26` with Xcode 26.6 first and `xcode-27` with Xcode 27.2 only when the first job was cancelled before any step. A failure after a runner was acquired is not run again. The app's floor remains `MACOSX_DEPLOYMENT_TARGET` 26.2. Automatic p4-mac triggers stay paused; a dispatch runs the chain.
