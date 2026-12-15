@@ -158,11 +158,18 @@ try {
 			throw new Error(`owner lifecycle failed: ${ownerLifecycle?.error || ownerResult.stderr || ownerResult.error?.message || "missing evidence"}`);
 		}
 	}
-	// Linux gnu only: the session lock addon is not built for musl, macOS, or Windows here.
+	// Every release target must hold two session locks. A missing script or a binary
+	// that cannot take the lock fails this target; nothing here skips the check.
 	const sessionSmoke = join(import.meta.dirname, "smoke-concurrent-session.mjs");
-	if (target.os === "linux" && target.libc !== "musl" && existsSync(sessionSmoke)) {
+	if (!existsSync(sessionSmoke)) throw new Error("concurrent session e2e is required for every release target");
+	{
 		const started = performance.now();
-		const result = spawnSync(process.execPath, [sessionSmoke, executable], { encoding: "utf8", timeout: 60_000 });
+		const sessionDeadline = 20_000 * hangGuardScale;
+		const result = spawnSync(process.execPath, [sessionSmoke, executable], {
+			encoding: "utf8",
+			timeout: sessionDeadline + 15_000 * hangGuardScale,
+			env: { ...process.env, PI_CONCURRENT_SESSION_DEADLINE_MS: String(sessionDeadline) },
+		});
 		let evidence;
 		try { evidence = JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1)); } catch {}
 		commands.push({ name: "concurrent-session", command: `${process.execPath} smoke-concurrent-session.mjs ${executable}`, status: result.status, elapsedMs: Math.round(performance.now() - started) });
