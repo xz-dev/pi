@@ -155,32 +155,28 @@ for target in "${PLATFORMS_REQUESTED[@]}"; do
 		asset_args+=(--asset="$build_dir/native")
 		native_embedded=true
 	fi
-	# The loader reads native/session-lock/prebuilds/<platform>-<arch>, not the
-	# Bun target id. Linux gnu is the only place this smoke builds the addon.
-	if [[ "$target" == linux-* && "$target" != *musl* ]]; then
-		case "$target" in
-			linux-x64*) lock_arch="x64" ;;
-			linux-arm64*) lock_arch="arm64" ;;
-			*) lock_arch="" ;;
-		esac
-		if [[ -n "$lock_arch" && -f native/session-lock/linux/build.sh ]]; then
-			host_arch="$(uname -m)"
-			case "$host_arch" in
-				x86_64) host_arch="x64" ;;
-				aarch64 | arm64) host_arch="arm64" ;;
-			esac
-			if [[ "$host_arch" == "$lock_arch" ]]; then
-				bash native/session-lock/linux/build.sh
-			fi
-		fi
-		session_lock="native/session-lock/prebuilds/linux-$lock_arch/session-lock.node"
-		if [[ -n "$lock_arch" && -f "$session_lock" ]]; then
-			mkdir -p "$build_dir/native/session-lock/prebuilds/linux-$lock_arch"
-			cp "$session_lock" "$build_dir/native/session-lock/prebuilds/linux-$lock_arch/session-lock.node"
-			if [[ "${native_embedded:-false}" == false ]]; then
-				asset_args+=(--asset="$build_dir/native")
-			fi
-		fi
+	# Every release target embeds its own session lock. The loader reads
+	# native/session-lock/prebuilds/<platform>-<arch>. The addon is compiled on
+	# this host (musl via zig); a missing file fails the target.
+	lock_os=$(node ../../scripts/lib/bun-targets.mjs --get "$target" os)
+	lock_arch=$(node ../../scripts/lib/bun-targets.mjs --get "$target" arch)
+	case "$lock_os" in
+		windows) lock_platform=win32 ;;
+		*) lock_platform=$lock_os ;;
+	esac
+	session_lock="$build_dir/native/session-lock/prebuilds/${lock_platform}-${lock_arch}/session-lock.node"
+	mkdir -p "$(dirname "$session_lock")"
+	if [[ ! -f native/session-lock/build.mjs ]]; then
+		echo "session lock build script missing for $target" >&2
+		exit 1
+	fi
+	node native/session-lock/build.mjs --target "$target" --out "$session_lock"
+	if [[ ! -f "$session_lock" ]]; then
+		echo "session lock addon missing for $target" >&2
+		exit 1
+	fi
+	if [[ "${native_embedded:-false}" == false ]]; then
+		asset_args+=(--asset="$build_dir/native")
 	fi
 	# Windows has no POSIX shell for the runtime-written node launcher, so the
 	# product reads a packaged native executable next to the binary and fails

@@ -17,6 +17,12 @@ function fixture(t, included) {
 	copyFileSync(join(source, "build-binaries.sh"), join(root, "scripts/build-binaries.sh"));
 	copyFileSync(join(source, "lib/bun-targets.mjs"), join(root, "scripts/lib/bun-targets.mjs"));
 	put(join(root, "packages/coding-agent/package.json"), '{"name":"fixture","version":"1.0.0"}');
+	put(join(root, "packages/coding-agent/native/session-lock/build.mjs"), `import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+const out = process.argv[process.argv.indexOf("--out") + 1];
+mkdirSync(dirname(out), { recursive: true });
+writeFileSync(out, "session-lock fixture");
+`);
 	put(join(root, "packages/coding-agent/dist/utils/procward-build.js"), flag(included));
 	const log = join(root, "calls");
 	put(join(root, "packages/coding-agent/scripts/build-procward.mjs"), `
