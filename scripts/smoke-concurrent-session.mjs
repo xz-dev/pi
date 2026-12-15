@@ -72,6 +72,8 @@ try {
 	let added = 0;
 	while (Date.now() < deadline) {
 		if (first.failed || second.failed) break;
+		// Both processes have already exited, so neither is holding a lock.
+		if (first.exitCode !== null && second.exitCode !== null) break;
 		added = filesUnder(runtime).filter((path) => !before.has(path)).length;
 		if (added >= 2 && first.exitCode === null && second.exitCode === null) break;
 		await new Promise((resolve) => setTimeout(resolve, 50));
@@ -83,6 +85,14 @@ try {
 	}
 	console.log(JSON.stringify({ status: "passed", executable }));
 } finally {
+	// Listen before closing stdin. A child that has already exited will not emit
+	// "exit" again, and waiting for it leaves this top-level await unsettled.
+	const waits = [first, second].map(
+		(child) =>
+			child.failed || child.exitCode !== null
+				? Promise.resolve()
+				: new Promise((resolve) => child.on("exit", resolve)),
+	);
 	for (const child of [first, second]) {
 		try {
 			child.stdin.end();
@@ -90,9 +100,6 @@ try {
 			// The process never started.
 		}
 	}
-	await Promise.all([
-		new Promise((resolve) => first.on("exit", resolve)),
-		new Promise((resolve) => second.on("exit", resolve)),
-	]);
+	await Promise.all(waits);
 	rmSync(dir, { recursive: true, force: true });
 }
