@@ -15,7 +15,7 @@ import type { BeforeAgentStartEvent, ExtensionAPI, InputEvent } from "../../src/
 import type { PromptTemplate } from "../../src/core/prompt-templates.ts";
 import { createSyntheticSourceInfo } from "../../src/core/source-info.ts";
 import { createTestResourceLoader } from "../utilities.ts";
-import { createHarness, getMessageText, type Harness } from "./harness.ts";
+import { createHarness, getMessageText, getUserTexts, type Harness } from "./harness.ts";
 
 const processImage = vi.hoisted(() =>
 	vi.fn(async (_bytes: Uint8Array, mimeType: string) => ({
@@ -855,6 +855,226 @@ describe("AgentSession prompt characterization", () => {
 			expect(last?.role).toBe("assistant");
 			expect(last?.role === "assistant" && last.stopReason).toBe("aborted");
 			expect(harness.session.isIdle).toBe(true);
+		});
+	});
+
+	describe("preparation cancellation", () => {
+		it("drops a cancelled input without taking a queued follow-up or a concurrent prompt", async () => {
+			const started = Promise.withResolvers<void>();
+			const gate = Promise.withResolvers<void>();
+			let transformOnce = true;
+			const harness = await createHarness({
+				extensionFactories: [
+					(pi) => {
+						pi.on("input", async (event) => {
+							if (event.text !== "same" || !transformOnce) return;
+							transformOnce = false;
+							started.resolve();
+							await gate.promise;
+							return { action: "transform", text: "rewritten" };
+						});
+					},
+				],
+			});
+			harnesses.push(harness);
+			const errors: string[] = [];
+			harness.session.extensionRunner.onError((error) => errors.push(error.error));
+			const requests: string[] = [];
+			harness.setResponses([
+				(context) => {
+					requests.push(JSON.stringify(context.messages));
+					return fauxAssistantMessage("done");
+				},
+				(context) => {
+					requests.push(JSON.stringify(context.messages));
+					return fauxAssistantMessage("done");
+				},
+				(context) => {
+					requests.push(JSON.stringify(context.messages));
+					return fauxAssistantMessage("done");
+				},
+			]);
+			const controller = new AbortController();
+			const run = harness.session.prompt("same", { preparationSignal: controller.signal, source: "interactive" });
+			await started.promise;
+			expect(harness.session.isIdle).toBe(true);
+			await harness.session.followUp("kept follow-up");
+			const concurrent = harness.session.prompt("other");
+			controller.abort();
+			await expect(run).rejects.toBe(controller.signal.reason);
+			await concurrent;
+			expect(harness.faux.state.callCount).toBeGreaterThan(0);
+			expect(requests.some((request) => request.includes("other"))).toBe(true);
+			expect(requests.every((request) => !request.includes("rewritten"))).toBe(true);
+			expect(errors).toEqual([]);
+			const callsAfterConcurrent = harness.faux.state.callCount;
+
+			const again = harness.session.prompt("same", { source: "interactive" });
+			gate.resolve();
+			await again;
+			expect(harness.faux.state.callCount).toBe(callsAfterConcurrent + 1);
+			expect(requests.at(-1)).toContain("same");
+			expect(requests.at(-1)).not.toContain("rewritten");
+			expect(getUserTexts(harness).filter((text) => text === "same")).toHaveLength(1);
+			expect(errors).toEqual([]);
+		});
+
+		it("keeps a next-turn message queued when preparation is cancelled", async () => {
+			const started = Promise.withResolvers<void>();
+			const gate = Promise.withResolvers<void>();
+			const harness = await createHarness({
+				extensionFactories: [
+					(pi) => {
+						pi.on("input", async (event) => {
+							if (event.text !== "cancelled") return;
+							pi.sendMessage(
+								{ customType: "note", content: "pending-next", display: true },
+								{ deliverAs: "nextTurn" },
+							);
+							started.resolve();
+							await gate.promise;
+							throw new Error("late failure");
+						});
+					},
+				],
+			});
+			harnesses.push(harness);
+			const errors: string[] = [];
+			harness.session.extensionRunner.onError((error) => errors.push(error.error));
+			const requests: string[] = [];
+			harness.setResponses([
+				(context) => {
+					requests.push(JSON.stringify(context.messages));
+					return fauxAssistantMessage("done");
+				},
+			]);
+			const controller = new AbortController();
+			const run = harness.session.prompt("cancelled", { preparationSignal: controller.signal });
+			await started.promise;
+			controller.abort();
+			await expect(run).rejects.toBe(controller.signal.reason);
+			expect(harness.faux.state.callCount).toBe(0);
+			expect(getUserTexts(harness)).toEqual([]);
+			gate.reject(new Error("late failure"));
+			await harness.session.prompt("next");
+			expect(requests[0]).toContain("next");
+			expect(requests[0]).toContain("pending-next");
+			expect(requests[0]).not.toContain("cancelled");
+			expect(errors).toEqual([]);
+		});
+
+		it("releases the busy session while before_agent_start is still blocked", async () => {
+			const started = Promise.withResolvers<void>();
+			const gate = Promise.withResolvers<void>();
+			let agentStarted = false;
+			const harness = await createHarness({
+				extensionFactories: [
+					(pi) => {
+						pi.on("before_agent_start", async () => {
+							started.resolve();
+							await gate.promise;
+							return { systemPrompt: "late prompt" };
+						});
+						pi.on("agent_start", () => {
+							agentStarted = true;
+						});
+					},
+				],
+			});
+			harnesses.push(harness);
+			harness.setResponses([fauxAssistantMessage("done"), fauxAssistantMessage("next")]);
+			const controller = new AbortController();
+			const run = harness.session.prompt("check logs", { preparationSignal: controller.signal });
+			await started.promise;
+			expect(harness.session.isIdle).toBe(false);
+			const idle = harness.session.waitForIdle();
+			controller.abort();
+			await expect(run).rejects.toBe(controller.signal.reason);
+			await idle;
+			expect(harness.session.isIdle).toBe(true);
+			expect(agentStarted).toBe(false);
+			expect(harness.faux.state.callCount).toBe(0);
+			expect(getUserTexts(harness)).toEqual([]);
+			gate.resolve();
+			await Promise.resolve();
+			expect(harness.faux.state.callCount).toBe(0);
+			await harness.session.prompt("next");
+			expect(harness.faux.state.callCount).toBe(1);
+			expect(getUserTexts(harness)).toEqual(["next"]);
+		});
+
+		it("stops waiting for checkAuth and ignores a late success or failure", async () => {
+			const harness = await createHarness();
+			harnesses.push(harness);
+			const started = Promise.withResolvers<void>();
+			const gate = Promise.withResolvers<void>();
+			const runtime = harness.session.modelRuntime;
+			const originalHasAuth = runtime.hasConfiguredAuth.bind(runtime);
+			let bypass = false;
+			vi.spyOn(runtime, "hasConfiguredAuth").mockImplementation((provider) =>
+				bypass ? originalHasAuth(provider) : false,
+			);
+			vi.spyOn(runtime, "checkAuth").mockImplementation(() => {
+				started.resolve();
+				return gate.promise.then(() => ({ type: "api_key" as const }));
+			});
+			harness.setResponses([fauxAssistantMessage("should not run"), fauxAssistantMessage("next")]);
+			let agentStarted = false;
+			const unsubscribe = harness.session.subscribe((event) => {
+				if (event.type === "agent_start") agentStarted = true;
+			});
+			const controller = new AbortController();
+			const run = harness.session.prompt("secret", { preparationSignal: controller.signal });
+			await started.promise;
+			controller.abort();
+			await expect(run).rejects.toBe(controller.signal.reason);
+			gate.resolve();
+			await Promise.resolve();
+			expect(agentStarted).toBe(false);
+			expect(harness.faux.state.callCount).toBe(0);
+			bypass = true;
+			await harness.session.prompt("next");
+			unsubscribe();
+			expect(harness.faux.state.callCount).toBe(1);
+			expect(getUserTexts(harness)).toEqual(["next"]);
+		});
+
+		it("stops waiting for image normalization and does not send the prompt", async () => {
+			const started = Promise.withResolvers<void>();
+			const image = Promise.withResolvers<{
+				ok: true;
+				data: string;
+				mimeType: string;
+				hints: never[];
+			}>();
+			processImage.mockImplementationOnce(() => {
+				started.resolve();
+				return image.promise;
+			});
+			const harness = await createHarness();
+			harnesses.push(harness);
+			harness.setResponses([fauxAssistantMessage("nope"), fauxAssistantMessage("next")]);
+			const controller = new AbortController();
+			const run = harness.session.prompt("with image", {
+				preparationSignal: controller.signal,
+				images: [{ type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" }],
+			});
+			await started.promise;
+			controller.abort();
+			await expect(run).rejects.toBe(controller.signal.reason);
+			expect(harness.session.isIdle).toBe(true);
+			expect(harness.faux.state.callCount).toBe(0);
+			expect(getUserTexts(harness)).toEqual([]);
+			image.resolve({
+				ok: true,
+				data: TINY_PNG_BASE64,
+				mimeType: "image/png",
+				hints: [],
+			});
+			await Promise.resolve();
+			await harness.session.prompt("next");
+			expect(harness.faux.state.callCount).toBe(1);
+			expect(getUserTexts(harness)).toEqual(["next"]);
 		});
 	});
 });
