@@ -1,3 +1,4 @@
+// vitest: isolated (this file reads module state that other files in a shared worker already changed)
 import { resetCapabilitiesCache, setCapabilities } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
