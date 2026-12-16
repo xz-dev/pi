@@ -196,7 +196,7 @@ pi --extension ./review.ts
 See [Configuration](configuration.md) for conventional directories and project trust, [Settings](settings.md#resources) for configured paths, and [Pi Packages](packages.md) for package sources.
 
 - `-e`, `--extension <path>`<br>
-  Loads an extension file or directory, or a built-in extension such as `builtin:mcp`, and is repeatable.
+  Loads an extension file or directory, or a built-in extension such as `builtin:mcp`, and is repeatable. A file, a package directory, and a temporary npm or git source share the startup decision described in [Extension loading](../../../docs/extension-loading.md). The first use prepares it; a later process reuses it while the input bytes match. The source tree is not modified.
 - `-ne`, `--no-extensions`<br>
   Disables discovered, configured, and built-in extensions. Explicit `-e` paths still load, so `pi -ne -e builtin:mcp` keeps only the built-in MCP support.
 - `--no-mcp`<br>
