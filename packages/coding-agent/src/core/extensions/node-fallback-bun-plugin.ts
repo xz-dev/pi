@@ -5,6 +5,7 @@ import { dirname, extname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { createJiti } from "jiti";
 import { canonicalizePath } from "../../utils/paths.ts";
+import { cachedNativeModuleSource } from "./extension-compat-cache.ts";
 import { extensionNodeFallbackChildProcess } from "./node-fallback-child-process.ts";
 import { loadFallbackCommonJS } from "./node-fallback-commonjs.ts";
 import { extensionNodeFallbackModule } from "./node-fallback-module.ts";
@@ -55,6 +56,22 @@ export interface ExtensionNodeFallbackBunPluginDependencies {
 const FALLBACK_MODULE_MARK = ".pi-node-fallback.";
 const NATIVE_MODULE_MARK_PATTERN = /\.pi-node-fallback\.[cm]?js$/i;
 const NATIVE_MODULE_EXTENSION_PATTERN = /\.[cm]?js$/i;
+
+const verifiedArtifacts = new Set<string>();
+
+/** The loader calls this only after the artifact bytes and rewrite rule match the private decision. */
+export function registerVerifiedExtensionArtifact(path: string): void {
+	verifiedArtifacts.add(canonicalizePath(path));
+}
+
+/** Drop registrations from the previous extension generation. The files stay on disk. */
+export function clearVerifiedExtensionArtifacts(): void {
+	verifiedArtifacts.clear();
+}
+
+function isVerifiedExtensionArtifact(path: string): boolean {
+	return verifiedArtifacts.has(canonicalizePath(path));
+}
 
 let modulesRegistered = false;
 let installed = false;
@@ -258,6 +275,13 @@ async function installPreparedPlugin(dependencies: ExtensionNodeFallbackBunPlugi
 					!NATIVE_MODULE_EXTENSION_PATTERN.test(resolvedPath)
 				)
 					return undefined;
+				if (isVerifiedExtensionArtifact(resolvedPath)) {
+					// Keep the bundle in the attributed set so its external imports still follow the owner.
+					// Do not register onLoad: that hook parses the file again.
+					attributedImporters.add(resolvedPath);
+					hooked.add(resolvedPath);
+					return undefined;
+				}
 				const extension = extname(resolvedPath).toLowerCase();
 				if (extension === ".mjs" || (extension === ".js" && nearestPackageIsModule(resolvedPath))) {
 					// Use the original filename: redirecting to a new one would split the module cache and change import.meta.url.
@@ -266,10 +290,9 @@ async function installPreparedPlugin(dependencies: ExtensionNodeFallbackBunPlugi
 						const filter = new RegExp(`^${resolvedPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
 						builder.onLoad({ filter }, ({ path }) => {
 							const source = readFileSync(path, "utf8");
-							const contents =
-								source.includes("child_process") || source.includes("module") || source.includes("\\")
-									? nativeExtensionModuleSource(requirePreparedJiti(), path, source)
-									: source;
+							const contents = cachedNativeModuleSource("esm", path, source, () =>
+								nativeExtensionModuleSource(requirePreparedJiti(), path, source),
+							);
 							return { contents, loader: "js" };
 						});
 					}
