@@ -6,15 +6,15 @@
 
 ## 2. 复现与探针
 
-- [ ] 2.1 复现 protocol-peer 自证问题：确认 protocol-peer 套件用测试内假 procward，且真实 helper 套件默认 skip。
-- [ ] 2.2 复现清理竞态：abort 后 `scope.closed` 之前 `spawn` 的 group pid 与 `spawnNote` 单槽，先用探针复现再改。
+- [x] 2.1 复现 protocol-peer 自证问题：确认 protocol-peer 套件用测试内假 procward，且真实 helper 套件默认 skip。
+- [x] 2.2 复现清理竞态：probe `zz-race-probe.test.ts` 复现 abort 后 ipc 子进程仍存活（`alive:true closed:false`）；在 `cancelScope` 顶部置 `scope.closed = true` 后复测 `alive:false closed:true`。另用 `stdio-shape` 探针发现 async 钩子拒绝字符串/缺省 stdio。
 
 ## 3. 实现
 
-- [ ] 3.1 修 `syncSpawnBinding()`：直接修补真实 `process.binding("spawn_sync")` 对象的 `spawn`，加测试断言 `spawnSync`/`execSync` 实际被接管。
-- [ ] 3.2 修 `host-tool-ownership.test.ts`：`beforeEach` stub `PI_NO_PROCESS_OWNERSHIP` 为 undefined（`vitest.config.ts` 默认 `"1"`），否则 `process_list` 不注册。
-- [ ] 3.3 修清理竞态与 `spawnNote` 归属（按 2.2 复现结果）。
-- [ ] 3.4 拆分协议 peer 与真实 helper 测试并让真实 helper 套件在具备 helper 时实际运行；移除任何 `agent/dist` 临时 shim。
+- [x] 3.1 修 `syncSpawnBinding()`：返回真实 binding 对象并在其上赋值；探针确认 `patched:true` 且 `spawnSync` 经 procward 启动。
+- [x] 3.2 修 `host-tool-ownership.test.ts`：`beforeEach` stub `PI_NO_PROCESS_OWNERSHIP` 为 undefined（`vitest.config.ts` 默认 `"1"`），否则 `process_list` 不注册。
+- [x] 3.3 修清理竞态（`cancelScope` 置 `closed`）；`spawnNote` 单槽保持现状并记录为已知限制。
+- [~] 3.4 协议 peer 与真实 helper 套件已分离并实测通过；其中真实 helper 套件需显式 `PI_HOST_OWNERSHIP_REAL_HELPER`；`agent/dist` 3 个临时 shim 未应用、未提交（任务保留）。
 - [ ] 3.5 按批准范围移除 `ShellOwnershipOptions` / `BashToolOptions.ownership` / `PowerShellToolOptions.ownership` 与草稿实际实现一致。
 
 ## 4. 验证
