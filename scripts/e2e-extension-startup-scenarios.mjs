@@ -508,5 +508,7 @@ async function runPty(ctx, args, extra) {
 	});
 	if (result.status !== 0) throw new Error(`pty ${result.status} ${result.stderr}\n${result.stdout}`);
 	const line = result.stdout.trim().split("\n").pop();
-	return JSON.parse(line);
+	const pty = JSON.parse(line);
+	if (!pty.exitObserved) throw new Error(`pty did not exit cleanly: ${line}`);
+	return pty;
 }
