@@ -59,14 +59,14 @@
 
 ### D4. 内置 shell 走同一层
 
-`bash.ts` 去掉 `ShellOwnershipOptions`，只调 `noteOwnedSpawnContext({ provenance, displayCommand })` 记录要显示的 shell 命令文本，然后正常 `spawn`。`createLocalBashOperations` / `createLocalPowerShellOperations` 不再收 ownership 选项；由宿主作用域接管。`BashToolOptions.ownership`、`PowerShellToolOptions.ownership` 是内部工厂选项，移除。
+`bash.ts` 调 `noteOwnedSpawnContext({ provenance, displayCommand })` 记录要显示的 shell 命令文本，然后正常 `spawn`，由宿主作用域接管。为了不固化删除既有 API，`ShellOwnershipOptions`、`BashToolOptions.ownership`、`PowerShellToolOptions.ownership` 保留为兼容入口：当 `ownership.enabled` 时，`createLocalShellOperations` 把 exec 放进 `runWithToolProcessScope(ownership.registry, { provenance, signal, procwardBinary })`（同一 host scope 机制，不恢复独立包装路径）；`procwardBinary` 透传为 scope 的显式 helper 覆盖。新旧入口最终只走一套归属机制。
 
 ### D5. 缺失 helper 与 opt-out
 
 - `requireBinary()` 在 ownership 开启但 `resolveProcwardBinary()` 为空时抛 `MISSING_HELPER`，提示 `--no-process-ownership` / `PI_NO_PROCESS_OWNERSHIP=1`。
 - opt-out 时 `getProcessOwnership().enabled` 为 false，`AgentSession._processRegistry` 为 undefined，`runWithToolProcessScope(undefined, ...)` 直接执行 `fn()`，`process_list`/`process_kill` 不注册。`installHook` 只在首次有作用域时调用。
 
-### D6. 测试分层（云报告）
+### D6. 测试分层与 509 组合树验证（云报告）
 
 云报告两点，实现前须固化：
 
@@ -74,9 +74,20 @@
    - 拆分要求：协议 peer 套件只验证宿主接缝、provenance、嵌套/延时/同步归属及时序；原生进程树清理（abort、timeout、会话退出、孙进程）必须由真实 procward helper 套件验证，且在依赖组合下实际运行，不能默认 skip 后宣称通过。
 2. **清理竞态**：草稿 `onAbort` 里 `void cancelScope(scope)` 与 `finally` 中的 `cancelScope` 可并发；`cancelScope` 清理 `groupPids` 后清空集合，若 `spawn` 在 abort 之后、`scope.closed = true` 之前发出 `spawn` 事件，group pid 加入集合但 abort 的 `cancelScope` 已跑过，只能等 `finally` 再杀；若 `fn` 不 settle 则该子进程不被及时清理。另外 `spawnNote` 是单槽，同一作用域并发多次 spawn 会串命令文本。实现前先用可重复的探针复现确认，再修。
 
-### D7. 并发与 Note 归属
+### D7. 并发与 Note 归属及兼容边界
 
 `noteOwnedSpawnContext` 单槽只够顺序 spawn；并发 spawn 时显示命令可能错配到另一个 spawn（provenance 仍正确）。实现前决定：保留单槽并在文档标注仅用于内置 shell 的顺序 spawn，或改为按符号/弱映射挂到 `spawn` 调用点。默认取最小改动：保留单槽，因为内置 shell 每次 execute 只 spawn 一次，扩展不调用 note；但要在测试里覆盖“同一 tool call 并发两次 spawn 的 provenance 都正确”。
+
+### D8. 509 组合树 A/B 结果与不支持场景
+
+以 `origin/main 5f68407de5`（1.10.0-xz.509.1）为组合树做了 A/B：基线 `sdk-process-ownership` 43/43；移植草稿后 43/43。真实 procward 0.5.0 helper 覆盖 abort、timeout、session dispose、并发/嵌套归属（`host-tool-ownership` 真实 helper 4/4），协议 peer 5/5（含兼容入口、`spawnNote` 单槽、IPC 行为）。`npm run check` 在 509 组合树通过（Biome 修复格式后）。
+
+同步调用与无法支持的场景单列（不误报）：
+- `spawnSync`/`execSync`：经 `procward run --quiet -- <cmd>` 包装（无 control fd），不登记 registry、不出现 `process_list`、不可单独取消；阻塞期间无法响应 abort；树清理依赖 procward 主进程退出时机。
+- IPC stdio 子进程：不改成 procward control-fd 包装（fd3 与控制通道冲突），只按进程组 pid 追踪；作用域取消时 `killProcessTree`，不登记 registry、不提供 unconfirmed 确认语义，属于尽力而为。
+- 无作用域的 spawn：原样通过，不接管。
+- Windows/macOS 平台的真实 procward 语义未在本机验证。
+- 自定义 `argv0` 的 spawn 归属假设 `options.args[0] === file`；未测试。
 
 ## Risks / Trade-offs
 
