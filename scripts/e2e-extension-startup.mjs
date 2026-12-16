@@ -66,7 +66,7 @@ save();
 function run(label, args, options = {}) {
 	const childEnv = { ...env, ...options.env };
 	for (const key of options.unset ?? []) delete childEnv[key];
-	const result = spawnSync(entry, args, {
+	const result = spawnSync(options.executable ?? entry, args, {
 		cwd: options.cwd ?? join(root, "work"),
 		env: childEnv,
 		encoding: "utf8",
