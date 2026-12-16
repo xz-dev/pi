@@ -1,3 +1,4 @@
+// vitest: isolated (this file reads module state that other files in a shared worker already changed)
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
