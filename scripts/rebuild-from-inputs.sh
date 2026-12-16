@@ -177,7 +177,6 @@ PATCH_ORDER=(
 	stabilize-extension-message-clicks
 	tui-unconsumed-input
 	p4-mac-xcode-26
-	p4-subagent-test-rules
 	extension-prebundle
 	concurrent-session-branches
 )
