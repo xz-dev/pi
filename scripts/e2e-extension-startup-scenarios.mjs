@@ -1,8 +1,10 @@
 /** E1–E7 scenarios for the release binary. The 34-extension sample is not here. */
 
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
 	chmodSync,
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	readdirSync,
@@ -13,8 +15,12 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { median, withinRelativeLimit } from "./lib/extension-startup-evidence.mjs";
+
+function sha256(path) {
+	return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
 
 function tarball(dir) {
 	const archive = join(dir, "package.tgz");
@@ -163,7 +169,7 @@ export default function () { return value; }
 	git(["config", "user.email", "e2e@example.com"]);
 	git(["config", "user.name", "e2e"]);
 	git(["add", "."]);
-	git(["commit", "-m", "init"]);
+	git(["-c", "commit.gpgSign=false", "commit", "-m", "init"]);
 	const bare = join(root, "git-root", "local", "startup-git.git");
 	mkdirSync(join(root, "git-root", "local"), { recursive: true });
 	spawnSync("git", ["clone", "--bare", work, bare], { encoding: "utf8" });
@@ -181,7 +187,7 @@ function registryEnv(base) {
 }
 
 async function scenarioE1(ctx, registry, git) {
-	const { run, startup, root, receipt } = ctx;
+	const { run, startup, root, receipt, entry } = ctx;
 	const online = { env: registryEnv(registry.base), unset: ["PI_OFFLINE"] };
 	run("e1-npm-install", ["install", "npm:startup-ext"], online);
 	const first = startup("e1-npm-first", [], {}, { managed: true });
@@ -202,7 +208,30 @@ async function scenarioE1(ctx, registry, git) {
 	const before = statSync(artifact).mtimeMs;
 	run("e1-npm-noop", ["update", "--extensions"], online);
 	if (statSync(artifact).mtimeMs !== before) throw new Error("unchanged update rebuilt the bundle");
-	run("e1-self-update", ["update"], { allowFailure: true, unset: ["PI_OFFLINE"] });
+	const selfUpdateDir = join(root, "self-update");
+	mkdirSync(selfUpdateDir, { recursive: true });
+	const selfUpdateEntry = join(selfUpdateDir, basename(entry));
+	copyFileSync(entry, selfUpdateEntry);
+	chmodSync(selfUpdateEntry, 0o755);
+	const entryHashBefore = sha256(entry);
+	const selfHashBefore = sha256(selfUpdateEntry);
+	const selfUpdate = run("e1-self-update", ["update"], {
+		allowFailure: true,
+		unset: ["PI_OFFLINE"],
+		executable: selfUpdateEntry,
+	});
+	const entryHashAfter = sha256(entry);
+	if (entryHashAfter !== entryHashBefore) {
+		throw new Error(`bare pi update replaced the acceptance binary: ${entryHashBefore} -> ${entryHashAfter}`);
+	}
+	const selfHashAfter = sha256(selfUpdateEntry);
+	const updated = `${selfUpdate.stdout ?? ""}\n${selfUpdate.stderr ?? ""}`.includes("Updated pi from ");
+	if (updated !== (selfHashAfter !== selfHashBefore)) {
+		throw new Error(
+			`bare pi update output and isolated binary hash disagree: updated=${updated} ${selfHashBefore} -> ${selfHashAfter}`,
+		);
+	}
+	receipt.e1SelfUpdate = { entryHashBefore, entryHashAfter, selfHashBefore, selfHashAfter, updated };
 	if (statSync(artifact).mtimeMs !== before) throw new Error("bare pi update rebuilt an extension");
 
 	run("e1-git-install", ["install", git.source], online);
