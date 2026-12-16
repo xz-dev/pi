@@ -120,6 +120,22 @@ export function getProcessOwnership(): Readonly<{ enabled: boolean; ownerPid?: n
 	return bootstrapOwnership ?? { enabled: process.env.PI_NO_PROCESS_OWNERSHIP !== "1" };
 }
 
+/**
+ * Forget invocation-local ownership so the next test file in a shared worker starts from the
+ * environment. Tool lists are built from this flag, so a recorded owner would otherwise add
+ * process_list and process_kill to every later file, and a pending shutdown would swallow the
+ * next owner-loss signal.
+ */
+export function resetProcessOwnershipForTests(): void {
+	bootstrapOwnership = undefined;
+	shutdownPending = false;
+	ownerLossObserver = undefined;
+	if (ownerLossDeadline !== undefined) {
+		clearTimeout(ownerLossDeadline);
+		ownerLossDeadline = undefined;
+	}
+}
+
 /** CLI options that consume even a flag-looking next argument (see cli/args.ts). */
 const VALUE_OPTIONS = new Set([
 	"--provider",
