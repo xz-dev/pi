@@ -2,7 +2,7 @@
 
 - [x] 1.1 审阅草稿 10 个未提交文件（`git diff` 与 untracked `tool-process-scope.ts`、`host-tool-ownership.test.ts`），确认与只读备份 `~/.local/state/software-expert/ownership-20261216.patch` 字节一致。
 - [x] 1.2 核对集成依赖：草稿与 `cf4a396f42` 的 `bash.ts` 都导入 `@earendil-works/pi-agent-core` 的 `registerManagedExecutionCleanup`；该导出只在 `origin/patch/long-turn-runner`（`packages/agent/src/managed-executions.ts`）与 `origin/main`，`origin/patch/process-ownership` 单独 `npm run build` 失败（`TS2305`）。
-- [ ] 1.3 在用户批准的依赖组合（`patch/long-turn-runner` + `patch/process-ownership` 或 `ci` 顺序）上构建并跑定向测试。
+- [x] 1.3 在 509 组合树（`origin/main 5f68407de5`）上完成 A/B 与定向测试。
 
 ## 2. 复现与探针
 
@@ -15,10 +15,10 @@
 - [x] 3.2 修 `host-tool-ownership.test.ts`：`beforeEach` stub `PI_NO_PROCESS_OWNERSHIP` 为 undefined（`vitest.config.ts` 默认 `"1"`），否则 `process_list` 不注册。
 - [x] 3.3 修清理竞态（`cancelScope` 置 `closed`）；`spawnNote` 单槽保持现状并记录为已知限制。
 - [~] 3.4 协议 peer 与真实 helper 套件已分离并实测通过；其中真实 helper 套件需显式 `PI_HOST_OWNERSHIP_REAL_HELPER`；`agent/dist` 3 个临时 shim 未应用、未提交（任务保留）。
-- [ ] 3.5 按批准范围移除 `ShellOwnershipOptions` / `BashToolOptions.ownership` / `PowerShellToolOptions.ownership` 与草稿实际实现一致。
+- [x] 3.5 保留旧入口类型/调用兼容（`ShellOwnershipOptions` 与 `ownership` 选项），经同一 host scope 路由，不恢复第二套归属机制。
 
 ## 4. 验证
 
-- [ ] 4.1 跑定向测试（`process-registry`、`owned-exec`、`owned-bash-tool`、`host-tool-ownership` 等），记录真实结果。
-- [ ] 4.2 `npm run check`（完整输出）与依赖组合下构建。
+- [x] 4.1 跑定向测试：509 组合树上 `sdk-process-ownership` 43、`host-tool-ownership` 协议 peer 5 / 真实 helper 4、`owned-exec` 34、`owned-bash-tool` 1|8 skipped、`process-registry` 6、`process-tools` 4。
+- [x] 4.2 509 组合树上 `npm run check` 退出 0（biome 修复后）。
 - [ ] 4.3 验证 `--no-process-ownership` / `PI_NO_PROCESS_OWNERSHIP=1` 关闭时零包装行为。
