@@ -11,13 +11,54 @@
 # creates, and it never touches the source repository's refs, index, files, or
 # worktrees.
 #
-# Model: main = upstream + ci + each patch/* squash-merged in PATCH_ORDER + openspec.
-# There are no resolver scripts, no accumulated compat branches, and no
-# recorded base..tip ranges. When a merge conflicts, the replay fails and
-# names the patch; the repair is exactly one action: rebase that patch branch
-# onto the latest upstream/main (or onto its predecessor patch tip for
-# dependent chains), force-push it, and rerun. Patch content lives in patch
-# branches, never in this script.
+# Replay contract (also docs/AGENTS.md):
+#   main = upstream, then each input's own commits replayed in order:
+#   ci, each patch/* in PATCH_ORDER, openspec. There are no resolver scripts,
+#   no accumulated compat branches, and no recorded base..tip ranges.
+#
+#   1. Commit set. For an input tip I the candidates are the first-parent
+#      sequence merge-base(upstream, I)..I, replayed with cherry-pick. A merge
+#      is replayed with -m 1: its first-parent diff already contains the merge
+#      result, and replaying the side commits as well would apply them twice.
+#      On a linear branch that sequence is the whole range. A chain descendant
+#      does not replay a commit already replayed for an earlier input; what
+#      remains is the predecessor..I range the old range-diff integrated.
+#   2. Author. Each replayed commit keeps the original author name, email and
+#      author date. The committer is the bot (github-actions[bot] in CI). The
+#      committer date is the original commit's committer date, so the same
+#      inputs and the same dates produce the same commit ids.
+#   3. Boundary. Every replayed commit carries the trailer
+#      "Downstream-Input: <ci|openspec|patch/name> <original-sha>". A trailer
+#      is the conventional place to record replay provenance (the same role as
+#      cherry-pick -x) and it does not change the author. record-inputs still
+#      lists each input tip. The changelog gate still inspects
+#      merge-base(upstream, patch)..patch on the input ref itself.
+#   4. Empty. A replayed commit whose patch is already present is dropped and
+#      logged. If the input's integration tree equals the tree it started
+#      from, the replay fails with "Empty patch integration for ...". Retiring
+#      an input stays an explicit decision.
+#   5. Tree and conflicts. The integration tree is exactly the tree the
+#      previous mechanism produced: a squash merge for an independent input,
+#      a predecessor-relative range diff (package-lock.json excluded) for a
+#      chain descendant, with the same ci conflict policy (README.md,
+#      AGENTS.md, the fork-owned workflows and test.sh take the incoming side;
+#      APPROVED_CONTRIBUTORS and publish-model-catalog.yml stay deleted;
+#      package-lock.json conflicts take the incoming side and the lockfile is
+#      regenerated afterwards). Any other conflict in that net merge fails the
+#      input and names it. The repair is still: rebase that patch onto
+#      upstream (or its chain predecessor), force-push, rerun. Intermediate
+#      commits of a long-lived branch can conflict even when the net merge
+#      does not. Those are deferred, and if the replayed tree then differs,
+#      one bot commit ("align <input> replay to integration tree") restores
+#      the net-merge tree. That commit is absent when the replay already
+#      matches.
+#   6. Other bot commits. Lockfile regeneration and the record-inputs marker
+#      are bot-authored, as are the workflow's schema regeneration and
+#      post-merge formatting commits. Their dates in this script are the
+#      upstream commit's committer date, so a rebuild does not depend on the
+#      clock.
+#
+# Patch content lives in patch branches, never in this script.
 #
 # Usage:
 #   scripts/rebuild-from-inputs.sh --source <repo> --target <new-path>
@@ -184,11 +225,12 @@ PATCH_ORDER=(
 # Dependent chains: the descendant patch must keep the predecessor patch tip
 # in its ancestry (and on the product first-parent chain for a range) so its
 # delta applies on top of the predecessor's content.
-# Descendants are integrated as range diffs (predecessor_tip..descendant_tip),
-# not squash merges: the rebuilt tree never contains the predecessor's branch
-# commits, so a squash merge of a descendant would re-conflict on every region
-# the two patches share. Rebase cascades down the chain when the predecessor
-# is rebased.
+# Descendants are replayed as the commits in predecessor_tip..descendant_tip,
+# not as a second copy of the predecessor. The rebuilt tip already contains
+# the predecessor's replayed commits, so replaying them again would conflict
+# on every region the two patches share. The authoritative tree for that
+# range is still the predecessor-relative diff. Rebase cascades down the
+# chain when the predecessor is rebased.
 CHAIN_EDGES=(
 	session-shutdown-contract:model-refresh
 	session-shutdown-contract:agent-run-failure-seam
@@ -288,11 +330,13 @@ SOURCE_REPO=""
 TARGET_PATH=""
 EXPLICIT_PATCHES=()
 declare -A INPUT_SHA
+declare -A REPLAYED_COMMITS
 APPLIED_ORDER=()
 ACTIVE_ORDER=()
 UPSTREAM_SHA=""
 CI_SHA=""
 OPENSPEC_SHA=""
+UPSTREAM_COMMITTER_DATE=""
 while (($# > 0)); do
 	case "$1" in
 	--print-inputs) MODE="print" ; shift ;;
@@ -337,7 +381,7 @@ while (($# > 0)); do
 		shift 2
 		;;
 	--help|-h)
-		sed -n '2,40p' "$0" >&2
+		sed -n '2,96p' "$0" >&2
 		exit 0
 		;;
 	*)
@@ -488,7 +532,7 @@ skip_if_recorded() {
 
 integrate_lockfile() {
 	# package-lock.json is generated output, never authored input: textually
-	# merging two generated resolutions is meaningless, which is why squash
+	# merging two generated resolutions is meaningless, which is why net-merge
 	# conflicts in it are auto-resolved and chain range deltas exclude it.
 	# Rebuild the correct resolution here from the merged package.json set —
 	# upstream's dependency drift and the patches' dependency changes integrate
@@ -502,7 +546,7 @@ integrate_lockfile() {
 		fi
 		say "dependency inputs identical to upstream; restoring upstream lockfile"
 		git checkout "$UPSTREAM_SHA" -- package-lock.json
-		git commit -m "restore upstream package-lock.json after integration"
+		bot_commit -m "restore upstream package-lock.json after integration"
 		return
 	fi
 	say "regenerating package-lock.json from merged package.json set"
@@ -512,7 +556,7 @@ integrate_lockfile() {
 		return
 	fi
 	git add package-lock.json
-	git commit -m "regenerate package-lock.json after upstream integration"
+	bot_commit -m "regenerate package-lock.json after upstream integration"
 }
 
 commit_input_marker() {
@@ -525,7 +569,7 @@ commit_input_marker() {
 	if [[ "$(git show -s --format=%B HEAD)" == "$(cat "$marker")" ]]; then
 		say "input marker already recorded at HEAD"
 	else
-		git commit --allow-empty -F "$marker"
+		bot_commit --allow-empty -F "$marker"
 	fi
 	rm -f "$marker"
 }
@@ -551,10 +595,13 @@ verify_staged() {
 	git diff --cached --check
 }
 
-commit_step() {
-	# $1 is the full merge message, e.g. "merge patch/esc-abort branch".
-	git commit -m "$1"
-	APPLIED_ORDER+=("$CURRENT_STEP")
+bot_commit() {
+	# Workflow-generated commits (lockfile, alignment, input marker) stay
+	# bot-authored. The date is the upstream commit's committer date so the
+	# rebuild does not depend on the clock.
+	GIT_AUTHOR_DATE="$UPSTREAM_COMMITTER_DATE" \
+	GIT_COMMITTER_DATE="$UPSTREAM_COMMITTER_DATE" \
+		git commit "$@"
 }
 
 require_ancestor() {
@@ -626,14 +673,16 @@ verify_range_history() {
 
 # Step helpers ---------------------------------------------------------------
 
-merge_squash() {
-	# merge_squash <name> <msg> [flags]
-	# On conflict the replay fails closed and names the patch. The repair is to
-	# rebase that patch branch onto the latest upstream (or its chain
-	# predecessor) and rerun — never to teach this script conflict shapes.
+stage_squash() {
+	# stage_squash <name> <msg> [flags]
+	# Stages the net merge of one independent input. On conflict the replay
+	# fails closed and names the patch. The repair is to rebase that patch
+	# branch onto the latest upstream (or its chain predecessor) and rerun —
+	# never to teach this script conflict shapes. The staged tree is the
+	# authoritative integration result; replay_input commits the original
+	# commits and then aligns to this tree.
 	local name="$1" msg="$2"
 	local flags="${3:-}"
-	stop_before "$name"
 	if ! git merge --squash "origin/$(label_of "$name")"; then
 		# package-lock.json is a generated artifact, so a textual merge conflict
 		# in it carries no meaning: whichever side wins, the post-merge
@@ -697,12 +746,11 @@ merge_squash() {
 	if [[ "$flags" != *"skip-check"* ]]; then
 		verify_staged
 	fi
-	commit_step "$msg"
 }
 
-apply_range() {
-	# apply_range <name> <msg> <predecessor-patch-name>
-	# 3-way apply of the predecessor_tip..tip delta for chain descendants.
+stage_range() {
+	# stage_range <name> <msg> <predecessor-patch-name>
+	# Stages the predecessor_tip..tip delta for a chain descendant.
 	# No resolvers: any conflict fails closed with a rebase instruction.
 	# package-lock.json is excluded from the delta outright: it is generated
 	# output rebuilt by integrate_lockfile from the merged package.json set, so
@@ -710,7 +758,6 @@ apply_range() {
 	# A patch that needs transitive resolution control must say so in
 	# package.json overrides, not in lockfile edits.
 	local name="$1" msg="$2" pred="$3"
-	stop_before "$name"
 	require_ancestor "$pred" "$name"
 	verify_range_history "${INPUT_SHA[$pred]}" "${INPUT_SHA[$name]}" "$msg"
 	git diff --binary "${INPUT_SHA[$pred]}" "${INPUT_SHA[$name]}" -- . ':(exclude)package-lock.json' >"$TMPDIR_WORK/$name.patch"
@@ -724,7 +771,181 @@ apply_range() {
 	ensure_no_conflicts "$msg"
 	ensure_not_empty "$msg"
 	verify_staged
-	commit_step "$msg"
+}
+
+unmerged_list() {
+	# Snapshot unmerged paths. Do not pipe this into grep -q: with pipefail,
+	# grep -q closes the pipe early and git diff dies with SIGPIPE, so a large
+	# conflict set looks like "no conflicts".
+	git diff --name-only --diff-filter=U
+}
+
+path_is_unmerged() {
+	local path="$1" list="$2"
+	grep -Fxq "$path" <<<"$list"
+}
+
+resolve_unmerged_to_ours() {
+	# Keep the in-progress tree. One pathspec checkout, not one process per
+	# path: a long-lived branch can conflict in thousands of files.
+	local list ours
+	list="$(mktemp "${TMPDIR_WORK}/unmerged.XXXXXX")"
+	ours="$(mktemp "${TMPDIR_WORK}/ours.XXXXXX")"
+	git ls-files -u | awk -F '\t' '{ split($1, a, " "); if (a[3] == 2) print $2 }' | sort -u >"$ours"
+	if [[ -s "$ours" ]]; then
+		git checkout --ours --pathspec-from-file="$ours"
+		git add --pathspec-from-file="$ours"
+	fi
+	unmerged_list >"$list"
+	if [[ -s "$list" ]]; then
+		git rm -f --pathspec-from-file="$list" >/dev/null
+	fi
+	rm -f "$list" "$ours"
+}
+
+defer_replay_conflicts() {
+	# defer_replay_conflicts <label> <original-sha> <flags>
+	local label="$1" commit="$2" flags="$3" path pending count
+	pending="$(unmerged_list)"
+	[[ -n "$pending" ]] || return 0
+	count="$(printf '%s\n' "$pending" | grep -c .)"
+	say "deferred $count intermediate conflicts while replaying $label $commit"
+	resolve_unmerged_to_ours
+	if path_is_unmerged package-lock.json "$pending"; then
+		git checkout --theirs -- package-lock.json
+		git add -- package-lock.json
+	fi
+	if [[ "$flags" == *"readme-ok"* ]]; then
+		for path in README.md AGENTS.md .github/workflows/ci.yml .github/workflows/p4-mac.yml .github/workflows/p4-mac-build.yml .github/workflows/p4-mac-ci.yml .github/workflows/p4-mac-release.yml test.sh; do
+			if path_is_unmerged "$path" "$pending"; then
+				git checkout --theirs -- "$path"
+				git add -- "$path"
+			fi
+		done
+		if path_is_unmerged .github/APPROVED_CONTRIBUTORS "$pending"; then
+			git rm -f .github/APPROVED_CONTRIBUTORS
+		fi
+		if path_is_unmerged .github/workflows/publish-model-catalog.yml "$pending"; then
+			git rm -f .github/workflows/publish-model-catalog.yml
+		fi
+	fi
+	if [[ -n "$(unmerged_list)" ]]; then
+		die "Unresolved conflicts remain after replaying $label $commit"
+	fi
+}
+
+restore_head_lockfile() {
+	# Chain ranges exclude package-lock.json. Put the parent version back so a
+	# replayed commit does not carry a generated lockfile delta.
+	if git cat-file -e "HEAD:package-lock.json" 2>/dev/null; then
+		git checkout HEAD -- package-lock.json
+	elif git diff --cached --name-only -- package-lock.json | grep -qx 'package-lock.json' || [[ -e package-lock.json ]]; then
+		git rm -f --quiet --ignore-unmatch -- package-lock.json >/dev/null 2>&1 || true
+		rm -f package-lock.json
+	fi
+}
+
+commit_replayed() {
+	# commit_replayed <original-sha> <label>
+	# Author name, email and author date come from the original commit. The
+	# committer is the bot configured on this scratch target. The committer
+	# date is the original committer date.
+	local commit="$1" label="$2" msgfile name email author_date committer_date
+	msgfile="$(mktemp "${TMPDIR_WORK}/replay-msg.XXXXXX")"
+	git log -1 --format=%B "$commit" >"$msgfile"
+	git interpret-trailers --in-place --trailer "Downstream-Input: ${label} ${commit}" "$msgfile"
+	name="$(git log -1 --format=%an "$commit")"
+	email="$(git log -1 --format=%ae "$commit")"
+	author_date="$(git log -1 --format=%aD "$commit")"
+	committer_date="$(git log -1 --format=%cD "$commit")"
+	GIT_AUTHOR_NAME="$name" \
+	GIT_AUTHOR_EMAIL="$email" \
+	GIT_AUTHOR_DATE="$author_date" \
+	GIT_COMMITTER_DATE="$committer_date" \
+		git commit -F "$msgfile" >/dev/null
+	rm -f "$msgfile"
+}
+
+align_replay() {
+	# align_replay <tree> <label> <input-tip>
+	local tree="$1" label="$2" tip="$3" msgfile current
+	current="$(git rev-parse 'HEAD^{tree}')"
+	[[ "$current" == "$tree" ]] && return 0
+	git read-tree --reset -u "$tree"
+	msgfile="$(mktemp "${TMPDIR_WORK}/align-msg.XXXXXX")"
+	printf 'align %s replay to integration tree\n\nDownstream-Input: %s %s\n' "$label" "$label" "$tip" >"$msgfile"
+	bot_commit -F "$msgfile" >/dev/null
+	rm -f "$msgfile"
+	say "aligned $label replay to integration tree"
+}
+
+replay_one() {
+	# replay_one <original-sha> <label> <flags> <predecessor-or-empty>
+	local commit="$1" label="$2" flags="$3" pred="$4" mainline=() pick_err
+	if [[ "$(git cat-file -p "$commit" | grep -c '^parent ')" -gt 1 ]]; then
+		mainline=(-m 1)
+	fi
+	pick_err="$(mktemp "${TMPDIR_WORK}/cherry-pick.XXXXXX")"
+	if ! git cherry-pick -n "${mainline[@]}" "$commit" >"$pick_err" 2>&1; then
+		if [[ -n "$(unmerged_list)" ]]; then
+			defer_replay_conflicts "$label" "$commit" "$flags"
+		elif git diff --cached --quiet && git diff --quiet && grep -q 'empty' "$pick_err"; then
+			git cherry-pick --quit >/dev/null 2>&1 || true
+			rm -f "$pick_err"
+			say "dropped empty replay of $label $commit (absorbed upstream)"
+			return 0
+		else
+			git cherry-pick --quit >/dev/null 2>&1 || true
+			die "replay of $label $commit failed: $(tr '\n' ' ' <"$pick_err")"
+		fi
+	fi
+	rm -f "$pick_err"
+	git cherry-pick --quit >/dev/null 2>&1 || true
+	if [[ -n "$pred" ]]; then
+		restore_head_lockfile
+	fi
+	if git diff --cached --quiet && git diff --quiet; then
+		git reset --quiet --hard HEAD
+		say "dropped empty replay of $label $commit (absorbed upstream)"
+		return 0
+	fi
+	commit_replayed "$commit" "$label"
+}
+
+replay_input() {
+	# replay_input <name> <msg> [flags] [predecessor]
+	# Stages the authoritative integration tree (squash, or the predecessor
+	# range for a chain descendant), replays the input's own commits onto the
+	# previous tip, and aligns the tree when the replay differs.
+	local name="$1" msg="$2" flags="${3:-}" pred="${4:-}"
+	local pre tree tip label base commit applied
+	stop_before "$name"
+	pre="$(git rev-parse HEAD)"
+	if [[ -n "$pred" ]]; then
+		stage_range "$name" "$msg" "$pred"
+	else
+		stage_squash "$name" "$msg" "$flags"
+	fi
+	tree="$(git write-tree)"
+	git reset --quiet --hard "$pre"
+	label="$(label_of "$name")"
+	tip="$(git rev-parse "origin/$label")"
+	base="$(git merge-base "$UPSTREAM_SHA" "$tip")"
+	while IFS= read -r commit; do
+		[[ -n "$commit" ]] || continue
+		if [[ -n "${REPLAYED_COMMITS[$commit]:-}" ]]; then
+			continue
+		fi
+		replay_one "$commit" "$label" "$flags" "$pred"
+		REPLAYED_COMMITS["$commit"]=1
+	done < <(git rev-list --first-parent --reverse "$base..$tip")
+	applied="$(git rev-list --count "$pre..HEAD")"
+	align_replay "$tree" "$label" "$tip"
+	[[ "$(git rev-parse 'HEAD^{tree}')" == "$tree" ]] || die "replay of $label did not reach the integration tree"
+	if [[ "$applied" -eq 0 ]]; then
+		say "no original commit of $label replayed; integration tree recorded as alignment"
+	fi
+	APPLIED_ORDER+=("$name")
 }
 
 prepare_target() {
@@ -795,6 +1016,8 @@ run_replay() {
 	validate_inputs
 	local p
 	prepare_target
+	UPSTREAM_COMMITTER_DATE="$(git log -1 --format=%cD "$UPSTREAM_SHA")"
+	[[ -n "$UPSTREAM_COMMITTER_DATE" ]] || die "upstream committer date is empty"
 
 	# Temporary files are used only for predecessor-relative patch ranges.
 	TMPDIR_WORK="$(mktemp -d "${TMPDIR:-/tmp}/rebuild-from-inputs.XXXXXX")"
@@ -870,15 +1093,16 @@ run_replay() {
 	git checkout -q -B rebuilt-main "$UPSTREAM_SHA"
 
 	# 1 ci — README.md, AGENTS.md, .github/APPROVED_CONTRIBUTORS, and the fork-owned
-	# copies of ci.yml, p4-mac.yml and test.sh are the tolerated squash conflicts.
+	# copies of ci.yml, p4-mac.yml and test.sh are the tolerated net-merge conflicts.
 	# The approvals file is deleted downstream and re-deleted after each upstream
 	# modify/delete conflict. The three owned copies are taken from ci.
 	CURRENT_STEP=ci
-	merge_squash ci "merge ci branch" readme-ok,skip-check
+	replay_input ci "merge ci branch" readme-ok,skip-check
 
-	# 2+ patches — plain squash merges in PATCH_ORDER; chain descendants apply
-	# their predecessor-relative range instead. Any conflict fails closed with
-	# the patch name; the fix is a rebase of that patch branch.
+	# 2+ patches — replay each patch's own commits in PATCH_ORDER. Chain
+	# descendants replay only the predecessor-relative range. Any net-merge
+	# conflict fails closed with the patch name; the fix is a rebase of that
+	# patch branch.
 	for p in "${ACTIVE_ORDER[@]}"; do
 		CURRENT_STEP="$p"
 		local_pred=""
@@ -889,16 +1113,16 @@ run_replay() {
 			fi
 		done
 		if [[ -n "$local_pred" ]]; then
-			apply_range "$p" "merge patch/$p branch" "$local_pred"
+			replay_input "$p" "merge patch/$p branch" "" "$local_pred"
 		else
-			merge_squash "$p" "merge patch/$p branch"
+			replay_input "$p" "merge patch/$p branch"
 		fi
 	done
 
 	if [[ -z "$STOP_BEFORE" && "$DIAGNOSTIC" -eq 0 ]]; then
 		CURRENT_STEP=openspec
 		# Archived specs keep recorded diffs, including their original trailing whitespace.
-		merge_squash openspec "merge openspec branch" skip-check
+		replay_input openspec "merge openspec branch" skip-check
 	fi
 
 	integrate_lockfile

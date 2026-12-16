@@ -10,9 +10,10 @@ const SCRIPT = join(ROOT, "scripts", "rebuild-from-inputs.sh");
 
 // Disposable fixture repo input vector (rebuilt per test run; SHAs are
 // resolved dynamically, so the fixture never depends on recorded object ids).
-// The new-model contract: independent patches squash-merge; chain descendants
-// (common → model, common → seam → mte → esc here) apply as predecessor-relative
-// range diffs and must keep the predecessor patch tip in their ancestry.
+// Replay contract: each input's own commits are cherry-picked, keeping the
+// original author. Chain descendants (common → model, common → seam → mte →
+// esc here) replay only the predecessor-relative commits and must keep the
+// predecessor patch tip in their ancestry.
 function buildFixture() {
 	const dir = mkdtempSync(join(tmpdir(), "replay-fixture-"));
 	const run = (cmd) =>
@@ -109,12 +110,12 @@ test("applies recorded inputs in the declared fixed order", () => {
 	try {
 		const subjects = log(target);
 		assert.equal(subjects[0], "base");
-		assert.equal(subjects[1], "merge ci branch");
-		assert.equal(subjects[2], "merge patch/session-shutdown-contract branch");
-		assert.equal(subjects[3], "merge patch/model-refresh branch");
-		assert.equal(subjects[4], "merge patch/agent-run-failure-seam branch");
-		assert.equal(subjects[5], "merge patch/managed-tool-executions branch");
-		assert.equal(subjects[6], "merge patch/esc-abort branch");
+		assert.equal(subjects[1], "ci-content");
+		assert.equal(subjects[2], "shared shutdown contract");
+		assert.equal(subjects[3], "aaa");
+		assert.equal(subjects[4], "seam");
+		assert.equal(subjects[5], "mte");
+		assert.equal(subjects[6], "esc");
 		assert.equal(subjects[subjects.length - 1], "record upstream sync inputs (diagnostic subset)");
 		// The marker records the exact frozen input vector.
 		const body = execSync("git show -s --format=%B HEAD", { cwd: target, encoding: "utf8" });
@@ -143,8 +144,8 @@ test("shared shutdown contract is integrated once before both real child ranges"
 	]);
 	try {
 		assert.deepEqual(log(target), [
-			"base", "merge ci branch", "merge patch/session-shutdown-contract branch",
-			"merge patch/model-refresh branch", "merge patch/agent-run-failure-seam branch",
+			"base", "ci-content", "shared shutdown contract",
+			"aaa", "seam",
 			"record upstream sync inputs (diagnostic subset)",
 		]);
 		assert.equal(readFileSync(join(target, "shutdown-contract.txt"), "utf8"), "permanent admission\n");
@@ -172,7 +173,7 @@ for (const name of ["model-refresh", "agent-run-failure-seam"]) {
 		], { expectFail: true });
 		try {
 			assert.ok(out.includes(`patch/${name} must descend from patch/session-shutdown-contract`));
-			assert.ok(!log(target).includes(`merge patch/${name} branch`));
+			assert.ok(!existsSync(join(target, name === "model-refresh" ? "aaa.txt" : "seam.txt")));
 		} finally {
 			cleanup(fixture, target);
 		}
@@ -190,7 +191,7 @@ for (const name of ["model-refresh", "agent-run-failure-seam"]) {
 		], { expectFail: true });
 		try {
 			assert.match(out, /predecessor must be on the product first-parent chain/);
-			assert.ok(!log(target).includes(`merge patch/${name} branch`));
+			assert.ok(!existsSync(join(target, name === "model-refresh" ? "aaa.txt" : "seam.txt")));
 		} finally {
 			cleanup(fixture, target);
 		}
@@ -286,9 +287,9 @@ test("stop-before halts exactly before the named mutation and records a partial 
 	]);
 	try {
 		const subjects = log(target);
-		assert.ok(subjects.includes("merge patch/model-refresh branch"));
-		assert.ok(subjects.includes("merge patch/agent-run-failure-seam branch"));
-		assert.ok(!subjects.includes("merge patch/managed-tool-executions branch"));
+		assert.ok(subjects.includes("aaa"));
+		assert.ok(subjects.includes("seam"));
+		assert.ok(!subjects.includes("mte"));
 		assert.ok(!existsSync(join(target, "mte.txt")));
 		assert.equal(subjects[subjects.length - 1], "record upstream sync inputs (partial through managed-tool-executions)");
 		const body = execSync("git show -s --format=%B HEAD", { cwd: target, encoding: "utf8" });
@@ -507,12 +508,12 @@ test("model rebind applies only three own deltas after the shared model prefix w
 		assert.equal(readFileSync(join(target, "extension.txt"), "utf8"), "preserved input limits\n");
 		assert.equal(readFileSync(join(target, settings), "utf8"), 'cacheWarming: "idle"\n');
 		assert.deepEqual(log(target), [
-			"base", "old cache warming", "upstream idle warming", "merge ci branch",
-			"merge patch/model-refresh branch", "merge patch/model-refresh-session-rebind branch",
+			"base", "old cache warming", "upstream idle warming", "ci-content",
+			"model prefix", "rebind metadata", "rebind stats", "rebind extensions",
 			"record upstream sync inputs (diagnostic subset)",
 		]);
-		assert.equal(execFileSync("git", ["show", "HEAD~2:aaa.txt"], { cwd: target, encoding: "utf8" }), "catalog prefix\n");
-		assert.deepEqual(execFileSync("git", ["diff", "--name-only", "HEAD~2", "HEAD~1"], { cwd: target, encoding: "utf8" }).trim().split("\n"), ["aaa.txt", "extension.txt", "stats.txt"]);
+		assert.equal(execFileSync("git", ["show", "HEAD~4:aaa.txt"], { cwd: target, encoding: "utf8" }), "catalog prefix\n");
+		assert.deepEqual(execFileSync("git", ["diff", "--name-only", "HEAD~4", "HEAD~1"], { cwd: target, encoding: "utf8" }).trim().split("\n"), ["aaa.txt", "extension.txt", "stats.txt"]);
 	} finally {
 		cleanup(fixture, target);
 	}
@@ -530,8 +531,8 @@ test("single-executable preserves its catalog settings predecessor range", () =>
 	try {
 		assert.equal(readFileSync(join(target, "aaa.txt"), "utf8"), "aaa\nupdate-retries\n");
 		assert.deepEqual(log(target), [
-			"base", "merge ci branch", "merge patch/model-refresh branch",
-			"merge patch/single-executable branch", "record upstream sync inputs (diagnostic subset)",
+			"base", "ci-content", "shared shutdown contract", "aaa",
+			"retry", "record upstream sync inputs (diagnostic subset)",
 		]);
 	} finally {
 		cleanup(fixture, target);
@@ -557,9 +558,8 @@ test("plugin dependency updates apply only their single-executable range after t
 		assert.equal(readFileSync(join(target, "aaa.txt"), "utf8"), "aaa\nembedded-bun\ndependency-refresh\n");
 		assert.equal(readFileSync(join(target, "cards.txt"), "utf8"), "prompt card\n");
 		assert.deepEqual(log(target), [
-			"base", "merge ci branch", "merge patch/model-refresh branch",
-			"merge patch/single-executable branch", "merge patch/prompt-invocation-cards branch",
-			"merge patch/plugin-dependency-updates branch", "record upstream sync inputs (diagnostic subset)",
+			"base", "ci-content", "shared shutdown contract", "aaa",
+			"single", "cards", "deps", "record upstream sync inputs (diagnostic subset)",
 		]);
 	} finally {
 		cleanup(fixture, target);
@@ -657,9 +657,10 @@ test("process ownership applies only its SingleExe-relative resource and verifie
 		assert.equal(readFileSync(join(target, "aaa.txt"), "utf8"), "aaa\nembedded-bun\nowner-hook\n");
 		assert.equal(readFileSync(join(target, "dependency.txt"), "utf8"), "dependency-refresh\n");
 		assert.deepEqual(log(target), [
-			"base", "merge ci branch", "merge patch/model-refresh branch",
-			"merge patch/single-executable branch", "merge patch/plugin-dependency-updates branch",
-			"merge patch/process-ownership branch", "record upstream sync inputs (diagnostic subset)",
+			"base", "ci-content", "shared shutdown contract", "aaa",
+			"single", "deps", "ownership resources", "ownership",
+			"Merge vendor/procward revision 0", "Merge vendor/procward revision 1",
+			"Merge vendor/procward revision 2", "record upstream sync inputs (diagnostic subset)",
 		]);
 		assert.equal(execFileSync("git", ["rev-parse", "HEAD:vendor/procward"], { cwd: target, encoding: "utf8" }).trim(), fixture.nativeTrees.at(-1));
 		assert.ok(!existsSync(join(target, "Cargo.toml")), "native root files must stay below vendor/procward");
@@ -682,7 +683,8 @@ test("process ownership requires an explicit SingleExe predecessor even in diagn
 	], { expectFail: true });
 	try {
 		assert.match(out, /patch\/process-ownership guard requires patch\/single-executable input/);
-		assert.ok(!log(target).includes("merge patch/process-ownership branch"));
+		assert.ok(!existsSync(join(target, "ownership.txt")));
+		assert.ok(!log(target).includes("ownership resources"));
 	} finally {
 		cleanup(fixture, target);
 	}
@@ -713,7 +715,8 @@ for (const [problem, diagnostic] of [
 		try {
 			assert.match(out, diagnostic);
 			assert.deepEqual(ownershipSourceSnapshot(fixture), before);
-			assert.ok(!log(target).includes("merge patch/process-ownership branch"));
+			assert.ok(!existsSync(join(target, "ownership.txt")));
+			assert.ok(!log(target).includes("Merge vendor/procward revision 2"));
 			assert.ok(!execSync("git show -s --format=%B HEAD", { cwd: target, encoding: "utf8" }).startsWith("record upstream sync inputs"));
 		} finally {
 			cleanup(fixture, target);
@@ -736,8 +739,8 @@ test("Codex recovery applies only its delta after retry and cache prerequisites"
 	try {
 		assert.equal(readFileSync(join(target, "retry-policy.txt"), "utf8"), "terminal-patterns\nempty-delta\ncodex-recovery\n");
 		const subjects = log(target);
-		assert.ok(subjects.indexOf("merge patch/retry-non-retryable-patterns branch") < subjects.indexOf("merge patch/ws-cached-empty-delta branch"));
-		assert.ok(subjects.indexOf("merge patch/ws-cached-empty-delta branch") < subjects.indexOf("merge patch/codex-websocket-recovery branch"));
+		assert.ok(subjects.indexOf("patterns") < subjects.indexOf("cached"));
+		assert.ok(subjects.indexOf("cached") < subjects.indexOf("codex"));
 	} finally {
 		cleanup(fixture, target);
 	}
@@ -789,8 +792,9 @@ test("Responses transport, compression and indicator preserve their predecessor 
 		assert.equal(readFileSync(join(target, "transport.txt"), "utf8"), content);
 		assert.equal(readFileSync(join(target, "indicator.txt"), "utf8"), "provider-transport-indicator\n");
 		assert.deepEqual(log(target), [
-			"base", "merge ci branch",
-			...names.map((name) => `merge patch/${name} branch`),
+			"base", "ci-content",
+			...names.slice(0, -1),
+			"indicator",
 			"record upstream sync inputs (diagnostic subset)",
 		]);
 	} finally {
@@ -827,10 +831,10 @@ test("recovery prerequisites replay as ordered ranges while presentation remains
 		assert.equal(readFileSync(join(target, "recovery.txt"), "utf8"), content);
 		assert.equal(readFileSync(join(target, "presentation.txt"), "utf8"), "visible errors\n");
 		assert.deepEqual(log(target), [
-			"base", "merge ci branch",
-			...names.slice(0, -1).map((name) => `merge patch/${name} branch`),
-			"merge patch/retry-error-presentation branch",
-			"merge patch/message-origin branch",
+			"base", "ci-content",
+			...names.slice(0, -1),
+			"presentation",
+			"message-origin",
 			"record upstream sync inputs (diagnostic subset)",
 		]);
 	} finally {
@@ -850,8 +854,8 @@ test("session compression applies only its async-compaction range in the next st
 	try {
 		assert.equal(readFileSync(join(target, "storage.txt"), "utf8"), "usage-aware publication\ncompressed publication\n");
 		assert.deepEqual(log(target), [
-			"base", "merge ci branch", "merge patch/async-compaction branch",
-			"merge patch/session-compression branch", "record upstream sync inputs (diagnostic subset)",
+			"base", "ci-content", "background",
+			"compression", "record upstream sync inputs (diagnostic subset)",
 		]);
 	} finally {
 		cleanup(fixture, target);
@@ -873,8 +877,8 @@ test("upstream websocket declarations support independent consumers without dupl
 		assert.equal(readFileSync(join(target, "binary.txt"), "utf8"), "portable entry\n");
 		assert.equal(readFileSync(join(target, "thinking.txt"), "utf8"), "thinking preview\n");
 		assert.deepEqual(log(target), [
-			"base", "upstream websocket declarations", "merge ci branch",
-			"merge patch/single-executable branch", "merge patch/thinking-preview branch",
+			"base", "upstream websocket declarations", "ci-content",
+			"single", "thinking",
 			"record upstream sync inputs (diagnostic subset)",
 		]);
 	} finally {
@@ -896,6 +900,117 @@ for (const diagnostic of [false, true]) {
 		}
 	});
 }
+
+test("replay keeps each original author and bot-authors the input marker", () => {
+	const fixture = buildFixture();
+	const { target } = replay(fixture, [
+		"--upstream", fixture.upstream,
+		"--ci", fixture.ci,
+		"--patch", `model-refresh=${fixture.aaa}`,
+	]);
+	try {
+		const row = (rev, fmt) => execFileSync("git", ["log", "-1", `--format=${fmt}`, rev], { cwd: target, encoding: "utf8" }).trim();
+		const originalDate = execFileSync("git", ["log", "-1", "--format=%aI", fixture.aaa], { cwd: fixture.dir, encoding: "utf8" }).trim();
+		assert.equal(row("HEAD~1", "%s"), "aaa");
+		assert.equal(row("HEAD~1", "%an"), "t");
+		assert.equal(row("HEAD~1", "%ae"), "t@invalid");
+		assert.equal(row("HEAD~1", "%aI"), originalDate);
+		assert.equal(row("HEAD~1", "%cn"), "github-actions[bot]");
+		assert.equal(row("HEAD~1", "%ce"), "41898282+github-actions[bot]@users.noreply.github.com");
+		assert.match(row("HEAD~1", "%B"), new RegExp(`^Downstream-Input: patch/model-refresh ${fixture.aaa}$`, "m"));
+		assert.equal(row("HEAD", "%s"), "record upstream sync inputs (diagnostic subset)");
+		assert.equal(row("HEAD", "%an"), "github-actions[bot]");
+		assert.equal(row("HEAD", "%ae"), "41898282+github-actions[bot]@users.noreply.github.com");
+		assert.equal(row("HEAD", "%cn"), "github-actions[bot]");
+	} finally {
+		cleanup(fixture, target);
+	}
+});
+
+test("a wide intermediate conflict still reaches the net-merge tree", () => {
+	// More unmerged paths than a pipe buffer. grep -q must not hide them.
+	const fixture = buildFixture();
+	const count = 12000;
+	const wide = join(fixture.dir, "wide");
+	mkdirSync(wide);
+	fixture.run("git checkout -q upstream-main");
+	for (let i = 0; i < count; i++) writeFileSync(join(wide, String(i)), "v1\n");
+	execFileSync("git", ["add", "wide"], { cwd: fixture.dir });
+	fixture.run("git commit -q -m wide-base");
+	const base = fixture.run("git rev-parse HEAD").trim();
+	for (let i = 0; i < count; i++) writeFileSync(join(wide, String(i)), "v2\n");
+	execFileSync("git", ["add", "wide"], { cwd: fixture.dir });
+	fixture.run("git commit -q -m wide-upstream");
+	const upstream = fixture.run("git rev-parse HEAD").trim();
+	fixture.run(`git checkout -q -B patch/skill-overrides ${base}`);
+	for (let i = 0; i < count; i++) writeFileSync(join(wide, String(i)), "v1-patch\n");
+	execFileSync("git", ["add", "wide"], { cwd: fixture.dir });
+	fixture.run("git -c user.name=wide -c user.email=wide@invalid commit -q -m wide-conflict");
+	writeFileSync(join(fixture.dir, "extra.txt"), "kept\n");
+	for (let i = 0; i < count; i++) writeFileSync(join(wide, String(i)), "v2\n");
+	execFileSync("git", ["add", "wide", "extra.txt"], { cwd: fixture.dir });
+	fixture.run("git -c user.name=wide -c user.email=wide@invalid commit -q -m wide-net");
+	const tip = fixture.run("git rev-parse HEAD").trim();
+	fixture.run("git checkout -q upstream-main");
+	const { target, out } = replay(fixture, [
+		"--upstream", upstream, "--ci", fixture.ci,
+		"--patch", `skill-overrides=${tip}`,
+	]);
+	try {
+		assert.equal(readFileSync(join(target, "extra.txt"), "utf8"), "kept\n");
+		assert.equal(readFileSync(join(target, "wide", "0"), "utf8"), "v2\n");
+		assert.equal(readFileSync(join(target, "wide", String(count - 1)), "utf8"), "v2\n");
+		assert.match(out, /deferred [0-9]+ intermediate conflicts while replaying patch\/skill-overrides /);
+		assert.doesNotMatch(out, /replay of patch\/skill-overrides [0-9a-f]{40} failed/);
+		const author = execFileSync("git", ["log", "-1", "--format=%an <%ae>", "--grep", "wide-net"], { cwd: target, encoding: "utf8" }).trim();
+		assert.equal(author, "wide <wide@invalid>");
+	} finally {
+		cleanup(fixture, target);
+	}
+});
+
+test("the same inputs replay to the same commit ids", () => {
+	const fixture = buildFixture();
+	const args = ["--upstream", fixture.upstream, "--ci", fixture.ci, "--patch", `model-refresh=${fixture.aaa}`];
+	const first = replay(fixture, args);
+	const second = replay(fixture, args);
+	try {
+		const ids = (repo) => execSync("git log --format=%H", { cwd: repo, encoding: "utf8" });
+		const tree = (repo) => execSync("git rev-parse HEAD^{tree}", { cwd: repo, encoding: "utf8" });
+		assert.equal(ids(first.target), ids(second.target));
+		assert.equal(tree(first.target), tree(second.target));
+	} finally {
+		cleanup(fixture, first.target);
+		rmSync(second.target, { recursive: true, force: true });
+	}
+});
+
+test("a commit already present is dropped and the later author is kept", () => {
+	const fixture = buildFixture();
+	fixture.run("git checkout -q -B patch/skill-overrides upstream-main");
+	execFileSync("bash", ["-c", "printf 'ci-edited\\n' > f.txt && git add f.txt"], { cwd: fixture.dir });
+	fixture.run("git -c user.name=absorbed -c user.email=absorbed@invalid commit -q -m absorbed-same");
+	execFileSync("bash", ["-c", "printf 'skill\\n' > skill.txt && git add skill.txt"], { cwd: fixture.dir });
+	fixture.run("git -c user.name=skill-author -c user.email=skill@invalid commit -q -m skill-added");
+	const tip = fixture.run("git rev-parse HEAD").trim();
+	fixture.run("git checkout -q upstream-main");
+	const { target, out } = replay(fixture, [
+		"--upstream", fixture.upstream, "--ci", fixture.ci,
+		"--patch", `skill-overrides=${tip}`,
+	]);
+	try {
+		assert.match(out, /dropped empty replay of patch\/skill-overrides [0-9a-f]{40} \(absorbed upstream\)/);
+		assert.ok(!log(target).includes("absorbed-same"));
+		assert.ok(log(target).includes("skill-added"));
+		const author = execFileSync("git", ["log", "-1", "--format=%an <%ae>", "--grep", "skill-added"], { cwd: target, encoding: "utf8" }).trim();
+		assert.equal(author, "skill-author <skill@invalid>");
+		assert.equal(readFileSync(join(target, "f.txt"), "utf8"), "ci-edited\n");
+		assert.equal(readFileSync(join(target, "skill.txt"), "utf8"), "skill\n");
+		assert.equal(execFileSync("git", ["log", "-1", "--format=%an", "HEAD"], { cwd: target, encoding: "utf8" }).trim(), "github-actions[bot]");
+	} finally {
+		cleanup(fixture, target);
+	}
+});
 
 for (const consumer of ["single-executable", "thinking-preview", "env-native-test-fixtures"]) {
 	test(`${consumer} still rejects an empty integration`, () => {
@@ -974,11 +1089,11 @@ test("native fixture owner is independent, countable and last without changing u
 		"--patch", `env-overrides=${overrides}`,
 	]);
 	try {
-		assert.deepEqual(log(target), ["base", "merge ci branch", "merge patch/env-overrides branch", "merge patch/freebsd-support branch", "merge patch/env-native-test-fixtures branch", "record upstream sync inputs (diagnostic subset)"]);
+		assert.deepEqual(log(target), ["base", "ci-content", "locale", "freebsd", "oracle", "observations", "record upstream sync inputs (diagnostic subset)"]);
 		assert.equal(readFileSync(join(target, "locale.txt"), "utf8"), "locale\n");
 		assert.equal(readFileSync(join(target, "freebsd.txt"), "utf8"), "freebsd\n");
 		assert.equal(fixture.run(`git merge-base ${native} ${fixture.upstream}`).trim(), fixture.upstream);
-		assert.deepEqual(execSync('git diff --name-only HEAD~2 HEAD~1', { cwd: target, encoding: "utf8" }).trim().split("\n"), ["packages/env/test/daemon.ts", "packages/env/test/remote.test.ts"]);
+		assert.deepEqual(execSync('git diff --name-only HEAD~3 HEAD~1', { cwd: target, encoding: "utf8" }).trim().split("\n"), ["packages/env/test/daemon.ts", "packages/env/test/remote.test.ts"]);
 	} finally {
 		cleanup(fixture, target);
 	}
