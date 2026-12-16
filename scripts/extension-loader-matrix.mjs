@@ -949,14 +949,11 @@ async function main() {
 		cases.push(record);
 	}
 
-	if (startup["bun-native"]) {
-		startup.prebundle = {
-			ok: startup["bun-native"].ok === true,
-			importMs: startup["bun-native"].importMs,
-			wallMs: startup["bun-native"].wallMs,
-			note: "Startup import of the loader module. Bundle and jiti-cache cost is prepareMs on each case.",
-		};
-	}
+	startup.prebundle = {
+		ok: false,
+		unavailable: true,
+		reason: "This matrix does not start the release binary, so it cannot measure prebundle startup. Release evidence is scripts/e2e-extension-startup.mjs.",
+	};
 	const reloadRun = run(
 		bun,
 		[join(scriptDir, "extension-prebundle.mjs"), "--reload", join(options.work, "reload")],

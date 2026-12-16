@@ -34,6 +34,22 @@ import {
 } from "../source-info.ts";
 import { time } from "../timings.ts";
 import type { ModelRouteRequest, VirtualModelDefinition } from "../virtual-models.ts";
+import {
+	attributeExtensionNodeFallbackEntry,
+	installExtensionNodeFallbackBunPlugin,
+} from "./node-fallback-bun-plugin.ts";
+import {
+	bindExtensionNodeFallbackCallback,
+	type ExtensionNodeFallbackOwner,
+	type ExtensionNodeFallbackPolicy,
+	extensionNodeFallbackExclusions,
+	normalizeExtensionNodeFallbackPolicy,
+	registerExtensionNodeFallbackOwner,
+	registeredExtensionNodeFallbackAllowed,
+	runWithExtensionNodeFallbackOwner,
+	setExtensionNodeFallbackExclusions,
+} from "./node-fallback-owner.ts";
+import { extensionNodeFallbackLoaderOptions } from "./node-fallback-transform.ts";
 import type {
 	EntryRenderer,
 	Extension,
@@ -52,30 +68,32 @@ import type {
 	ToolDefinition,
 	ToolNamespace,
 	ToolRendererResolver,
+	ToolRenderers,
 	UsageRecord,
 } from "./types.ts";
-import {
-	attributeExtensionNodeFallbackEntry,
-	installExtensionNodeFallbackBunPlugin,
-} from "./node-fallback-bun-plugin.ts";
-import type { ToolRenderers } from "./types.ts";
-import {
-	bindExtensionNodeFallbackCallback,
-	type ExtensionNodeFallbackOwner,
-	type ExtensionNodeFallbackPolicy,
-	extensionNodeFallbackExclusions,
-	normalizeExtensionNodeFallbackPolicy,
-	registerExtensionNodeFallbackOwner,
-	registeredExtensionNodeFallbackAllowed,
-	runWithExtensionNodeFallbackOwner,
-	setExtensionNodeFallbackExclusions,
-} from "./node-fallback-owner.ts";
-import { extensionNodeFallbackLoaderOptions } from "./node-fallback-transform.ts";
 
 const require = createRequire(import.meta.url);
+
 import { extensionJitiFsCacheDir } from "./extension-jiti-prewarm.ts";
-import { extensionInstallRevision, findExtensionLoadPlan, noteExtensionLoad } from "./extension-load-plan.ts";
-import { registerExtensionNodeFallbackVirtualModules } from "./node-fallback-bun-plugin.ts";
+import {
+	extensionInstallRevision,
+	findExtensionLoadPlan,
+	noteExtensionLoad,
+	prepareInstalledExtension,
+} from "./extension-load-plan.ts";
+import { countExtensionFallback } from "./extension-startup-diagnostics.ts";
+import {
+	beginStartupFreshnessRound,
+	endStartupFreshnessRound,
+	readStartupDecision,
+	verifyStartupDecision,
+} from "./extension-startup-store.ts";
+import {
+	clearVerifiedExtensionArtifacts,
+	registerExtensionNodeFallbackVirtualModules,
+	registerVerifiedExtensionArtifact,
+} from "./node-fallback-bun-plugin.ts";
+import { invalidateChangedCommonJsRecords } from "./node-fallback-commonjs.ts";
 
 const isNodeSeaBinary =
 	("sea" in process.features && process.features.sea === true) ||
@@ -190,6 +208,8 @@ export function clearExtensionCache(): void {
 	extensionCache.clear();
 	extensionCacheCwd = undefined;
 	extensionCacheGeneration++;
+	clearVerifiedExtensionArtifacts();
+	invalidateChangedCommonJsRecords();
 }
 
 function useExtensionCacheCwd(cwd: string): ExtensionCacheToken {
@@ -464,7 +484,9 @@ function createExtensionAPI(
 					return {
 						...(renderers.renderShell ? { renderShell: renderers.renderShell } : {}),
 						...(renderers.renderCall ? { renderCall: keep(renderers.renderCall, passed?.renderCall) } : {}),
-						...(renderers.renderResult ? { renderResult: keep(renderers.renderResult, passed?.renderResult) } : {}),
+						...(renderers.renderResult
+							? { renderResult: keep(renderers.renderResult, passed?.renderResult) }
+							: {}),
 					};
 				}) as ToolRendererResolver,
 			);
@@ -781,52 +803,115 @@ async function loadWithJiti(
 	return factory;
 }
 
+function packageRootForEntry(filename: string): string | undefined {
+	let directory = path.dirname(filename);
+	for (;;) {
+		if (fs.existsSync(path.join(directory, "package.json"))) return directory;
+		const parent = path.dirname(directory);
+		if (parent === directory) return undefined;
+		directory = parent;
+	}
+}
+
+async function ensureStartupDecision(extensionPath: string) {
+	const existing = readStartupDecision(extensionPath);
+	if (existing && verifyStartupDecision(existing).ok) return existing;
+	const root = packageRootForEntry(extensionPath);
+	const manifestPath = root ? path.join(root, "package.json") : undefined;
+	let managed = false;
+	if (root && manifestPath && fs.existsSync(manifestPath)) {
+		try {
+			const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as { pi?: { extensions?: string[] } };
+			managed = (manifest.pi?.extensions ?? []).some(
+				(entry) => canonicalizePath(path.resolve(root, entry)) === extensionPath,
+			);
+		} catch {
+			managed = false;
+		}
+	}
+	await prepareInstalledExtension(root ?? path.dirname(extensionPath), {
+		entries: [extensionPath],
+		...(managed ? {} : { packagePlan: "skip" as const }),
+		...(managed && root ? { revision: extensionInstallRevision(root) } : {}),
+	});
+	const decision = readStartupDecision(extensionPath);
+	if (decision && verifyStartupDecision(decision).ok) return decision;
+	return undefined;
+}
+
+async function loadBundle(
+	bundlePath: string,
+	extensionPath: string,
+	cacheToken: ExtensionCacheToken | undefined,
+	owner: ExtensionNodeFallbackOwner | undefined,
+	verified: boolean,
+): Promise<ExtensionFactory | undefined> {
+	if (verified && isBunRuntime) {
+		await installExtensionNodeFallbackBunPlugin({
+			createJiti: () => import("./jiti-static-loader.ts").then((module) => module.createJiti),
+			virtualModules: getVirtualModules,
+		});
+		registerVerifiedExtensionArtifact(bundlePath);
+	}
+	const factory = isBunRuntime
+		? await loadWithBunNative(bundlePath, undefined, owner)
+		: await loadWithJiti(bundlePath, undefined, owner);
+	if (typeof factory !== "function") throw new Error("bundle did not export a factory");
+	if (isCurrentCacheToken(cacheToken)) extensionCache.set(extensionPath, factory);
+	return factory;
+}
+
 async function loadInstalledExtension(
 	extensionPath: string,
 	cacheToken: ExtensionCacheToken | undefined,
 	owner: ExtensionNodeFallbackOwner | undefined,
 ): Promise<ExtensionFactory | undefined> {
-	const planned = findExtensionLoadPlan(extensionPath);
-	if (
-		planned?.revision !== undefined &&
-		extensionInstallRevision(planned.root) !== planned.revision
-	) {
-		noteExtensionLoad({
-			choice: "jiti",
-			reason: "install changed since the bundle was recorded",
-			entry: extensionPath,
-		});
-		return loadWithJiti(extensionPath, cacheToken, owner);
-	}
-	const bundlePath = planned?.entry.choice === "bundle" ? planned.bundlePath : undefined;
-	if (bundlePath && fs.existsSync(bundlePath)) {
-		noteExtensionLoad({ choice: "bundle", reason: planned?.entry.reason ?? "prebundle", entry: extensionPath });
+	const decision = await ensureStartupDecision(extensionPath);
+	const verifiedPath = decision?.choice === "bundle" ? decision.artifact?.path : undefined;
+	const hinted = decision ? undefined : findExtensionLoadPlan(extensionPath);
+	const hintedPath =
+		hinted?.entry.choice === "bundle" && hinted.bundlePath && fs.existsSync(hinted.bundlePath)
+			? hinted.bundlePath
+			: undefined;
+	const bundlePath = verifiedPath ?? hintedPath;
+	if (bundlePath) {
 		try {
-			const factory = isBunRuntime
-				? await loadWithBunNative(bundlePath, undefined, owner)
-				: await loadWithJiti(bundlePath, undefined, owner);
-			if (typeof factory !== "function") throw new Error("bundle did not export a factory");
-			if (isCurrentCacheToken(cacheToken)) extensionCache.set(extensionPath, factory);
+			const factory = await loadBundle(bundlePath, extensionPath, cacheToken, owner, verifiedPath !== undefined);
+			noteExtensionLoad({
+				choice: "bundle",
+				planned: "bundle",
+				reason: decision?.reason ?? hinted?.entry.reason ?? "prebundle",
+				entry: extensionPath,
+				actualPath: bundlePath,
+				hit: verifiedPath !== undefined,
+			});
 			return factory;
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
+			countExtensionFallback();
+			const factory = await loadWithJiti(extensionPath, cacheToken, owner);
 			// The bundle may have run top-level code before throwing. jiti evaluates the original source again.
 			noteExtensionLoad({
 				choice: "jiti",
+				planned: "bundle",
 				reason: `bundle failed (${message}); side effects from the bundle's top-level evaluation may already have run`,
 				entry: extensionPath,
+				actualPath: extensionPath,
+				hit: false,
 			});
+			return factory;
 		}
-	} else if (planned?.entry.choice === "bundle") {
-		noteExtensionLoad({ choice: "jiti", reason: "recorded bundle is missing", entry: extensionPath });
-	} else {
-		noteExtensionLoad({
-			choice: "jiti",
-			reason: planned?.entry.reason ?? "no install plan",
-			entry: extensionPath,
-		});
 	}
-	return loadWithJiti(extensionPath, cacheToken, owner);
+	const factory = await loadWithJiti(extensionPath, cacheToken, owner);
+	noteExtensionLoad({
+		choice: "jiti",
+		planned: decision?.choice ?? hinted?.entry.choice ?? "jiti",
+		reason: decision?.reason ?? hinted?.entry.reason ?? "no install plan",
+		entry: extensionPath,
+		actualPath: extensionPath,
+		hit: decision?.choice === "jiti",
+	});
+	return factory;
 }
 
 async function loadExtensionModule(
@@ -845,8 +930,16 @@ async function loadExtensionModule(
 	const kind = extensionLoaderKind();
 	if (kind === "bun-native") return loadWithBunNative(canonicalExtensionPath, cacheToken, owner);
 	if (kind === "jiti") {
-		noteExtensionLoad({ choice: "jiti", reason: "PI_EXTENSION_LOADER=jiti", entry: canonicalExtensionPath });
-		return loadWithJiti(canonicalExtensionPath, cacheToken, owner);
+		const factory = await loadWithJiti(canonicalExtensionPath, cacheToken, owner);
+		noteExtensionLoad({
+			choice: "jiti",
+			planned: "jiti",
+			reason: "PI_EXTENSION_LOADER=jiti",
+			entry: canonicalExtensionPath,
+			actualPath: canonicalExtensionPath,
+			hit: false,
+		});
+		return factory;
 	}
 	return loadInstalledExtension(canonicalExtensionPath, cacheToken, owner);
 }
@@ -964,39 +1057,44 @@ async function loadExtensionsInternal(
 	const extensions: Extension[] = [];
 	const errors: Array<{ path: string; error: string }> = [];
 	const warnings: Array<{ path: string; warning: string }> = [];
-	const cacheToken = useCache ? useExtensionCacheCwd(cwd) : undefined;
-	const resolvedCwd = cacheToken?.cwd ?? resolvePath(cwd);
-	const resolvedEventBus = eventBus ?? createEventBus();
-	const resolvedRuntime = runtime ?? createExtensionRuntime();
-	const resolvedPolicy = normalizeExtensionNodeFallbackPolicy(policy);
-	setExtensionNodeFallbackExclusions(resolvedRuntime, resolvedPolicy.exclusions);
+	beginStartupFreshnessRound();
+	try {
+		const cacheToken = useCache ? useExtensionCacheCwd(cwd) : undefined;
+		const resolvedCwd = cacheToken?.cwd ?? resolvePath(cwd);
+		const resolvedEventBus = eventBus ?? createEventBus();
+		const resolvedRuntime = runtime ?? createExtensionRuntime();
+		const resolvedPolicy = normalizeExtensionNodeFallbackPolicy(policy);
+		setExtensionNodeFallbackExclusions(resolvedRuntime, resolvedPolicy.exclusions);
 
-	for (const extPath of paths) {
-		const { extension, error } = await loadExtension(
-			extPath,
-			resolvedCwd,
-			resolvedEventBus,
-			resolvedRuntime,
-			cacheToken,
-			resolvedPolicy,
-		);
+		for (const extPath of paths) {
+			const { extension, error } = await loadExtension(
+				extPath,
+				resolvedCwd,
+				resolvedEventBus,
+				resolvedRuntime,
+				cacheToken,
+				resolvedPolicy,
+			);
 
-		if (error) {
-			errors.push({ path: extPath, error });
-			continue;
+			if (error) {
+				errors.push({ path: extPath, error });
+				continue;
+			}
+
+			if (extension) {
+				extensions.push(extension);
+			}
 		}
 
-		if (extension) {
-			extensions.push(extension);
-		}
+		return {
+			extensions,
+			errors,
+			warnings,
+			runtime: resolvedRuntime,
+		};
+	} finally {
+		endStartupFreshnessRound();
 	}
-
-	return {
-		extensions,
-		errors,
-		warnings,
-		runtime: resolvedRuntime,
-	};
 }
 
 export async function loadExtensions(

@@ -6,13 +6,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { getAgentDir } from "../../config.ts";
 import { extensionSourceSpecifiers } from "./extension-load-plan.ts";
 import { isHostExtensionSpecifier } from "./extension-prebundle.ts";
+import { EXTENSION_COMPAT_RULE_VERSION } from "./extension-startup-store.ts";
 import { extensionNodeFallbackLoaderOptions } from "./node-fallback-transform.ts";
 
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".mts", ".cts"]);
 
 /** Directory the Bun extension loader and install-time prewarm share. */
 export function extensionJitiFsCacheDir(): string {
-	return `${getAgentDir()}/jiti-fs-cache`;
+	return `${getAgentDir()}/jiti-fs-cache/v${EXTENSION_COMPAT_RULE_VERSION}`;
 }
 
 function filePathFromResolved(resolved: string): string {

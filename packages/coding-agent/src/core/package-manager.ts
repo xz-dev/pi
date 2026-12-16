@@ -53,8 +53,8 @@ import {
 import { stripBom } from "../utils/text.ts";
 import { retryUpdateOperation, UPDATE_RETRY_DELAYS_MS } from "../utils/update-retry.ts";
 import { withBunGitIntegrityCompatibility } from "./bun-git-integrity.ts";
-import { isStdoutTakenOver } from "./output-guard.ts";
 import { extensionInstallRevision } from "./extensions/extension-load-plan.ts";
+import { isStdoutTakenOver } from "./output-guard.ts";
 import { type PiManifest, readPiManifest } from "./pi-manifest.ts";
 import type { PackageSource, SettingsManager } from "./settings-manager.ts";
 import { BUILTIN_PATH_PREFIX, getResourcePathKey } from "./source-info.ts";
@@ -1464,14 +1464,32 @@ export class DefaultPackageManager implements PackageManager {
 
 	/** Bundle installed extensions and record the load plan. A failure here does not fail install. */
 	private async prepareInstalledPackage(dir: string): Promise<void> {
-		try {
-			const { prepareInstalledExtension } = await import("./extensions/extension-load-plan.ts");
-			await prepareInstalledExtension(dir, { revision: this.installedPackageRevision(dir) });
-			this.excludeExtensionLoadMetadata(dir);
-		} catch (error) {
-			if (process.env.PI_EXTENSION_LOAD_DEBUG === "1") {
-				const message = error instanceof Error ? error.message : String(error);
-				process.stderr.write(`pi: extension-load prepare failed ${dir} ${message}\n`);
+		let pending = pendingExtensionPrepare.get(this);
+		if (!pending) {
+			pending = new Set();
+			pendingExtensionPrepare.set(this, pending);
+		}
+		pending.add(dir);
+		if ((extensionPrepareDepth.get(this) ?? 0) === 0) await this.settleInstalledExtensions();
+	}
+
+	/** Write decisions queued by install and update. A batch in progress waits until dependencies have settled. */
+	async settleInstalledExtensions(): Promise<void> {
+		if ((extensionPrepareDepth.get(this) ?? 0) > 0) return;
+		const pending = pendingExtensionPrepare.get(this);
+		if (!pending || pending.size === 0) return;
+		const dirs = [...pending];
+		pending.clear();
+		for (const dir of dirs) {
+			try {
+				const { prepareInstalledExtension } = await import("./extensions/extension-load-plan.ts");
+				await prepareInstalledExtension(dir, { revision: this.installedPackageRevision(dir) });
+				this.excludeExtensionLoadMetadata(dir);
+			} catch (error) {
+				if (process.env.PI_EXTENSION_LOAD_DEBUG === "1") {
+					const message = error instanceof Error ? error.message : String(error);
+					process.stderr.write(`pi: extension-load prepare failed ${dir} ${message}\n`);
+				}
 			}
 		}
 	}
@@ -3259,3 +3277,30 @@ export class DefaultPackageManager implements PackageManager {
 		return (result.stdout || result.stderr || "").trim();
 	}
 }
+
+const extensionPrepareDepth = new WeakMap<DefaultPackageManager, number>();
+const pendingExtensionPrepare = new WeakMap<DefaultPackageManager, Set<string>>();
+
+function batchSettledExtensionPrepare<A extends unknown[], R>(
+	method: (this: DefaultPackageManager, ...args: A) => Promise<R>,
+): (this: DefaultPackageManager, ...args: A) => Promise<R> {
+	return async function (this: DefaultPackageManager, ...args: A): Promise<R> {
+		extensionPrepareDepth.set(this, (extensionPrepareDepth.get(this) ?? 0) + 1);
+		try {
+			return await method.call(this, ...args);
+		} finally {
+			const next = (extensionPrepareDepth.get(this) ?? 1) - 1;
+			extensionPrepareDepth.set(this, next);
+			if (next === 0) await this.settleInstalledExtensions();
+		}
+	};
+}
+
+// Private methods stay on the prototype. Wrapping them here, instead of inside the function bodies,
+// keeps the deferral in a trailing insertion so a later dependency-update patch can still merge.
+const prepareBatchProto = DefaultPackageManager.prototype as unknown as {
+	updateConfiguredSources(this: DefaultPackageManager, sources: ConfiguredUpdateSource[]): Promise<void>;
+	updateGit(this: DefaultPackageManager, source: GitSource, scope: SourceScope): Promise<unknown>;
+};
+prepareBatchProto.updateConfiguredSources = batchSettledExtensionPrepare(prepareBatchProto.updateConfiguredSources);
+prepareBatchProto.updateGit = batchSettledExtensionPrepare(prepareBatchProto.updateGit);
