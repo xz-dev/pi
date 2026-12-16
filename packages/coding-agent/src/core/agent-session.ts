@@ -1048,7 +1048,7 @@ export class AgentSession {
 				content: [
 					{
 						type: "text",
-						text: `The runtime budget for long-turn task ${id} expired. If the task is still needed, call tool_task immediately with ${renew}. Otherwise call tool_task immediately with ${cancel}.`,
+						text: `The runtime budget for task ${id} expired. If the task is still needed, call tool_task immediately with ${renew}. Otherwise call tool_task immediately with ${cancel}.`,
 					},
 				],
 				display: false,
