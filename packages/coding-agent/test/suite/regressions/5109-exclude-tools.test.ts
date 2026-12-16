@@ -1,3 +1,4 @@
+// vitest: isolated (this file reads module state that other files in a shared worker already changed)
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import type { ExtensionFactory } from "../../../src/index.ts";
