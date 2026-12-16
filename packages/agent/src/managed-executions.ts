@@ -76,8 +76,8 @@ export interface ManagedExecutionCleanup {
 
 export interface ManagedExecutionInfo {
 	id: string;
-	kind: ManagedExecutionKind["kind"];
-	remainingSeconds?: number;
+	kind: ManagedExecutionKind;
+	remainingSeconds: number;
 	toolCallId: string;
 	toolName: string;
 	startedAt: number;
@@ -111,23 +111,24 @@ export interface ManagedExecutionLeaseExpiration {
 	leaseSequence: number;
 }
 
-type LongTurnLease = {
+type ManagedExecutionKind = "ordinary" | "long_turn";
+
+type ManagedExecutionLease = {
 	sequence: number;
 	remainingSeconds: number;
 	completedTurns?: number;
 	timer?: ReturnType<typeof setTimeout>;
 };
 
-type ManagedExecutionKind = { kind: "ordinary" } | { kind: "long_turn"; lease: LongTurnLease };
-
-type ManagedExecutionRecord = Omit<ManagedExecutionInfo, "kind" | "remainingSeconds"> &
-	ManagedExecutionKind & {
-		arguments: unknown;
-		controller: AbortController;
-		completion: Promise<ManagedExecutionOutcome>;
-		outcome?: ManagedExecutionOutcome;
-		renewalWaiters?: Set<() => void>;
-	};
+type ManagedExecutionRecord = Omit<ManagedExecutionInfo, "kind" | "remainingSeconds"> & {
+	kind: ManagedExecutionKind;
+	lease: ManagedExecutionLease;
+	arguments: unknown;
+	controller: AbortController;
+	completion: Promise<ManagedExecutionOutcome>;
+	outcome?: ManagedExecutionOutcome;
+	renewalWaiters?: Set<() => void>;
+};
 
 function validateLeaseSeconds(seconds: number): void {
 	if (!Number.isInteger(seconds) || seconds < 1 || seconds > MAX_LEASE_SECONDS) {
@@ -136,7 +137,7 @@ function validateLeaseSeconds(seconds: number): void {
 }
 
 function renewalRequired(id: string): Error {
-	return new Error(`Long-turn task ${id} requires immediate renewal or cancellation.`);
+	return new Error(`Managed tool execution ${id} requires immediate renewal or cancellation.`);
 }
 
 export class ManagedExecutionRegistry {
@@ -178,22 +179,22 @@ export class ManagedExecutionRegistry {
 	}
 
 	register(registration: ManagedExecutionRegistration): string {
-		return this.addRecord(registration, { kind: "ordinary" });
+		return this.addRecord(registration, "ordinary", DEFAULT_LEASE_SECONDS);
 	}
 
 	/** Register a session-owned execution with a renewable running budget. */
 	registerLongTurn(registration: ManagedExecutionRegistration, seconds = DEFAULT_LEASE_SECONDS): string {
 		validateLeaseSeconds(seconds);
 		if (this.disposed) throw new Error("Managed tool execution registry is disposed");
-		return this.addRecord(registration, { kind: "long_turn", lease: { sequence: 1, remainingSeconds: seconds } });
+		return this.addRecord(registration, "long_turn", seconds);
 	}
 
-	/** Replace the budget of a running long-turn execution without restarting it. */
+	/** Replace the budget of a running managed execution without restarting it. */
 	renew(id: string, seconds: number): ManagedExecutionInfo {
 		validateLeaseSeconds(seconds);
 		const record = this.require(id);
-		if (record.kind !== "long_turn" || (record.status !== "running" && record.status !== "awaiting_renewal")) {
-			throw new Error(`Managed tool execution ${id} is not a renewable long-turn task`);
+		if (record.status !== "running" && record.status !== "awaiting_renewal") {
+			throw new Error(`Managed tool execution ${id} is not a renewable task`);
 		}
 		this.disarmLease(record);
 		record.status = "running";
@@ -202,11 +203,16 @@ export class ManagedExecutionRegistry {
 		return this.toInfo(record);
 	}
 
-	private addRecord(registration: ManagedExecutionRegistration, kind: ManagedExecutionKind): string {
+	private addRecord(
+		registration: ManagedExecutionRegistration,
+		kind: ManagedExecutionKind,
+		leaseSeconds: number,
+	): string {
 		const id = uuidv7();
 		const detachedAt = Date.now();
 		const record: ManagedExecutionRecord = {
-			...kind,
+			kind,
+			lease: { sequence: 1, remainingSeconds: leaseSeconds },
 			id,
 			toolCallId: registration.toolCallId,
 			toolName: registration.toolName,
@@ -218,7 +224,7 @@ export class ManagedExecutionRegistry {
 			completion: registration.completion,
 		};
 		this.records.set(id, record);
-		if (record.kind === "long_turn") this.armLease(record);
+		this.armLease(record);
 		void registration.completion.then((outcome) => {
 			if (this.records.get(id) !== record) return;
 			this.disarmLease(record);
@@ -249,14 +255,14 @@ export class ManagedExecutionRegistry {
 	/** Whether a queued notice still belongs to a task awaiting renewal for this lease. */
 	isCurrentLeaseNotice(id: string, sequence: number): boolean {
 		const record = this.records.get(id);
-		return record?.kind === "long_turn" && record.status === "awaiting_renewal" && record.lease.sequence === sequence;
+		return record?.status === "awaiting_renewal" && record.lease.sequence === sequence;
 	}
 
 	/** Observe the first actual delivery and silently cancel on entry to the eleventh model turn. */
 	beginModelTurn(getVisibleLeaseNotices: () => ReadonlyMap<string, number>): void {
 		let notices: ReadonlyMap<string, number> | undefined;
 		for (const record of this.records.values()) {
-			if (record.kind !== "long_turn" || record.status !== "awaiting_renewal") continue;
+			if (record.status !== "awaiting_renewal") continue;
 			const { lease } = record;
 			if (lease.completedTurns === LEASE_RENEWAL_TURNS) {
 				this.cancel(record.id, "lease_expired");
@@ -270,11 +276,7 @@ export class ManagedExecutionRegistry {
 	/** Debit each notified lease once after a model response and its entire tool batch finish. */
 	finishModelTurn(): void {
 		for (const record of this.records.values()) {
-			if (
-				record.kind === "long_turn" &&
-				record.status === "awaiting_renewal" &&
-				record.lease.completedTurns !== undefined
-			) {
+			if (record.status === "awaiting_renewal" && record.lease.completedTurns !== undefined) {
 				record.lease.completedTurns++;
 			}
 		}
@@ -299,10 +301,8 @@ export class ManagedExecutionRegistry {
 		if (record.status === "awaiting_renewal") throw renewalRequired(id);
 		const { promise, reject } = Promise.withResolvers<never>();
 		const requireRenewal = () => reject(renewalRequired(id));
-		if (record.kind === "long_turn") {
-			record.renewalWaiters ??= new Set();
-			record.renewalWaiters.add(requireRenewal);
-		}
+		record.renewalWaiters ??= new Set();
+		record.renewalWaiters.add(requireRenewal);
 		const timeout = setTimeout(
 			() => reject(new Error(`Managed tool execution ${id} did not complete within ${timeoutSeconds} seconds`)),
 			timeoutSeconds * 1000,
@@ -363,7 +363,7 @@ export class ManagedExecutionRegistry {
 		this.activeTaskListeners.clear();
 	}
 
-	private armLease(record: Extract<ManagedExecutionRecord, { kind: "long_turn" }>): void {
+	private armLease(record: ManagedExecutionRecord): void {
 		const { lease } = record;
 		// Debit one tick, not elapsed wall time, when the host wakes up or resumes its event loop.
 		lease.timer = setTimeout(() => {
@@ -392,7 +392,7 @@ export class ManagedExecutionRegistry {
 	}
 
 	private disarmLease(record: ManagedExecutionRecord): void {
-		if (record.kind !== "long_turn" || record.lease.timer === undefined) return;
+		if (record.lease.timer === undefined) return;
 		clearTimeout(record.lease.timer);
 		record.lease.timer = undefined;
 	}
@@ -407,7 +407,7 @@ export class ManagedExecutionRegistry {
 		return {
 			id: record.id,
 			kind: record.kind,
-			...(record.kind === "long_turn" ? { remainingSeconds: record.lease.remainingSeconds } : {}),
+			remainingSeconds: record.lease.remainingSeconds,
 			toolCallId: record.toolCallId,
 			toolName: record.toolName,
 			startedAt: record.startedAt,
