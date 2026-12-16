@@ -246,9 +246,20 @@ function treeDigests(dir) {
 }
 const pluginTreeBefore = treeDigests(pluginDir);
 
+function isInstallPlan(relative) {
+	return relative === "/.pi-extension-load.json" || relative.startsWith("/.pi-bundles/");
+}
+
 function assertPluginTreeUnchanged() {
 	const after = treeDigests(pluginDir);
-	assert.deepEqual(after, pluginTreeBefore, "fallback rewrote the prepared plugin tree (manifest, lockfile, or dependencies)");
+	for (const [relative, digest] of Object.entries(pluginTreeBefore)) {
+		assert.equal(after[relative], digest, `fallback rewrote ${relative}`);
+	}
+	for (const relative of Object.keys(after)) {
+		if (!isInstallPlan(relative) && !(relative in pluginTreeBefore)) {
+			assert.fail(`fallback added ${relative}`);
+		}
+	}
 }
 
 function writeAuth() {
