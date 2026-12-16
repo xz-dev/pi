@@ -1,3 +1,4 @@
+// vitest: isolated (this file reads module state that other files in a shared worker already changed)
 import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
