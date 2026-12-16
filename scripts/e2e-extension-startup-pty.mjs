@@ -12,7 +12,7 @@ const echoMarker = process.env.PI_E2E_ECHO ?? "zxq-echo-marker";
 const commandFile = process.env.PI_E2E_COMMAND_FILE;
 const readyText = process.env.PI_E2E_READY ?? "";
 const doneText = process.env.PI_E2E_DONE ?? readyText;
-const command = process.env.PI_E2E_COMMAND ?? "/exit";
+const command = process.env.PI_E2E_COMMAND ?? "/quit";
 const editFile = process.env.PI_E2E_EDIT_FILE;
 const editFrom = process.env.PI_E2E_EDIT_FROM;
 const editTo = process.env.PI_E2E_EDIT_TO;
@@ -98,11 +98,15 @@ if (commandFile && readyText) {
 	await waitFor(() => fileText().includes(doneText), "command missing");
 	commandMs = elapsed() - commandAt;
 }
-write("/exit\r");
-await Promise.race([
-	child.exited,
-	terminalClosure.promise,
-	new Promise((_, reject) => setTimeout(() => reject(new Error("exit timeout")), 8000)),
-]).catch(() => child.kill());
+write("/quit\r");
+let exitCode = null;
+const timedOut = await Promise.race([
+	child.exited.then((code) => {
+		exitCode = code;
+		return false;
+	}),
+	new Promise((resolve) => setTimeout(() => resolve(true), 8000)),
+]);
+if (timedOut) child.kill();
 clearTimeout(timeout);
-console.log(JSON.stringify({ firstFrameMs, echoMs, commandMs, exitMs: elapsed(), echoed: output.includes(echoMarker) }));
+console.log(JSON.stringify({ firstFrameMs, echoMs, commandMs, exitMs: elapsed(), echoed: output.includes(echoMarker), exitObserved: exitCode === 0, exitCode }));
