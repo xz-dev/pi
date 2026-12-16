@@ -78,6 +78,21 @@ function registerLongTurnForTest(harness: Harness, seconds = 1) {
 	return { id, finish, controller, registry };
 }
 
+function registerOrdinaryForTest(harness: Harness) {
+	const finish = createDeferred<ManagedExecutionOutcome>();
+	const controller = new AbortController();
+	const registry = harness.session.agent.managedExecutions;
+	const id = registry.register({
+		toolCallId: "registered-ordinary",
+		toolName: "bash",
+		arguments: {},
+		startedAt: Date.now(),
+		controller,
+		completion: finish.promise,
+	});
+	return { id, finish, controller, registry };
+}
+
 function toolResults(session: Harness["session"]) {
 	return session.messages.filter((message) => message.role === "toolResult");
 }
@@ -185,7 +200,7 @@ describe("coding-agent managed tool executions", () => {
 		expect(JSON.stringify(toolTaskResult)).not.toContain("secret-output");
 		expect(managedFromSession(harness.session).list()).toHaveLength(1);
 
-		await vi.advanceTimersByTimeAsync(600_000);
+		await vi.advanceTimersByTimeAsync(599_000);
 		expect(managedFromSession(harness.session).list()[0]?.status).toBe("running");
 		hang.finish.resolve({ text: "secret-output" });
 	});
@@ -653,11 +668,13 @@ describe("coding-agent managed tool executions", () => {
 		const hang = hangTool("hang");
 		const harness = await createHarness({ tools: [hang.tool] });
 		harnesses.push(harness);
+		const ordinary = registerOrdinaryForTest(harness);
+		ordinary.registry.renew(ordinary.id, 1);
 		const { id, finish, registry } = registerLongTurnForTest(harness);
 		const checkContext = (context: TranscriptContext) => {
-			expect(context.messages.map(getMessageText).join("\n")).not.toContain(
-				`The runtime budget for long-turn task ${id} expired.`,
-			);
+			const text = context.messages.map(getMessageText).join("\n");
+			expect(text).not.toContain(`The runtime budget for task ${ordinary.id} expired.`);
+			expect(text).not.toContain(`The runtime budget for task ${id} expired.`);
 			return fauxAssistantMessage("stale notice omitted");
 		};
 		harness.setResponses([
@@ -668,9 +685,15 @@ describe("coding-agent managed tool executions", () => {
 		const run = harness.session.prompt("Wait on a different tool");
 		await hang.started.promise;
 		await vi.advanceTimersByTimeAsync(1000);
+		expect(registry.info(ordinary.id)?.status).toBe("awaiting_renewal");
 		expect(registry.info(id)?.status).toBe("awaiting_renewal");
-		if (reaction === "renewal") registry.renew(id, 60);
-		else finish.resolve({ content: [{ type: "text", text: "done" }], details: {}, isError: false });
+		if (reaction === "renewal") {
+			registry.renew(ordinary.id, 60);
+			registry.renew(id, 60);
+		} else {
+			ordinary.finish.resolve({ content: [{ type: "text", text: "ordinary done" }], details: {}, isError: false });
+			finish.resolve({ content: [{ type: "text", text: "done" }], details: {}, isError: false });
+		}
 		hang.finish.resolve({ text: "other tool done" });
 		await expectSettled(run, "stale queued expiry does not interrupt the tool batch");
 		if (reaction === "completion") {
@@ -809,6 +832,267 @@ describe("coding-agent managed tool executions", () => {
 		disposedHang.finish.resolve({ text: "late-secret" });
 		await vi.advanceTimersByTimeAsync(0);
 		expect(disposed.getPendingResponseCount()).toBe(1);
+	});
+
+	it("starts an ordinary lease at detach, wakes once with renew or cancel, and renews it without changing kind", async () => {
+		vi.useFakeTimers();
+		const hang = hangTool("hang");
+		const harness = await createHarness({
+			tools: [hang.tool],
+			settings: { backgroundToolCalls: { hang: { detachAfterSeconds: 1 } } },
+		});
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("hang", {}, { id: "call-hang" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("detached"),
+		]);
+		const promptPromise = harness.session.prompt("run hang");
+		await hang.started.promise;
+		await vi.advanceTimersByTimeAsync(1000);
+		await expectSettled(promptPromise, "session prompt released after detach");
+		const registry = managedFromSession(harness.session);
+		const taskId = registry.list()[0]!.id;
+		expect(registry.info(taskId)).toMatchObject({ kind: "ordinary", status: "running", remainingSeconds: 600 });
+
+		await vi.advanceTimersByTimeAsync(599_000);
+		expect(registry.info(taskId)).toMatchObject({ status: "running", remainingSeconds: 1 });
+		expect(
+			harness.session.messages.some(
+				(message) => message.role === "custom" && message.customType === "long-turn-lease-expired",
+			),
+		).toBe(false);
+
+		harness.setResponses([
+			(context) => {
+				const text = context.messages
+					.filter((message) => message.role === "user")
+					.map(getMessageText)
+					.join("\n");
+				expect(text).toContain(`The runtime budget for task ${taskId} expired.`);
+				expect(text).toContain(`{"action":"renew","id":"${taskId}","running_time_sec":600}`);
+				expect(text).toContain(`{"action":"cancel","id":"${taskId}"}`);
+				expect(text).not.toMatch(/long-turn/i);
+				expect(text).not.toContain("secret-output");
+				return fauxAssistantMessage(
+					fauxToolCall(
+						"tool_task",
+						{ action: "renew", id: taskId, running_time_sec: 60 },
+						{ id: "renew-ordinary" },
+					),
+					{ stopReason: "toolUse" },
+				);
+			},
+			fauxAssistantMessage("ordinary renewal applied"),
+		]);
+		await vi.advanceTimersByTimeAsync(1000);
+		await vi.waitFor(() => expect(getMessageText(harness.session.messages.at(-1))).toBe("ordinary renewal applied"));
+		const renewed = toolResults(harness.session).find((message) => message.toolCallId === "renew-ordinary");
+		expect(renewed?.isError).toBeFalsy();
+		expect(textOf(renewed)).toBe(`Renewed task ${taskId} for 60 seconds.`);
+		expect(registry.info(taskId)).toMatchObject({
+			kind: "ordinary",
+			status: "running",
+			remainingSeconds: 60,
+		});
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(
+			harness.session.messages.filter(
+				(message) => message.role === "custom" && message.customType === "long-turn-lease-expired",
+			),
+		).toHaveLength(1);
+	});
+
+	it("steers an ordinary expiry notice into the next model request after a busy tool batch", async () => {
+		vi.useFakeTimers();
+		const hang = hangTool("hang");
+		const busy = hangTool("busy");
+		const harness = await createHarness({
+			tools: [hang.tool, busy.tool],
+			settings: { backgroundToolCalls: { hang: { detachAfterSeconds: 1 } } },
+		});
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("hang", {}, { id: "call-hang" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("detached"),
+		]);
+		const first = harness.session.prompt("run hang");
+		await hang.started.promise;
+		await vi.advanceTimersByTimeAsync(1000);
+		await expectSettled(first, "session prompt released after detach");
+		const taskId = managedFromSession(harness.session).list()[0]!.id;
+
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("busy", {}, { id: "call-busy" }), { stopReason: "toolUse" }),
+			(context) => {
+				const text = context.messages
+					.filter((message) => message.role === "user")
+					.map(getMessageText)
+					.join("\n");
+				expect(text).toContain(`The runtime budget for task ${taskId} expired.`);
+				expect(text).not.toContain("secret-output");
+				return fauxAssistantMessage("busy reminder seen");
+			},
+		]);
+		const busyTurn = harness.session.prompt("stay busy across the expiry");
+		await busy.started.promise;
+		await vi.advanceTimersByTimeAsync(600_000);
+		expect(managedFromSession(harness.session).info(taskId)?.status).toBe("awaiting_renewal");
+		expect(harness.session.agent.state.isStreaming).toBe(true);
+		busy.finish.resolve({ text: "busy-done" });
+		await busyTurn;
+		expect(getMessageText(harness.session.messages.at(-1))).toBe("busy reminder seen");
+		expect(managedFromSession(harness.session).info(taskId)?.status).toBe("awaiting_renewal");
+	});
+
+	it.for(["success", "error"] as const)(
+		"notifies completion only when an ordinary task ends with $0 before its lease",
+		async (outcomeKind) => {
+			vi.useFakeTimers();
+			const hang = hangTool("hang");
+			const harness = await createHarness({
+				tools: [hang.tool],
+				settings: { backgroundToolCalls: { hang: { detachAfterSeconds: 1 } } },
+			});
+			harnesses.push(harness);
+			harness.setResponses([
+				fauxAssistantMessage(fauxToolCall("hang", {}, { id: "call-hang" }), { stopReason: "toolUse" }),
+				fauxAssistantMessage("detached"),
+			]);
+			const promptPromise = harness.session.prompt("run hang");
+			await hang.started.promise;
+			await vi.advanceTimersByTimeAsync(1000);
+			await expectSettled(promptPromise, "session prompt released after detach");
+			const registry = managedFromSession(harness.session);
+			const taskId = registry.list()[0]!.id;
+
+			harness.setResponses([fauxAssistantMessage("completion noticed")]);
+			hang.finish.resolve(
+				outcomeKind === "error"
+					? { text: "finished-before-lease", error: true }
+					: { text: "finished-before-lease" },
+			);
+			await vi.waitFor(() => expect(getMessageText(harness.session.messages.at(-1))).toBe("completion noticed"));
+			await vi.advanceTimersByTimeAsync(600_000);
+
+			const customTypes = harness.session.messages
+				.filter((message) => message.role === "custom")
+				.map((message) => message.customType);
+			expect(customTypes).toEqual(["managed-tool-execution-completed"]);
+			expect(registry.info(taskId)).toMatchObject({
+				kind: "ordinary",
+				status: outcomeKind === "success" ? "completed" : "error",
+			});
+			expect(textOf(await registry.wait(taskId, 1))).toContain("finished-before-lease");
+		},
+	);
+
+	it("stops an ordinary task once on entering its eleventh counted turn and keeps its output", async () => {
+		vi.useFakeTimers();
+		const started = createDeferred<void>();
+		const finish = createDeferred<string>();
+		const cleanup = createDeferred<{ exitCode: number; scope: "kernel"; unconfirmed: false }>();
+		const aborted = { current: false };
+		hangCleanups.push(() => {
+			cleanup.resolve({ exitCode: 0, scope: "kernel", unconfirmed: false });
+			finish.resolve("cleanup");
+		});
+		const tool: AgentTool = {
+			name: "hang",
+			label: "hang",
+			description: "hang with native cleanup",
+			parameters: emptySchema,
+			execute: (_toolCallId, _params, signal) => {
+				started.resolve(undefined);
+				registerManagedExecutionCleanup(signal!, "call-hang", cleanup.promise);
+				return new Promise((resolve, reject) => {
+					signal?.addEventListener("abort", () => {
+						aborted.current = true;
+						cleanup.resolve({ exitCode: 143, scope: "kernel", unconfirmed: false });
+						reject(new Error("partial work"));
+					});
+					void finish.promise.then((text) => resolve({ content: [{ type: "text", text }], details: { text } }));
+				});
+			},
+		};
+		const harness = await createHarness({
+			tools: [tool],
+			settings: { backgroundToolCalls: { hang: { detachAfterSeconds: 1 } } },
+		});
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("hang", {}, { id: "call-hang" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("detached"),
+		]);
+		const promptPromise = harness.session.prompt("run hang");
+		await started.promise;
+		await vi.advanceTimersByTimeAsync(1000);
+		await expectSettled(promptPromise, "session prompt released after detach");
+		const registry = managedFromSession(harness.session);
+		const taskId = registry.list()[0]!.id;
+
+		harness.setResponses([fauxAssistantMessage("round 1")]);
+		await vi.advanceTimersByTimeAsync(600_000);
+		await vi.waitFor(() => expect(getMessageText(harness.session.messages.at(-1))).toBe("round 1"));
+		await harness.session.agent.waitForIdle();
+		await vi.advanceTimersByTimeAsync(3_600_000);
+		expect(aborted.current).toBe(false);
+
+		for (let round = 2; round <= 10; round++) {
+			harness.setResponses([fauxAssistantMessage(`round ${round}`)]);
+			await harness.session.prompt(`Continue to round ${round}`);
+			expect(aborted.current).toBe(false);
+		}
+		await vi.advanceTimersByTimeAsync(3_600_000);
+		expect(aborted.current).toBe(false);
+
+		harness.setResponses([
+			() => {
+				expect(aborted.current).toBe(true);
+				return fauxAssistantMessage("round 11");
+			},
+		]);
+		await harness.session.prompt("Actually enter round eleven");
+		await vi.advanceTimersByTimeAsync(0);
+		expect(getMessageText(harness.session.messages.at(-1))).toBe("round 11");
+		expect(
+			harness.session.messages.filter((message) => message.role === "custom").map((message) => message.customType),
+		).toEqual(["long-turn-lease-expired"]);
+		expect(registry.info(taskId)).toMatchObject({
+			kind: "ordinary",
+			completedAt: expect.any(Number),
+			cancelReason: "lease_expired",
+			cleanup: { scope: "kernel", unconfirmed: false },
+		});
+		expect(await registry.wait(taskId, 1)).toMatchObject({
+			isError: true,
+			content: [{ type: "text", text: "partial work" }],
+		});
+	});
+
+	it("does not start a lease or send a reminder for a foreground-only call", async () => {
+		vi.useFakeTimers();
+		const hang = hangTool("hang");
+		const harness = await createHarness({
+			tools: [hang.tool],
+			settings: { disabledBackgroundToolCalls: ["hang"] },
+		});
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("hang", {}, { id: "call-hang" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("foreground done"),
+		]);
+		const promptPromise = harness.session.prompt("run in the foreground");
+		await hang.started.promise;
+		await vi.advanceTimersByTimeAsync(600_000);
+		expect(managedFromSession(harness.session).list()).toEqual([]);
+		hang.finish.resolve({ text: "foreground-output" });
+		await promptPromise;
+		expect(
+			harness.session.messages.some(
+				(message) => message.role === "custom" && message.customType === "long-turn-lease-expired",
+			),
+		).toBe(false);
+		expect(harness.session.messages.at(-1)?.role).toBe("assistant");
 	});
 
 	it("does not background user ! shell or timeout === 1200; backgrounds omitted and >1200 AI shell timeouts", async () => {
@@ -1104,12 +1388,15 @@ describe("managed execution session lifecycle", () => {
 		expect(hangAbort.current).toBe(false);
 		expect(longController.signal.aborted).toBe(false);
 		expect(registry.list().map((task) => task.id)).toEqual([ordinary.id, longId]);
+		expect(registry.info(ordinary.id)).toMatchObject({ kind: "ordinary", remainingSeconds: 598 });
 		expect(registry.info(longId)?.remainingSeconds).toBe(8);
 
+		registry.renew(ordinary.id, 1);
 		await runtime.newSession();
 		await vi.advanceTimersByTimeAsync(11_000);
 		expect(hangAbort.current).toBe(true);
 		expect(longController.signal.aborted).toBe(true);
+		expect(registry.info(ordinary.id)).toBeUndefined();
 		expect(managedFromSession(runtime.session).list()).toEqual([]);
 		expect(
 			runtime.session.messages.some(
