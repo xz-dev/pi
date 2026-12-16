@@ -3304,3 +3304,29 @@ const prepareBatchProto = DefaultPackageManager.prototype as unknown as {
 };
 prepareBatchProto.updateConfiguredSources = batchSettledExtensionPrepare(prepareBatchProto.updateConfiguredSources);
 prepareBatchProto.updateGit = batchSettledExtensionPrepare(prepareBatchProto.updateGit);
+
+// Dependency refresh is added by an earlier patch. Prepare only after it returns, so a
+// package whose version did not change still picks up the new dependency bytes.
+const dependencyProto = DefaultPackageManager.prototype as unknown as {
+	updateNpmDependencies?(
+		this: DefaultPackageManager,
+		sources: Array<{ parsed: { name: string; spec: string; version?: string; pinned: boolean } }>,
+		scope: SourceScope,
+	): Promise<unknown>;
+	prepareInstalledPackage(dir: string): Promise<void>;
+	getNpmInstallPath(
+		source: { name: string; spec: string; version?: string; pinned: boolean },
+		scope: SourceScope,
+	): string;
+};
+if (dependencyProto.updateNpmDependencies) {
+	const updateDependencies = dependencyProto.updateNpmDependencies;
+	dependencyProto.updateNpmDependencies = async function (sources, scope) {
+		const host = this as unknown as typeof dependencyProto;
+		const result = await updateDependencies.call(this, sources, scope);
+		for (const entry of sources) {
+			await host.prepareInstalledPackage(host.getNpmInstallPath(entry.parsed, scope));
+		}
+		return result;
+	};
+}
