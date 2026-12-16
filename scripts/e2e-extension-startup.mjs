@@ -37,7 +37,6 @@ const env = {
 	PI_OFFLINE: "1",
 	PI_SKIP_VERSION_CHECK: "1",
 	PI_EXTENSION_LOAD_DEBUG: "1",
-	PI_STARTUP_BENCHMARK: "1",
 	TERM: "dumb",
 };
 for (const key of ["JITI_FS_CACHE", "PI_EXTENSION_LOADER", "BUN_JSC_useJIT", "BUN_RUNTIME_TRANSPILER_CACHE_PATH"]) {
@@ -120,7 +119,6 @@ function startup(label, args, extraEnv = {}, options = {}) {
 		: ["--no-extensions", "--no-process-ownership", "--offline"];
 	const result = run(label, [...prefix, ...args], {
 		env: { ...extraEnv, PI_E2E_MARKER: marker },
-		allowFailure: true,
 	});
 	let lines = [];
 	try {

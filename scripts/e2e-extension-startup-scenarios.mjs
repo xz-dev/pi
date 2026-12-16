@@ -378,8 +378,7 @@ function startConcurrent(ctx, label, args) {
 		child.once("error", reject);
 		child.once("close", (status) => {
 			const text = existsSync(marker) ? readFileSync(marker, "utf8") : "";
-			const benchmarkOnly = stderr.includes("PI_STARTUP_BENCHMARK only supports interactive mode");
-			if (status !== 0 && !benchmarkOnly) reject(new Error(`${label} status ${status}\n${stderr}`));
+			if (status !== 0) reject(new Error(`${label} status ${status}\n${stderr}`));
 			else resolvePromise({ marker: text, stderr });
 		});
 	});
