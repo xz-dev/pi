@@ -53,11 +53,11 @@ import {
 import { stripBom } from "../utils/text.ts";
 import { retryUpdateOperation, UPDATE_RETRY_DELAYS_MS } from "../utils/update-retry.ts";
 import { withBunGitIntegrityCompatibility } from "./bun-git-integrity.ts";
-import { extensionInstallRevision } from "./extensions/extension-load-plan.ts";
 import { isStdoutTakenOver } from "./output-guard.ts";
 import { type PiManifest, readPiManifest } from "./pi-manifest.ts";
 import type { PackageSource, SettingsManager } from "./settings-manager.ts";
 import { BUILTIN_PATH_PREFIX, getResourcePathKey } from "./source-info.ts";
+import { extensionInstallRevision } from "./extensions/extension-load-plan.ts";
 
 const NETWORK_TIMEOUT_MS = 10000;
 
