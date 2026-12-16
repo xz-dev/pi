@@ -6,14 +6,26 @@ import { createRequire } from "node:module";
 import { dirname, extname, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
+import { countExtensionBuild } from "./extension-startup-diagnostics.ts";
+import { EXTENSION_COMPAT_RULE_VERSION } from "./extension-startup-store.ts";
 import {
 	EXTENSION_NODE_FALLBACK_CHILD_PROCESS_MODULE,
 	EXTENSION_NODE_FALLBACK_MODULE_MODULE,
 } from "./node-fallback-transform.ts";
 
 export type PrebundleResult =
-	| { ok: true; relativePath: string; bytes: number; ms: number; warnings: string[] }
-	| { ok: false; error: string };
+	| {
+			ok: true;
+			relativePath: string;
+			absolutePath: string;
+			digest: string;
+			bytes: number;
+			ms: number;
+			warnings: string[];
+			inputs: string[];
+			ruleVersion: number;
+	  }
+	| { ok: false; error: string; transient: boolean };
 
 const BUNDLE_DIR = ".pi-bundles";
 const SOURCE_LOADER: Record<string, "ts" | "tsx" | "js" | "jsx" | "json"> = {
@@ -35,6 +47,7 @@ interface BunBuildResult {
 	success: boolean;
 	logs: Array<{ message: string }>;
 	outputs: BunBuildOutput[];
+	metafile?: { inputs?: Record<string, unknown> };
 }
 
 interface BunResolveArgs {
@@ -69,6 +82,7 @@ declare const Bun:
 				packages: "bundle";
 				conditions: string[];
 				sourcemap: "none";
+				metafile: true;
 				plugins: Array<{ name: string; setup(build: BunPluginBuilder): void }>;
 			}): Promise<BunBuildResult>;
 	  }
@@ -144,6 +158,8 @@ function rewriteModuleSpecifiers(source: string): string {
 	);
 }
 
+const bundleReads: string[] = [];
+
 function prebundlePlugin() {
 	return {
 		name: "pi-extension-prebundle",
@@ -151,6 +167,7 @@ function prebundlePlugin() {
 			// Bun does not call onResolve for node: builtins, so the specifier is rewritten here.
 			// import.meta.url stays the output file unless this plugin substitutes the source URL.
 			build.onLoad({ filter: /\.[cm]?[jt]sx?$/ }, (args) => {
+				bundleReads.push(args.path);
 				let source: string;
 				try {
 					source = readFileSync(args.path, "utf8");
@@ -191,9 +208,10 @@ function prebundlePlugin() {
 /** Bundle `entry` to a content-addressed file under `root/.pi-bundles`. */
 export async function prebundleExtensionEntry(entry: string, root: string): Promise<PrebundleResult> {
 	if (typeof Bun === "undefined" || typeof Bun.build !== "function") {
-		return { ok: false, error: "Bun.build is not available" };
+		return { ok: false, error: "Bun.build is not available", transient: true };
 	}
 	const bundleDir = join(root, BUNDLE_DIR);
+	bundleReads.length = 0;
 	mkdirSync(bundleDir, { recursive: true });
 	const pendingName = `.pending-${randomBytes(8).toString("hex")}`;
 	const started = performance.now();
@@ -208,6 +226,7 @@ export async function prebundleExtensionEntry(entry: string, root: string): Prom
 			packages: "bundle",
 			conditions: ["bun", "node", "import", "default"],
 			sourcemap: "none",
+			metafile: true,
 			plugins: [prebundlePlugin()],
 		});
 	} catch (error) {
@@ -216,26 +235,46 @@ export async function prebundleExtensionEntry(entry: string, root: string): Prom
 				? error.errors.map((item) => (item instanceof Error ? item.message : String(item))).join("; ")
 				: "";
 		const message = error instanceof Error ? error.message : String(error);
-		return { ok: false, error: details ? `${message}: ${details}` : message };
+		const errorText = details ? `${message}: ${details}` : message;
+		const transient = /ENOSPC|EIO|EACCES|EPERM|not available/i.test(errorText);
+		return { ok: false, error: errorText, transient };
 	}
+	countExtensionBuild();
 	const output = result.outputs[0];
 	if (!result.success || !output) {
 		rmSync(join(bundleDir, `${pendingName}.mjs`), { force: true });
 		const message = result.logs.map((log) => log.message).join("\n") || "Bun.build failed";
-		return { ok: false, error: message };
+		return { ok: false, error: message, transient: false };
 	}
 	const pendingPath = output.path.length > 0 ? output.path : join(bundleDir, `${pendingName}.mjs`);
 	const bytes = readFileSync(pendingPath);
-	const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 20);
-	const relativePath = `${BUNDLE_DIR}/${hash}.mjs`;
+	const digest = createHash("sha256").update(bytes).digest("hex");
+	const relativePath = `${BUNDLE_DIR}/${digest.slice(0, 20)}.mjs`;
 	const finalPath = join(root, relativePath);
 	if (pendingPath !== finalPath) renameSync(pendingPath, finalPath);
+	const inputs = new Set<string>();
+	const addInput = (input: string) => {
+		const candidates = [input, resolve(root, input), resolve(process.cwd(), input)];
+		for (const candidate of candidates) {
+			if (existsSync(candidate)) {
+				inputs.add(candidate);
+				return;
+			}
+		}
+	};
+	for (const input of bundleReads) addInput(input);
+	for (const input of Object.keys(result.metafile?.inputs ?? {})) addInput(input);
+	addInput(entry);
 	return {
 		ok: true,
 		relativePath,
+		absolutePath: finalPath,
+		digest,
 		bytes: bytes.length,
 		ms: Math.round(performance.now() - started),
 		warnings: result.logs.map((log) => log.message),
+		inputs: [...inputs],
+		ruleVersion: EXTENSION_COMPAT_RULE_VERSION,
 	};
 }
 
