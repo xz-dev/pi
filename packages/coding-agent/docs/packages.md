@@ -30,6 +30,8 @@ pi -e npm:@example/pi-tools
 
 Pi caches `-e` packages under `~/.pi/agent/tmp/extensions/` and checks them on every start and `/reload`. An npm package is reinstalled when the registry has a newer version that matches the specification. A version pinned to an exact number, such as `@1.2.3`, is not checked. A git package is fetched and reset to the remote branch or ref. A ref that is a commit hash already checked out is not fetched. If the check fails or offline mode is on, Pi loads the cached copy.
 
+After dependencies settle, Pi records a private startup decision under `~/.pi/agent/extension-startup/`. A later start, including `pi -e` and `/reload`, reuses that result while every recorded input still has the same bytes. A same-length edit is a miss even when the mtime is unchanged. `pi update` without `--extensions` does not prepare extensions. See [Extension loading](../../../docs/extension-loading.md).
+
 ## Choose a source
 
 | Source | Example | Behavior |

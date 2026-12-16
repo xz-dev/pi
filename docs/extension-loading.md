@@ -33,7 +33,25 @@ If a bundle throws after it has already started top-level evaluation, those side
 
 The install scan looks at the extension entry and its relative local imports. It does not read `node_modules`. A dependency that the scan cannot see still fails at runtime, and the loader then uses jiti for that entry.
 
-Install and update prepare an entry only after that install's dependencies have settled. An unchanged set of input bytes is not bundled again. The private decision lives under `<agent dir>/extension-startup/` and is what allows a later process to skip parsing a bundle Pi already rewrote. The package's `.pi-extension-load.json` remains a record of the choice. The same package version, commit, size, or mtime does not keep a stale file alive: the decision stores a content digest of each input, including lockfiles and absent higher-priority candidates. `pi -e` and discovered source that was never installed get the same decision on first use, stored in the agent directory rather than the source tree. A second process reuses it, including after `TMPDIR` changes. `/reload` drops factories whose files changed and keeps the exports object of an unchanged CommonJS dependency.
+Install and update prepare an entry only after that install's dependencies have settled. A package whose own version did not change is still prepared after a dependency refresh, so `pi update --extensions` does not leave the previous dependency bytes in the bundle. `pi update` with no package target does not prepare extensions. An unchanged set of input bytes is not bundled again.
+
+## Startup decisions
+
+The private decision is `<agent dir>/extension-startup/v2/entries/<sha256>`. Format is 2. It is valid only for this Pi version, Bun, platform, architecture, and rewrite rule. The package's `.pi-extension-load.json` is a hint from install: a later process may try that bundle path when no fresh private decision exists, and `hit` stays false until the private decision verifies. A forged flag inside the package does not register the fast path.
+
+Each input is a content digest plus realpath. Absent higher-priority candidates (a missing `x.ts` when `x.js` won) and missing lockfiles are recorded too. Same length and a restored mtime are a miss. Freshness reads those known paths only. It does not list the package tree. A second process, another `TMPDIR`, and `/reload` share the decision. `/reload` drops factories whose files changed and keeps the exports object of an unchanged CommonJS dependency. `pi remove` drops the package from settings, so the next start does not load it from the decision.
+
+`pi -e` accepts a file, a directory, several paths, a symlink to a path already named, and a temporary npm or git source. Those runs use `packagePlan: "skip"` and write bundles under the agent directory, not into the source tree. A read-only source still loads. A read-only or corrupt decision, a leftover staging file, or a lock left by an interrupted publish does not block a reader of a complete decision; a corrupt decision is rebuilt. Two processes preparing the same new entry publish one generation and do not clobber a newer one.
+
+`PI_EXTENSION_LOAD_DEBUG=1` prints one line per entry:
+
+```text
+pi: extension-load <choice> <entry> <reason> planned= actual= hit= compatParses= builds= jitiTransforms= fallbacks= verifyFiles= verifyBytes= verifyMs= dirEnums= roundFiles= roundBytes= roundDirEnums=
+```
+
+Counts are the work since the previous line, taken after the import. The same records are `globalThis.__piExtensionLoad` and `__piExtensionLoadLog`. Missing fields are a failed record, not zeros.
+
+The JavaScriptCore JIT stays on unless the process sets `BUN_JSC_useJIT=0`. JIT machine code is not a portable cache. The bytecode disk cache, `BUN_RUNTIME_TRANSPILER_CACHE_PATH`, jiti's `<agent dir>/jiti-fs-cache/v1`, and the native rewrite cache are separate. The rewrite cache stores the final ESM and CommonJS text, including a file that needed no rewrite, and it is not jiti's filesystem cache.
 
 ## jiti cache
 
