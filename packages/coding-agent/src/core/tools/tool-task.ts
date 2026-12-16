@@ -56,7 +56,7 @@ export function createToolTaskTool(managedExecutions: {
 		name: "tool_task",
 		label: "tool_task",
 		description:
-			"List, inspect, wait for, renew, or cancel managed background tool executions. list optionally accepts status: running, including tasks awaiting renewal or still stopping. info/cancel require id; cancel waits for cleanup if the task has a native owner, otherwise only requests cancellation. wait also requires timeoutSeconds; renew also requires running_time_sec (1–3600 seconds) and applies only to long_turn tasks.",
+			"List, inspect, wait for, renew, or cancel managed background tool executions. list optionally accepts status: running, including tasks awaiting renewal or still stopping. info/cancel require id; cancel waits for cleanup if the task has a native owner, otherwise only requests cancellation. wait also requires timeoutSeconds; renew also requires running_time_sec (1–3600 seconds).",
 		parameters: toolTaskSchema,
 		executionMode: "sequential",
 		async execute(_toolCallId, input: Static<typeof toolTaskSchema>) {
@@ -97,9 +97,7 @@ export function createToolTaskTool(managedExecutions: {
 					}
 					const task = managedExecutions.renew(id, input.running_time_sec);
 					return {
-						content: [
-							{ type: "text", text: `Renewed long_turn task ${id} for ${input.running_time_sec} seconds.` },
-						],
+						content: [{ type: "text", text: `Renewed task ${id} for ${input.running_time_sec} seconds.` }],
 						details: { task },
 					};
 				}
