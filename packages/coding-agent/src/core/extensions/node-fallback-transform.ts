@@ -1,6 +1,7 @@
 /** Babel rewrite that directs explicit child_process imports in transformed extension code to the scoped binding. */
 
 import type { Jiti } from "jiti";
+import { countJitiTransform } from "./extension-startup-diagnostics.ts";
 import { extensionNodeFallbackChildProcess } from "./node-fallback-child-process.ts";
 import { extensionNodeFallbackModule } from "./node-fallback-module.ts";
 
@@ -66,6 +67,17 @@ function rewriteChildProcessSpecifier() {
 	};
 }
 
+/** Counts one jiti transform. A filesystem-cache hit does not construct this visitor. */
+function countExtensionJitiTransform() {
+	return {
+		visitor: {
+			Program() {
+				countJitiTransform();
+			},
+		},
+	};
+}
+
 /** Retain the original module text except for actual imports of the scoped process binding. */
 export function nativeExtensionModuleSource(jiti: Jiti, filename: string, source: string): string {
 	const ranges: Array<{ start: number; end: number; replacement: string }> = [];
@@ -99,11 +111,13 @@ export function nativeExtensionModuleSource(jiti: Jiti, filename: string, source
 
 /** jiti options fragment plus the virtual module object for one extension loader. */
 export function extensionNodeFallbackLoaderOptions(): {
-	transformOptions: { babel: { plugins: [typeof rewriteChildProcessSpecifier] } };
+	transformOptions: {
+		babel: { plugins: [typeof rewriteChildProcessSpecifier, typeof countExtensionJitiTransform] };
+	};
 	virtualModule: Record<string, unknown>;
 } {
 	return {
-		transformOptions: { babel: { plugins: [rewriteChildProcessSpecifier] } },
+		transformOptions: { babel: { plugins: [rewriteChildProcessSpecifier, countExtensionJitiTransform] } },
 		virtualModule: {
 			[EXTENSION_NODE_FALLBACK_CHILD_PROCESS_MODULE]: extensionNodeFallbackChildProcess,
 			[EXTENSION_NODE_FALLBACK_MODULE_MODULE]: extensionNodeFallbackModule,

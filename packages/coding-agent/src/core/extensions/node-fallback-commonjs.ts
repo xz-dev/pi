@@ -1,11 +1,13 @@
 /** CommonJS evaluation for the extension Node fallback, with Node's live `module.exports`. */
 
+import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { builtinModules, createRequire } from "node:module";
 import { dirname, extname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import type { Jiti } from "jiti";
+import { cachedNativeModuleSource } from "./extension-compat-cache.ts";
 import { extensionNodeFallbackChildProcess } from "./node-fallback-child-process.ts";
 import { extensionNodeFallbackModule } from "./node-fallback-module.ts";
 import {
@@ -16,11 +18,44 @@ import {
 
 interface CommonJsRecord {
 	module: { exports: unknown };
+	filename: string;
+	digest: string;
 }
 
 const FILE_EXTENSIONS = [".js", ".json", ".node"];
 const builtins = new Set(builtinModules);
 const records = new Map<string, CommonJsRecord>();
+const dependencies = new Map<string, Set<string>>();
+
+function contentDigest(filename: string): string | undefined {
+	try {
+		return createHash("sha256").update(readFileSync(filename)).digest("hex");
+	} catch {
+		return undefined;
+	}
+}
+
+/** Drop records whose bytes changed, and records that imported them. Unchanged modules keep their exports object. */
+export function invalidateChangedCommonJsRecords(): void {
+	const changed = new Set<string>();
+	for (const [key, record] of records) {
+		if (contentDigest(record.filename) !== record.digest) changed.add(key);
+	}
+	let grew = true;
+	while (grew) {
+		grew = false;
+		for (const [parent, children] of dependencies) {
+			if (changed.has(parent)) continue;
+			for (const child of children) {
+				if (!changed.has(child)) continue;
+				changed.add(parent);
+				grew = true;
+				break;
+			}
+		}
+	}
+	for (const key of changed) records.delete(key);
+}
 
 /**
  * One cache key for every spelling of a file. Windows paths that differ by slash direction or
@@ -113,11 +148,7 @@ function resolveRequest(parent: string, specifier: string): string {
 function prepareSource(source: string, filename: string, jiti: Jiti): string {
 	if (source.charCodeAt(0) === 0xfeff) source = source.slice(1);
 	if (source.startsWith("#!")) source = source.replace(/^#!.*/, "//");
-	// The same heuristic as the ESM loader: only pay for a parse when a specifier might need rewriting.
-	if (source.includes("child_process") || source.includes("module") || source.includes("\\")) {
-		return nativeExtensionModuleSource(jiti, filename, source);
-	}
-	return source;
+	return cachedNativeModuleSource("cjs", filename, source, () => nativeExtensionModuleSource(jiti, filename, source));
 }
 
 function requireFrom(parent: string, specifier: string, jiti: Jiti): unknown {
@@ -126,6 +157,11 @@ function requireFrom(parent: string, specifier: string, jiti: Jiti): unknown {
 	if (isBuiltin(specifier)) return createRequire(parent)(specifier);
 	if (specifier.startsWith(".") || isAbsolute(specifier) || specifier.startsWith("file:")) {
 		const resolved = resolveRequest(parent, specifier);
+		const parentKey = cacheKey(parent);
+		const childKey = cacheKey(resolved);
+		const children = dependencies.get(parentKey) ?? new Set<string>();
+		children.add(childKey);
+		dependencies.set(parentKey, children);
 		const extension = extname(resolved).toLowerCase();
 		if (extension === ".json") return loadJson(resolved);
 		if (extension === ".node" || extension === ".mjs") return createRequire(parent)(resolved);
@@ -139,7 +175,11 @@ function loadJson(filename: string): unknown {
 	const existing = records.get(key);
 	if (existing) return existing.module.exports;
 	const value = JSON.parse(readFileSync(filename, "utf8")) as unknown;
-	records.set(key, { module: { exports: value } });
+	records.set(key, {
+		module: { exports: value },
+		filename,
+		digest: contentDigest(filename) ?? "",
+	});
 	return value;
 }
 
@@ -164,10 +204,15 @@ export function loadFallbackCommonJS(filename: string, jiti: Jiti): unknown {
 	const existing = records.get(key);
 	if (existing) return existing.module.exports;
 	const canonical = realpathSync(filename.startsWith("file:") ? fileURLToPath(filename) : filename);
-	const record: CommonJsRecord = { module: { exports: {} } };
+	const sourceText = readFileSync(canonical, "utf8");
+	const record: CommonJsRecord = {
+		module: { exports: {} },
+		filename: canonical,
+		digest: createHash("sha256").update(sourceText).digest("hex"),
+	};
 	records.set(key, record);
 	try {
-		const source = prepareSource(readFileSync(canonical, "utf8"), canonical, jiti);
+		const source = prepareSource(sourceText, canonical, jiti);
 		// biome-ignore lint/style/useTemplate: the file text is data; a template literal would interpret ${} inside it
 		const wrapped = "(function (exports, require, module, __filename, __dirname) { " + source + "\n})";
 		const compiled = vm.runInThisContext(wrapped, { filename: canonical }) as (

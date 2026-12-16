@@ -19,6 +19,7 @@ import {
 	AUTO_FALLBACK_WINDOW_MS,
 	appendToolchainDebugLog,
 	autoFallbackCacheKey,
+	autoFallbackIdentity,
 	autoSupervisorSource,
 	BUN_INCOMPATIBILITY_SIGNATURES,
 	cacheEntryUsable,
@@ -29,7 +30,6 @@ import {
 	MANAGED_NODE_VERSION,
 	managedNodeBinary,
 	managedNodePackage,
-	packageJsonMtime,
 	recordActiveSnapshot,
 	restoreProjectSnapshot,
 	stderrMatchesBunIncompatibility,
@@ -101,13 +101,18 @@ describe("extension node toolchain auto fallback", () => {
 		const root = tempDir();
 		writeFileSync(join(root, "package.json"), "{}\n");
 		writeFileSync(join(root, "run.js"), "console.log(1)\n");
-		expect(autoFallbackCacheKey("node", ["run.js"], root)).toBe(`node:${root}`);
+		expect(autoFallbackCacheKey("node", ["run.js"], root)).toBe(`node:${join(root, "run.js")}`);
+		expect(autoFallbackCacheKey("node", ["other.js"], root)).not.toBe(autoFallbackCacheKey("node", ["run.js"], root));
 		expect(autoFallbackCacheKey("node", ["-e", "1"], root)).toBeUndefined();
-		expect(autoFallbackCacheKey("npm", ["install"], root)).toBe(`npm:${root}`);
+		expect(autoFallbackCacheKey("npm", ["install"], root)).toBe(`npm:${root}:install`);
 		const cache = join(root, "cache.json");
-		writeAutoCache(cache, `npm:${root}`, { mtimeMs: 5, runtime: "system" });
-		expect(cacheEntryUsable({ mtimeMs: 5, runtime: "system" }, 5)).toBe(true);
-		expect(cacheEntryUsable({ mtimeMs: 5, runtime: "system" }, 6)).toBe(false);
+		const identity = autoFallbackIdentity("npm", ["install"], root, undefined);
+		writeAutoCache(cache, `npm:${root}:install`, { identity, runtime: "system" });
+		expect(cacheEntryUsable({ identity, runtime: "system" }, identity)).toBe(true);
+		writeFileSync(join(root, "package.json"), '{"name":"changed"}\n');
+		expect(
+			cacheEntryUsable({ identity, runtime: "system" }, autoFallbackIdentity("npm", ["install"], root, undefined)),
+		).toBe(false);
 	});
 
 	it("restores symlinks, manual edits, deleted files, and removes files Bun added", () => {
@@ -224,7 +229,10 @@ exit 0
 		mkdirSync(bin);
 		writeFileSync(join(project, "package.json"), '{"name":"app"}\n');
 		const cache = join(root, "cache.json");
-		writeAutoCache(cache, `npm:${project}`, { mtimeMs: packageJsonMtime(project) ?? 0, runtime: "system" });
+		writeAutoCache(cache, autoFallbackCacheKey("npm", ["install"], project) ?? "", {
+			identity: autoFallbackIdentity("npm", ["install"], project, join(bin, "node")),
+			runtime: "system",
+		});
 		const bundled = join(root, "bundled.sh");
 		writeFileSync(bundled, "#!/bin/sh\necho bun-ran >&2\nexit 2\n");
 		chmodSync(bundled, 0o755);
@@ -264,7 +272,10 @@ exit 0
 			mkdirSync(bin);
 			writeFileSync(join(project, "package.json"), '{"name":"app"}\n');
 			const cache = join(root, "cache.json");
-			writeAutoCache(cache, `npm:${project}`, { mtimeMs: packageJsonMtime(project) ?? 0, runtime: "system" });
+			writeAutoCache(cache, autoFallbackCacheKey("npm", ["install"], project) ?? "", {
+				identity: autoFallbackIdentity("npm", ["install"], project, join(bin, "node")),
+				runtime: "system",
+			});
 			const pidFile = join(root, "npm.pid");
 			writeFileSync(join(bin, "node"), "#!/bin/sh\nexit 0\n");
 			writeFileSync(join(bin, "npm"), `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 30\n`);
