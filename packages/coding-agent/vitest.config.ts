@@ -17,6 +17,7 @@ export const shared = mergeConfig(
 			// Absolute: one focused test runs this config from the repo root, where a
 			// relative ./test/ path is not packages/coding-agent/test.
 			globalSetup: [fileURLToPath(new URL("./test/session-lock-setup.ts", import.meta.url))],
+			setupFiles: [fileURLToPath(new URL("./test/reset-process-ownership.ts", import.meta.url))],
 			globals: true,
 			environment: "node",
 			testTimeout: 30000,
