@@ -34,22 +34,6 @@ import {
 } from "../source-info.ts";
 import { time } from "../timings.ts";
 import type { ModelRouteRequest, VirtualModelDefinition } from "../virtual-models.ts";
-import {
-	attributeExtensionNodeFallbackEntry,
-	installExtensionNodeFallbackBunPlugin,
-} from "./node-fallback-bun-plugin.ts";
-import {
-	bindExtensionNodeFallbackCallback,
-	type ExtensionNodeFallbackOwner,
-	type ExtensionNodeFallbackPolicy,
-	extensionNodeFallbackExclusions,
-	normalizeExtensionNodeFallbackPolicy,
-	registerExtensionNodeFallbackOwner,
-	registeredExtensionNodeFallbackAllowed,
-	runWithExtensionNodeFallbackOwner,
-	setExtensionNodeFallbackExclusions,
-} from "./node-fallback-owner.ts";
-import { extensionNodeFallbackLoaderOptions } from "./node-fallback-transform.ts";
 import type {
 	EntryRenderer,
 	Extension,
@@ -68,9 +52,25 @@ import type {
 	ToolDefinition,
 	ToolNamespace,
 	ToolRendererResolver,
-	ToolRenderers,
 	UsageRecord,
 } from "./types.ts";
+import {
+	attributeExtensionNodeFallbackEntry,
+	installExtensionNodeFallbackBunPlugin,
+} from "./node-fallback-bun-plugin.ts";
+import type { ToolRenderers } from "./types.ts";
+import {
+	bindExtensionNodeFallbackCallback,
+	type ExtensionNodeFallbackOwner,
+	type ExtensionNodeFallbackPolicy,
+	extensionNodeFallbackExclusions,
+	normalizeExtensionNodeFallbackPolicy,
+	registerExtensionNodeFallbackOwner,
+	registeredExtensionNodeFallbackAllowed,
+	runWithExtensionNodeFallbackOwner,
+	setExtensionNodeFallbackExclusions,
+} from "./node-fallback-owner.ts";
+import { extensionNodeFallbackLoaderOptions } from "./node-fallback-transform.ts";
 
 const require = createRequire(import.meta.url);
 
