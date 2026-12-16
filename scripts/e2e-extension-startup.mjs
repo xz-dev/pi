@@ -2,9 +2,8 @@
 /** Release-binary acceptance for extension startup. Not a substitute for the owner's 34-extension sample. */
 
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createServer } from "node:http";
 import {
 	existsSync,
 	statSync,
@@ -19,6 +18,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadLines, median, withinRelativeLimit } from "./lib/extension-startup-evidence.mjs";
+import { runStartupScenarios } from "./e2e-extension-startup-scenarios.mjs";
 
 const [entryArg, receiptArg, suiteArg] = process.argv.slice(2);
 assert.ok(entryArg && receiptArg, "Usage: e2e-extension-startup.mjs <pi> <fresh-evidence-dir> [full|host]");
@@ -112,14 +112,23 @@ function writeMix(dir) {
 	writeFileSync(join(dir, "b.ts"), largeBody());
 }
 
-function startup(label, args, extraEnv = {}) {
+function startup(label, args, extraEnv = {}, options = {}) {
 	const marker = join(root, `${label}.mark`);
 	rmSync(marker, { force: true });
-	const result = run(label, ["--no-extensions", "--no-process-ownership", "--offline", ...args], {
+	const prefix = options.managed
+		? ["--no-process-ownership", "--offline"]
+		: ["--no-extensions", "--no-process-ownership", "--offline"];
+	const result = run(label, [...prefix, ...args], {
 		env: { ...extraEnv, PI_E2E_MARKER: marker },
 		allowFailure: true,
 	});
-	return { result, marker: existsSync(marker) ? readFileSync(marker, "utf8") : "", lines: loads(result) };
+	let lines = [];
+	try {
+		lines = loads(result);
+	} catch (error) {
+		if (!options.allowEmpty) throw error;
+	}
+	return { result, marker: existsSync(marker) ? readFileSync(marker, "utf8") : "", lines };
 }
 
 function bundleLine(lines) {
@@ -134,6 +143,14 @@ function assertFastBundle(line, label) {
 	assert.equal(line.builds, 0, `${label} rebuilt`);
 	assert.equal(line.fallbacks, 0, `${label} fell back`);
 	assert.equal(line.planned, "bundle", label);
+}
+
+if (process.env.E2E_ONLY === "scenarios") {
+	await runStartupScenarios({ run, startup, root, receipt, save, entry, env, bundleLine, assertFastBundle });
+	receipt.complete = true;
+	save();
+	console.log("extension startup scenarios ok");
+	process.exit(0);
 }
 
 const mix = join(root, "mix");
@@ -208,6 +225,7 @@ if (suite === "full") {
 	assert.match(edited.marker, /v2:two/);
 	receipt.e7 = { emptyBytes, fatBytes, fatEnums };
 	save();
+	await runStartupScenarios({ run, startup, root, receipt, save, entry, env, bundleLine, assertFastBundle });
 }
 
 receipt.complete = true;
