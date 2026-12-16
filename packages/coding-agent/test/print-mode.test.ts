@@ -1,3 +1,4 @@
+// vitest: isolated (this file reads module state that other files in a shared worker already changed)
 import type { AssistantMessage, ImageContent } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionShutdownEvent } from "../src/index.ts";
