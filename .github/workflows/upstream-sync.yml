@@ -542,6 +542,10 @@ jobs:
             linux-x64-gnu-modern \
             "$version" \
             "$release_dir/linux-x64-gnu-modern-smoke.json"
+          node scripts/e2e-extension-startup.mjs \
+            "$executable" \
+            "$release_dir/extension-startup-evidence" \
+            full
 
       # Temporary soft gate: current upstream transitive advisories (brace-expansion,
       # undici) fail --audit-level=moderate and would block every main rebuild.
