@@ -53,7 +53,7 @@ Features:
 - [Self-update and mirrors](docs/updating.md) (`pi update --self`, `--mirror`)
 - [Update retries](docs/updating.md#automatic-retries) with 3, 6 and 12 second waits
 - [Verified downloads](docs/updating.md#verification-backups-and-managed-installs) (Sigstore signatures)
-- [Prebundled extensions](docs/extension-loading.md): `pi install` and `pi update` record a load plan and, in the compiled binary, a `Bun.build` bundle. A missing bundle, a bundle that throws, or an install whose revision (commit or version, plus lockfile digests) no longer matches the plan, loads through jiti
+- [Prebundled extensions](docs/extension-loading.md): `pi install` and `pi update` prepare each entry after dependencies settle. A later process reuses that decision, including `pi -e`, when the input bytes still match. A missing bundle, a bundle that throws, or an input that changed loads through jiti
 - [Install and run extensions without preinstalling Node.js or npm](docs/extension-node-fallback.md)
 - [Codemode in the standalone binary](docs/codemode-standalone.md): the worker is embedded, and every release target checks a script result with no source tree
 - [Distribution packages](docs/downstream-changes.md#distribution-defaults) stay off until personal settings set `enableBuiltinPackages` to `true`
