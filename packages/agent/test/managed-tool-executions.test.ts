@@ -194,7 +194,7 @@ function registerExecutionInput() {
 	};
 }
 
-describe("long-turn managed records", () => {
+describe("managed execution leases", () => {
 	afterEach(() => {
 		vi.useRealTimers();
 	});
@@ -217,25 +217,149 @@ describe("long-turn managed records", () => {
 		input.finish.resolve(outcome);
 		expect(await registry.wait(id, 1)).toBe(outcome);
 		expect(registry.info(id)?.status).toBe("completed");
-		expect(() => registry.renew(id, 90)).toThrow("not a renewable long-turn task");
+		expect(() => registry.renew(id, 90)).toThrow("not a renewable task");
 	});
 
-	it("rejects renewal for ordinary, unknown and cancelled tasks and preserves the first cancellation reason", async () => {
+	it("gives an ordinary task a 600-second awake-time lease and renews it without changing kind or id", async () => {
+		vi.useFakeTimers();
 		const registry = new ManagedExecutionRegistry();
-		const ordinaryId = registry.register(registerExecutionInput().registration);
+		const notify = vi.fn();
+		registry.setLeaseExpirationHandler(notify);
+		const input = registerExecutionInput();
+		const id = registry.register(input.registration);
+		expect(registry.info(id)).toMatchObject({ id, kind: "ordinary", remainingSeconds: 600 });
+		vi.advanceTimersByTime(420_000);
+		vi.setSystemTime(Date.now() + 8 * 60 * 60 * 1000);
+		expect(registry.info(id)?.remainingSeconds).toBe(180);
+		expect(notify).not.toHaveBeenCalled();
+
+		expect(registry.renew(id, 90)).toMatchObject({
+			id,
+			kind: "ordinary",
+			status: "running",
+			remainingSeconds: 90,
+		});
+		expect(registry.list()).toHaveLength(1);
+		expect(vi.getTimerCount()).toBe(1);
+		await vi.advanceTimersByTimeAsync(90_000);
+		expect(notify).toHaveBeenCalledExactlyOnceWith({ id, toolName: "bash", leaseSequence: 2 });
+		expect(registry.info(id)).toMatchObject({
+			kind: "ordinary",
+			status: "awaiting_renewal",
+			remainingSeconds: 0,
+		});
+		expect(registry.getActiveTaskCounts()).toEqual({ ordinaryTasks: 1, longTurnTasks: 0 });
+		expect(input.controller.signal.aborted).toBe(false);
+		input.finish.resolve({ content: [], details: {}, isError: false });
+		await input.finish.promise;
+		expect(registry.info(id)?.kind).toBe("ordinary");
+		expect(vi.getTimerCount()).toBe(0);
+		registry.dispose();
+	});
+
+	it("rejects renewal for unknown, cancelled and ended tasks and preserves the first cancellation reason", async () => {
+		const registry = new ManagedExecutionRegistry();
+		const ordinary = registerExecutionInput();
+		const ordinaryId = registry.register(ordinary.registration);
 		const input = registerExecutionInput();
 		const longId = registry.registerLongTurn(input.registration);
 		expect(registry.info(ordinaryId)).toMatchObject({ kind: "ordinary" });
-		expect(() => registry.renew(ordinaryId, 60)).toThrow("not a renewable long-turn task");
+		expect(registry.info(longId)).toMatchObject({ kind: "long_turn" });
 		expect(() => registry.renew("missing", 60)).toThrow("Unknown managed tool execution");
+		for (const seconds of [0, 3601, 1.5, Infinity, NaN]) {
+			expect(() => registry.renew(ordinaryId, seconds)).toThrow("integer");
+			expect(() => registry.renew(longId, seconds)).toThrow("integer");
+		}
+		expect(registry.info(ordinaryId)?.remainingSeconds).toBe(600);
 
 		expect(registry.cancel(longId, "lease_expired").disposition).toBe("requested");
+		expect(registry.cancel(ordinaryId, "lease_expired").disposition).toBe("requested");
 		expect(registry.cancel(longId).disposition).toBe("already_requested");
 		expect(input.controller.signal.aborted).toBe(true);
-		expect(() => registry.renew(longId, 60)).toThrow("not a renewable long-turn task");
+		expect(ordinary.controller.signal.aborted).toBe(true);
+		expect(() => registry.renew(longId, 60)).toThrow("not a renewable task");
+		expect(() => registry.renew(ordinaryId, 60)).toThrow("not a renewable task");
 		input.finish.resolve({ content: [], details: {}, isError: true });
 		await registry.wait(longId, 1);
 		expect(registry.info(longId)).toMatchObject({ status: "error", cancelReason: "lease_expired" });
+		expect(() => registry.renew(longId, 60)).toThrow("not a renewable task");
+		registry.dispose();
+	});
+
+	it("releases a wait at expiry for an ordinary task and drops only the superseded lease notice", async () => {
+		vi.useFakeTimers();
+		const registry = new ManagedExecutionRegistry();
+		const notify = vi.fn();
+		registry.setLeaseExpirationHandler(notify);
+		const id = registry.register(registerExecutionInput().registration);
+		const waitOutcome = registry.wait(id, 900).then(
+			() => "resolved",
+			(error: Error) => error.message,
+		);
+
+		await vi.advanceTimersByTimeAsync(600_000);
+		expect(notify).toHaveBeenCalledExactlyOnceWith({ id, toolName: "bash", leaseSequence: 1 });
+		expect(await waitOutcome).toContain("requires immediate renewal or cancellation");
+		expect(registry.isCurrentLeaseNotice(id, 1)).toBe(true);
+
+		registry.renew(id, 60);
+		expect(registry.isCurrentLeaseNotice(id, 1)).toBe(false);
+		expect(registry.info(id)).toMatchObject({ kind: "ordinary", status: "running", remainingSeconds: 60 });
+		registry.dispose();
+	});
+
+	it("counts delivered notices per ordinary task lease and stops once on entering turn eleven", async () => {
+		vi.useFakeTimers();
+		const registry = new ManagedExecutionRegistry();
+		const completed = vi.fn();
+		registry.setCompletionHandler(completed);
+		const notify = vi.fn();
+		registry.setLeaseExpirationHandler(notify);
+		const cancel = vi.spyOn(registry, "cancel");
+		const first = registerExecutionInput();
+		const second = registerExecutionInput();
+		const firstId = registry.register(first.registration);
+		registry.renew(firstId, 1);
+		const secondId = registry.registerLongTurn(second.registration, 1);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(notify.mock.calls.map(([notice]) => notice.id).sort()).toEqual([firstId, secondId].sort());
+		expect(registry.info(firstId)?.status).toBe("awaiting_renewal");
+		expect(registry.info(secondId)?.status).toBe("awaiting_renewal");
+
+		// Idle, a list, and a request that never shows the notice are not a delivered round.
+		registry.beginModelTurn(() => new Map());
+		registry.finishModelTurn();
+		expect(registry.info(firstId)?.status).toBe("awaiting_renewal");
+
+		const visible = new Map([
+			[firstId, 2],
+			[secondId, 1],
+		]);
+		for (let round = 1; round <= 10; round++) {
+			registry.beginModelTurn(() => visible);
+			registry.finishModelTurn();
+		}
+		expect(cancel).not.toHaveBeenCalled();
+		expect(registry.renew(secondId, 60).status).toBe("running");
+
+		registry.beginModelTurn(() => visible);
+		expect(cancel).toHaveBeenCalledExactlyOnceWith(firstId, "lease_expired");
+		registry.beginModelTurn(() => visible);
+		expect(cancel).toHaveBeenCalledTimes(1);
+		expect(registry.info(firstId)).toMatchObject({ kind: "ordinary", status: "cancel_requested" });
+		expect(first.controller.signal.aborted).toBe(true);
+		expect(second.controller.signal.aborted).toBe(false);
+
+		const outcome: ManagedExecutionOutcome = {
+			content: [{ type: "text", text: "retained" }],
+			details: {},
+			isError: true,
+		};
+		first.finish.resolve(outcome);
+		expect(await registry.wait(firstId, 1)).toBe(outcome);
+		expect(completed).not.toHaveBeenCalled();
+		expect(registry.info(firstId)).toMatchObject({ status: "error", cancelReason: "lease_expired" });
+		registry.dispose();
 	});
 
 	it("does not borrow a nested tool's native cleanup evidence", async () => {
