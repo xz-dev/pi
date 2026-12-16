@@ -77,6 +77,14 @@ ownership 开启时，pi SHALL 在每次 tool call 执行期间建立进程所�
 - **WHEN** 一个 tool call 的作用域内又建立内层作用域（嵌套 tool call）
 - **THEN** 内层 spawn 归属内层 provenance；内层结束后外层继续接管外层 spawn；外层取消时其覆盖的任务同样被清理
 
+### Requirement: 旧 ownership 入口保留兼容
+
+`ShellOwnershipOptions`、`BashToolOptions.ownership`、`PowerShellToolOptions.ownership` SHALL 继续存在并可被调用；传入 `ownership.enabled` 时 SHALL 通过同一 host scope 机制执行（不得恢复第二套并行归属机制）。`ownership.procwardBinary` SHALL 作为该次作用域的显式 helper 覆盖。`ownership.purpose` 无 provenance 时 MAY 不再用于 registry 的 purpose 字段。
+
+#### Scenario: 旧入口仍可接管子进程
+- **WHEN** 调用方用旧的 `createLocalBashOperations({ ownership: { enabled: true, registry, procwardBinary } })` 执行命令
+- **THEN** 该调用经 host scope 启动受管进程并登记 provenance，行为与新入口一致
+
 ### Requirement: 测试分层与探针
 
 协议 peer 测试 SHALL 只覆盖宿主接缝、provenance、嵌套、延时与同步归属及协议时序；真实 procward helper 测试 SHALL 覆盖真实进程树清理（abort、timeout、会话退出、孙进程）。原生清理 MUST NOT 仅由测试自写的协议 peer 证明。dist 目录下的临时 shim MUST NOT 提交。
