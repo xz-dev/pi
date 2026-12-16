@@ -1,3 +1,4 @@
+// vitest: isolated (this file relies on module-level shutdown state no other file has set)
 import { afterEach, expect, test, vi } from "vitest";
 import type { observeOwnerLoss } from "../src/utils/managed-child.ts";
 import { exitOnRepeatedShutdownSignal, ownCliProcess, prepareProcessShutdown } from "../src/utils/procward.ts";
