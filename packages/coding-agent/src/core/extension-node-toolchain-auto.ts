@@ -1,6 +1,6 @@
 // Auto mode for the extension Node toolchain: when to rerun a fast Bun failure on a real Node.
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
 	accessSync,
 	appendFileSync,
@@ -250,13 +250,53 @@ export function autoFallbackCacheKey(command: string, argv: readonly string[], c
 		} catch {
 			// The script may not exist yet. Key the path we would have run.
 		}
-		return `node:${packageRootOf(dirname(real))}`;
+		return `node:${real}`;
 	}
-	return `${command}:${packageRootOf(cwd)}`;
+	return `${command}:${packageRootOf(cwd)}:${argv.join("\0")}`;
+}
+
+const AUTO_LOCKFILES = ["bun.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock"] as const;
+
+function digestFile(filename: string): string {
+	try {
+		return createHash("sha256").update(readFileSync(filename)).digest("hex");
+	} catch {
+		return "";
+	}
+}
+
+/** Content identity for one auto decision: script, manifest, locks, and the Node binary. Not an mtime. */
+export function autoFallbackIdentity(
+	command: string,
+	argv: readonly string[],
+	cwd: string,
+	nodeBinary: string | undefined,
+): string {
+	const script = command === "node" ? nodeScriptArg(argv) : undefined;
+	const scriptPath = script ? resolve(cwd, script) : undefined;
+	const root = packageRootOf(scriptPath ? dirname(scriptPath) : cwd);
+	const parts = [
+		scriptPath ? `script:${digestFile(scriptPath)}` : `argv:${argv.join("\0")}`,
+		`manifest:${digestFile(join(root, "package.json"))}`,
+	];
+	for (const name of AUTO_LOCKFILES) {
+		const digest = digestFile(join(root, name));
+		if (digest) parts.push(`${name}:${digest}`);
+	}
+	let nodePath = nodeBinary ?? "";
+	if (nodePath) {
+		try {
+			nodePath = realpathSync(nodePath);
+		} catch {
+			// Keep the path we were given when the binary is not on disk yet.
+		}
+	}
+	parts.push(`node:${nodePath}`);
+	return createHash("sha256").update(parts.join("\n")).digest("hex");
 }
 
 export interface AutoCacheEntry {
-	mtimeMs: number;
+	identity: string;
 	runtime: string;
 }
 
@@ -275,12 +315,12 @@ export function writeAutoCache(file: string, key: string, entry: AutoCacheEntry)
 	const entries = readAutoCache(file);
 	entries[key] = entry;
 	mkdirSync(dirname(file), { recursive: true });
-	writeFileSync(file, `${JSON.stringify({ version: 1, entries }, null, 2)}\n`);
+	writeFileSync(file, `${JSON.stringify({ version: 2, entries }, null, 2)}\n`);
 }
 
-/** Drop cache entries whose recorded mtime no longer matches the tree. */
-export function cacheEntryUsable(entry: AutoCacheEntry | undefined, mtimeMs: number | undefined): boolean {
-	return entry !== undefined && mtimeMs !== undefined && entry.mtimeMs === mtimeMs;
+/** True when this entry was confirmed for the same script, dependencies, and Node binary. */
+export function cacheEntryUsable(entry: AutoCacheEntry | undefined, identity: string | undefined): boolean {
+	return entry !== undefined && identity !== undefined && entry.identity === identity && entry.identity.length > 0;
 }
 
 export function packageJsonMtime(directory: string): number | undefined {
@@ -541,7 +581,7 @@ export function sameFilesystemTemp(projectDir: string): string {
  */
 export function autoSupervisorSource(): string {
 	return `import { spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -931,29 +971,48 @@ function cacheKey(command, args) {
 		if (!script) return undefined;
 		let resolved = path.resolve(process.cwd(), script);
 		try { resolved = fs.realpathSync(resolved); } catch { /* key the path we would have run */ }
-		return "node:" + packageRoot(path.dirname(resolved));
+		return "node:" + resolved;
 	}
-	return command + ":" + packageRoot(path.resolve(process.cwd()));
+	return command + ":" + packageRoot(path.resolve(process.cwd())) + ":" + args.join("\\0");
 }
-function cacheHit(file, key) {
+function digestFile(filename) {
+	try { return createHash("sha256").update(fs.readFileSync(filename)).digest("hex"); } catch { return ""; }
+}
+function decisionIdentity(command, args, nodeBinary) {
+	let script;
+	if (command === "node") script = args.find((arg) => !arg.startsWith("-"));
+	const scriptPath = script ? path.resolve(process.cwd(), script) : "";
+	const root = packageRoot(scriptPath ? path.dirname(scriptPath) : path.resolve(process.cwd()));
+	const parts = [scriptPath ? "script:" + digestFile(scriptPath) : "argv:" + args.join("\\0"), "manifest:" + digestFile(path.join(root, "package.json"))];
+	for (const name of ["bun.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock"]) {
+		const digest = digestFile(path.join(root, name));
+		if (digest) parts.push(name + ":" + digest);
+	}
+	let nodePath = nodeBinary || "";
+	if (nodePath) { try { nodePath = fs.realpathSync(nodePath); } catch { /* keep the given path */ } }
+	parts.push("node:" + nodePath);
+	return createHash("sha256").update(parts.join("\\n")).digest("hex");
+}
+function cacheHit(file, key, command, args, nodeBinary) {
 	if (!file || !key) return false;
 	try {
 		const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+		if (parsed.version !== 2) return false;
 		const entry = parsed.entries && parsed.entries[key];
-		if (!entry) return false;
-		const pkg = path.join(process.cwd(), "package.json");
-		const mtime = fs.existsSync(pkg) ? fs.statSync(pkg).mtimeMs : 0;
-		return entry.mtimeMs === mtime;
+		if (!entry || !entry.identity) return false;
+		return entry.identity === decisionIdentity(command, args, nodeBinary);
 	} catch { return false; }
 }
-function remember(file, key) {
+function remember(file, key, command, args, nodeBinary) {
 	if (!file || !key) return;
 	let entries = {};
-	try { entries = JSON.parse(fs.readFileSync(file, "utf8")).entries || {}; } catch { entries = {}; }
-	const pkg = path.join(process.cwd(), "package.json");
-	entries[key] = { mtimeMs: fs.existsSync(pkg) ? fs.statSync(pkg).mtimeMs : 0, runtime: "system" };
+	try {
+		const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+		if (parsed.version === 2) entries = parsed.entries || {};
+	} catch { entries = {}; }
+	entries[key] = { identity: decisionIdentity(command, args, nodeBinary), runtime: "system" };
 	fs.mkdirSync(path.dirname(file), { recursive: true });
-	fs.writeFileSync(file, JSON.stringify({ version: 1, entries }) + "\\n");
+	fs.writeFileSync(file, JSON.stringify({ version: 2, entries }) + "\\n");
 }
 function probeStdin() {
 	if (process.stdin.isTTY) return Promise.resolve({ kind: "tty", data: Buffer.alloc(0) });
@@ -1067,7 +1126,7 @@ async function main() {
 		child.on("error", () => process.exit(1));
 		return;
 	}
-	if (systemNode && cacheHit(cacheFile, key)) {
+	if (systemNode && cacheHit(cacheFile, key, command, args, systemNode)) {
 		const system = systemLaunch(command, args, systemNode);
 		if (system) {
 			runDirect(system, stdin.data);
@@ -1108,7 +1167,7 @@ async function main() {
 			if (snapshot && snapshot.ok) restoreSnapshot(process.cwd(), snapshot.directory);
 			logLine("fallback " + command + " key=" + (key || "-") + " signature");
 			if (process.env.PI_EXTENSION_NODE_TOOLCHAIN_DEBUG === "1") process.stderr.write("pi: extension node toolchain fallback " + command + "\\n");
-			remember(cacheFile, key);
+			remember(cacheFile, key, command, args, systemNode);
 			if (snapshot && snapshot.ok) fs.rmSync(snapshot.directory, { recursive: true, force: true });
 			const rerun = spawnTool(system.cmd, system.args, { env: system.env, stdio: ["pipe", "inherit", "inherit"] });
 			if (stdin.data.length) rerun.stdin.end(stdin.data);
