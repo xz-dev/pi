@@ -1,22 +1,32 @@
+import { configDefaults, defineConfig, mergeConfig } from "vitest/config";
 import { fileURLToPath } from "node:url";
-import { defineConfig, mergeConfig } from "vitest/config";
-import baseConfig, { workspaceSourcePaths } from "../../vitest.base.ts";
+import baseConfig, { isolatedTestFiles, SHARED_WORKER_SETUP, workspaceSourcePaths } from "../../vitest.base.ts";
 
-// Absolute: one focused test runs this config from the repo root, where a
-// relative ./test/ path is not packages/coding-agent/test.
-const sessionLockSetup = fileURLToPath(new URL("./test/session-lock-setup.ts", import.meta.url));
+// The tests share workers (`isolate: false`): a module the files import is evaluated once per worker instead of once
+// per file (about two thirds of this suite's CPU). Mocks, stubbed globals and env are undone after each test, the
+// process's environment, directory and timers after each file (vitest.shared-setup.ts); the files that mock modules or
+// rely on fresh module state run isolated in vitest.isolated.config.ts.
+const ROOT = fileURLToPath(new URL(".", import.meta.url));
+// Vitest's default include, as this project uses it.
+export const ISOLATED = isolatedTestFiles(ROOT, ["**/*.{test,spec}.?(c|m)[jt]s?(x)"]);
 
-export default mergeConfig(
+export const shared = mergeConfig(
 	baseConfig,
 	defineConfig({
 		test: {
-			globalSetup: [sessionLockSetup],
+			// Absolute: one focused test runs this config from the repo root, where a
+			// relative ./test/ path is not packages/coding-agent/test.
+			globalSetup: [fileURLToPath(new URL("./test/session-lock-setup.ts", import.meta.url))],
 			globals: true,
 			environment: "node",
 			testTimeout: 30000,
 			// Tests run offline by default; opt in with allowNetwork() from test/test-network-env.ts.
-			env: { PI_OFFLINE: "1" },
+			// Native lifecycle tests require a separately booted VM, never this host kernel.
+			// Default-on SDK coverage explicitly removes this and supplies a Node protocol peer.
+			env: { PI_OFFLINE: "1", PI_NO_PROCESS_OWNERSHIP: "1" },
 			unstubEnvs: true,
+			unstubGlobals: true,
+			restoreMocks: true,
 			reporters: process.env.GITHUB_ACTIONS ? ["dot", "github-actions"] : ["dot"],
 			silent: "passed-only",
 			server: {
@@ -36,4 +46,9 @@ export default mergeConfig(
 			],
 		},
 	}),
+);
+
+export default mergeConfig(
+	shared,
+	defineConfig({ test: { isolate: false, exclude: [...configDefaults.exclude, ...ISOLATED], setupFiles: [SHARED_WORKER_SETUP] } }),
 );
