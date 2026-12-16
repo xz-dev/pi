@@ -3,8 +3,22 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { getAgentDir } from "../../config.ts";
 import { canonicalizePath } from "../../utils/paths.ts";
 import { readPiManifest } from "../pi-manifest.ts";
+import { extensionStartupTotals, takeExtensionStartupDelta } from "./extension-startup-diagnostics.ts";
+import {
+	beginStartupFreshnessRound,
+	endStartupFreshnessRound,
+	extensionStartupHostId,
+	publishStartupDecision,
+	readStartupDecision,
+	type StartupDecision,
+	type StartupInput,
+	startupAbsentInput,
+	startupFileInput,
+	verifyStartupDecision,
+} from "./extension-startup-store.ts";
 
 export const EXTENSION_LOAD_PLAN_FILE = ".pi-extension-load.json";
 export const EXTENSION_LOAD_PLAN_VERSION = 1;
@@ -29,13 +43,20 @@ export interface ExtensionLoadTrace {
 	choice: "bundle" | "jiti";
 	reason: string;
 	entry: string;
+	planned?: "bundle" | "jiti";
+	actualPath?: string;
+	hit?: boolean;
 }
 
 export interface PrepareInstalledExtensionOptions {
-	/** Package version or git commit. An unchanged revision is not bundled again. */
+	/** Package version or git commit. Recorded on the package plan. It does not by itself reuse a bundle. */
 	revision?: string;
 	/** Skip the jiti transform pass. The default writes the shared cache. */
 	prewarm?: "skip";
+	/** Load these files instead of the manifest. `-e ./tool.ts` passes the file the user named. */
+	entries?: string[];
+	/** Do not write `.pi-extension-load.json` or `.pi-bundles` into the source tree. */
+	packagePlan?: "skip";
 }
 
 /** Quoted import and require specifiers in one source file. */
@@ -180,18 +201,6 @@ function writeExtensionLoadPlan(root: string, plan: ExtensionLoadPlan): void {
 	writeFileSync(join(root, EXTENSION_LOAD_PLAN_FILE), `${JSON.stringify(plan, null, 2)}\n`);
 }
 
-function bundlesExist(root: string, plan: ExtensionLoadPlan): boolean {
-	return plan.entries.every(
-		(entry) => entry.choice !== "bundle" || (entry.bundle !== undefined && existsSync(join(root, entry.bundle))),
-	);
-}
-
-function planIsCurrent(root: string, plan: ExtensionLoadPlan, revision: string | undefined): boolean {
-	if (!revision || plan.revision !== revision) return false;
-	if (plan.entries.some((entry) => entry.reason.startsWith("Bun.build is not available"))) return false;
-	return bundlesExist(root, plan);
-}
-
 function retireUnusedBundles(root: string, previous: ExtensionLoadPlan | undefined, next: ExtensionLoadPlan): void {
 	const keep = new Set(next.entries.map((entry) => entry.bundle).filter((bundle) => bundle !== undefined));
 	for (const entry of previous?.entries ?? []) {
@@ -260,7 +269,10 @@ export function extensionInstallRevision(directory: string): string | undefined 
 	}
 	for (const name of LOCKFILE_NAMES) {
 		try {
-			const digest = createHash("sha256").update(readFileSync(join(root, name))).digest("hex").slice(0, 16);
+			const digest = createHash("sha256")
+				.update(readFileSync(join(root, name)))
+				.digest("hex")
+				.slice(0, 16);
 			parts.push(`${name}:${digest}`);
 		} catch {
 			// That lockfile is not in this install.
@@ -296,20 +308,207 @@ export function findExtensionLoadPlan(filename: string): ResolvedExtensionLoadPl
 
 /** Remember the load that just ran, and print it when `PI_EXTENSION_LOAD_DEBUG=1`. */
 export function noteExtensionLoad(trace: ExtensionLoadTrace): void {
-	Reflect.set(globalThis, TRACE_KEY, trace);
-	if (process.env.PI_EXTENSION_LOAD_DEBUG === "1") {
-		process.stderr.write(`pi: extension-load ${trace.choice} ${trace.entry} ${trace.reason}\n`);
-	}
+	const work = takeExtensionStartupDelta();
+	const round = extensionStartupTotals();
+	const record = { ...trace, work, round };
+	Reflect.set(globalThis, TRACE_KEY, record);
+	const history = Reflect.get(globalThis, "__piExtensionLoadLog");
+	const entries = Array.isArray(history) ? history : [];
+	entries.push(record);
+	Reflect.set(globalThis, "__piExtensionLoadLog", entries);
+	if (process.env.PI_EXTENSION_LOAD_DEBUG !== "1") return;
+	const fields = [
+		`planned=${trace.planned ?? ""}`,
+		`actual=${trace.actualPath ?? ""}`,
+		`hit=${trace.hit === undefined ? "" : trace.hit ? "1" : "0"}`,
+		`compatParses=${work.compatParses}`,
+		`builds=${work.builds}`,
+		`jitiTransforms=${work.jitiTransforms}`,
+		`fallbacks=${work.fallbacks}`,
+		`verifyFiles=${work.verifyFiles}`,
+		`verifyBytes=${work.verifyBytes}`,
+		`verifyMs=${Math.round(work.verifyMs)}`,
+		`dirEnums=${work.directoryEnumerations}`,
+		`roundFiles=${round.verifyFiles}`,
+		`roundBytes=${round.verifyBytes}`,
+		`roundDirEnums=${round.directoryEnumerations}`,
+	];
+	process.stderr.write(`pi: extension-load ${trace.choice} ${trace.entry} ${trace.reason} ${fields.join(" ")}\n`);
 }
 
-async function chooseEntry(root: string, filename: string): Promise<ExtensionLoadPlanEntry> {
-	const entry = planPath(root, filename);
+function localImportBoundaries(filename: string): { files: string[]; absent: string[] } {
+	const pending = [filename];
+	const seen = new Set<string>();
+	const files: string[] = [];
+	const absent: string[] = [];
+	while (pending.length > 0) {
+		const current = pending.pop();
+		if (current === undefined || seen.has(current) || isDependencyPath(current)) continue;
+		seen.add(current);
+		files.push(current);
+		let source: string;
+		try {
+			source = readFileSync(current, "utf8");
+		} catch {
+			continue;
+		}
+		for (const specifier of extensionSourceSpecifiers(source)) {
+			if (!isRelativeSpecifier(specifier)) continue;
+			const base = resolve(dirname(current), specifier);
+			const candidates = [
+				base,
+				...SOURCE_EXTENSIONS.map((extension) => base + extension),
+				...SOURCE_EXTENSIONS.map((extension) => join(base, `index${extension}`)),
+			];
+			let winner: string | undefined;
+			for (const candidate of candidates) {
+				try {
+					if (statSync(candidate).isFile()) {
+						winner = candidate;
+						break;
+					}
+				} catch {
+					absent.push(candidate);
+				}
+			}
+			if (winner) pending.push(winner);
+		}
+	}
+	return { files, absent };
+}
+
+function snapshotInputs(paths: string[], absent: string[]): StartupInput[] {
+	const inputs: StartupInput[] = [];
+	const seen = new Set<string>();
+	for (const path of paths) {
+		const file = startupFileInput(path);
+		if (!file || seen.has(file.path)) continue;
+		seen.add(file.path);
+		inputs.push(file);
+	}
+	for (const path of absent) {
+		const input = startupAbsentInput(path);
+		if (seen.has(input.path)) continue;
+		seen.add(input.path);
+		inputs.push(input);
+	}
+	return inputs;
+}
+
+function rootIdentityInputs(root: string): { files: string[]; absent: string[] } {
+	const files = [join(root, "package.json")];
+	const absent: string[] = [];
+	for (const name of LOCKFILE_NAMES) {
+		const path = join(root, name);
+		if (existsSync(path)) files.push(path);
+		else absent.push(path);
+	}
+	return { files, absent };
+}
+
+function planEntryFromDecision(root: string, decision: StartupDecision): ExtensionLoadPlanEntry {
+	const entry = planPath(root, decision.entry);
+	if (decision.choice !== "bundle" || !decision.artifact) {
+		return { entry, choice: "jiti", reason: decision.reason };
+	}
+	const bundle = relative(root, decision.artifact.path).split(sep).join("/");
+	if (bundle.startsWith("..")) return { entry, choice: "bundle", reason: decision.reason };
+	return { entry, choice: "bundle", reason: decision.reason, bundle };
+}
+
+async function decideEntry(
+	root: string,
+	filename: string,
+	options: PrepareInstalledExtensionOptions | undefined,
+): Promise<ExtensionLoadPlanEntry> {
+	const canonical = canonicalizePath(filename);
+	const existing = readStartupDecision(canonical);
+	if (existing && verifyStartupDecision(existing).ok) return planEntryFromDecision(root, existing);
+	const boundaries = localImportBoundaries(filename);
 	const block = extensionBundleBlock(filename);
-	if (block) return { entry, choice: "jiti", reason: block };
+	const baseGeneration = existing?.generation ?? 0;
+	const privateRoot = join(getAgentDir(), "extension-startup", `v${2}`, "artifacts");
+	const outputRoot = options?.packagePlan === "skip" ? privateRoot : root;
+	if (block) {
+		let prewarm: StartupDecision["prewarm"];
+		if (options?.prewarm !== "skip") {
+			try {
+				const { prewarmExtensionJiti } = await import("./extension-jiti-prewarm.ts");
+				const warmed = await prewarmExtensionJiti(filename);
+				prewarm = { files: warmed.files };
+			} catch (error) {
+				prewarm = { files: 0, error: error instanceof Error ? error.message : String(error) };
+			}
+		}
+		const decision: StartupDecision = {
+			format: 2,
+			generation: baseGeneration,
+			entry: canonical,
+			root,
+			choice: "jiti",
+			reason: block,
+			inputs: snapshotInputs(
+				[...boundaries.files, ...rootIdentityInputs(root).files],
+				[...boundaries.absent, ...rootIdentityInputs(root).absent],
+			),
+			host: extensionStartupHostId(),
+			...(prewarm ? { prewarm } : {}),
+		};
+		publishStartupDecision(decision, baseGeneration);
+		return planEntryFromDecision(root, readStartupDecision(canonical) ?? decision);
+	}
 	const { prebundleExtensionEntry } = await import("./extension-prebundle.ts");
-	const bundled = await prebundleExtensionEntry(filename, root);
-	if (!bundled.ok) return { entry, choice: "jiti", reason: bundled.error };
-	return { entry, choice: "bundle", reason: "prebundle", bundle: bundled.relativePath };
+	const bundled = await prebundleExtensionEntry(filename, outputRoot);
+	if (!bundled.ok) {
+		const decision: StartupDecision = {
+			format: 2,
+			generation: baseGeneration,
+			entry: canonical,
+			root,
+			choice: "jiti",
+			reason: bundled.error,
+			inputs: snapshotInputs(
+				[...boundaries.files, ...rootIdentityInputs(root).files],
+				[...boundaries.absent, ...rootIdentityInputs(root).absent],
+			),
+			host: extensionStartupHostId(),
+			...(bundled.transient ? { transient: bundled.error } : {}),
+		};
+		publishStartupDecision(decision, baseGeneration);
+		return { entry: planPath(root, filename), choice: "jiti", reason: bundled.error };
+	}
+	const artifactRead = startupFileInput(bundled.absolutePath);
+	const decision: StartupDecision = {
+		format: 2,
+		generation: baseGeneration,
+		entry: canonical,
+		root,
+		choice: "bundle",
+		reason: "prebundle",
+		inputs: snapshotInputs(
+			[...boundaries.files, ...bundled.inputs, ...rootIdentityInputs(root).files],
+			[...boundaries.absent, ...rootIdentityInputs(root).absent],
+		),
+		host: extensionStartupHostId(),
+		...(artifactRead
+			? {
+					artifact: {
+						path: artifactRead.path,
+						realpath: artifactRead.realpath,
+						digest: bundled.digest,
+						ruleVersion: bundled.ruleVersion,
+						status: "complete" as const,
+					},
+				}
+			: { transient: "bundle artifact was not readable" }),
+	};
+	if (decision.artifact && decision.artifact.digest !== artifactRead?.digest) {
+		decision.transient = "bundle digest did not match the bytes on disk";
+		decision.choice = "jiti";
+		decision.artifact = undefined;
+	}
+	publishStartupDecision(decision, baseGeneration);
+	return planEntryFromDecision(root, readStartupDecision(canonical) ?? decision);
 }
 
 /**
@@ -326,27 +525,29 @@ export async function prepareInstalledExtension(
 	} catch {
 		return { version: 1, entries: [] };
 	}
-	const previous = readExtensionLoadPlan(root);
-	if (previous && planIsCurrent(root, previous, options?.revision)) return previous;
+	const previous = options?.packagePlan === "skip" ? undefined : readExtensionLoadPlan(root);
 	try {
-		const entries = extensionEntries(root);
-		const chosen: ExtensionLoadPlanEntry[] = [];
-		for (const filename of entries) chosen.push(await chooseEntry(root, filename));
-		const plan: ExtensionLoadPlan = { version: 1, entries: chosen };
-		if (options?.revision) plan.revision = options.revision;
-		retireUnusedBundles(root, previous, plan);
-		writeExtensionLoadPlan(root, plan);
-		if (options?.prewarm !== "skip") {
-			const { prewarmExtensionJiti } = await import("./extension-jiti-prewarm.ts");
-			for (const filename of entries) {
-				try {
-					await prewarmExtensionJiti(filename);
-				} catch {
-					// A warm cache is an optimization. The load path still transpiles on a miss.
-				}
-			}
+		const entries = options?.entries ?? extensionEntries(root);
+		if (entries.length === 0) {
+			const plan: ExtensionLoadPlan = { version: 1, entries: [] };
+			if (options?.revision) plan.revision = options.revision;
+			if (options?.packagePlan !== "skip") writeExtensionLoadPlan(root, plan);
+			return plan;
 		}
-		return plan;
+		beginStartupFreshnessRound();
+		try {
+			const chosen: ExtensionLoadPlanEntry[] = [];
+			for (const filename of entries) chosen.push(await decideEntry(root, filename, options));
+			const plan: ExtensionLoadPlan = { version: 1, entries: chosen };
+			if (options?.revision) plan.revision = options.revision;
+			if (options?.packagePlan !== "skip") {
+				retireUnusedBundles(root, previous, plan);
+				writeExtensionLoadPlan(root, plan);
+			}
+			return plan;
+		} finally {
+			endStartupFreshnessRound();
+		}
 	} catch (error) {
 		const plan: ExtensionLoadPlan = {
 			version: 1,
