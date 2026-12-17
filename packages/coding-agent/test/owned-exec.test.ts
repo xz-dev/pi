@@ -8,6 +8,7 @@ import { executeBashWithOperations } from "../src/core/bash-executor.ts";
 import { execCommand } from "../src/core/exec.ts";
 import { createBashToolDefinition, createLocalBashOperations } from "../src/core/tools/bash.ts";
 import { createProcessRegistry } from "../src/core/process-registry.ts";
+import { runWithToolProcessScope } from "../src/core/tool-process-scope.ts";
 import { prepareOwnedSpawn } from "../src/core/tools/owned-exec.ts";
 import { waitForChildProcess } from "../src/utils/child-process.ts";
 
@@ -214,11 +215,16 @@ if (mode === "cancel-confirm" || mode === "cancel-unconfirmed") {
 describe.skipIf(process.platform === "win32")("owned command completion", () => {
 	function bashOperations(procwardBinary: string) {
 		const registry = createProcessRegistry();
+		vi.stubEnv("PI_PROCWARD_BIN", procwardBinary);
+		const ops = createLocalBashOperations();
 		return {
 			registry,
-			ops: createLocalBashOperations({
-				ownership: { procwardBinary, registry, enabled: true, purpose: "completion fixture" },
-			}),
+			ops: {
+				exec: (command: string, cwd: string, options: Parameters<typeof ops.exec>[2]) =>
+					runWithToolProcessScope(registry, { provenance: { toolName: "bash", toolCallId: "completion" } }, () =>
+						ops.exec(command, cwd, options),
+					),
+			},
 		};
 	}
 
@@ -235,13 +241,14 @@ describe.skipIf(process.platform === "win32")("owned command completion", () => 
 
 	test("the model tool reports unconfirmed cleanup with output and primary status zero", async () => {
 		const procwardBinary = writeProtocolPeer();
+		vi.stubEnv("PI_PROCWARD_BIN", procwardBinary);
 		const registry = createProcessRegistry();
-		const definition = createBashToolDefinition(process.cwd(), {
-			ownership: { procwardBinary, registry, enabled: true, purpose: "completion fixture" },
-		});
-		await expect(definition.execute("call-1", { command: "missing-c-0" }, undefined, undefined, undefined as never)).rejects.toThrow(
-			/peer stdout[\s\S]*unconfirmed cleanup; primary exit status 0/,
-		);
+		const definition = createBashToolDefinition(process.cwd());
+		await expect(
+			runWithToolProcessScope(registry, { provenance: { toolName: "bash", toolCallId: "call-1" } }, () =>
+				definition.execute("call-1", { command: "missing-c-0" }, undefined, undefined, undefined as never),
+			),
+		).rejects.toThrow(/peer stdout[\s\S]*unconfirmed cleanup; primary exit status 0/);
 		expect(registry.list()).toMatchObject([{ status: "unconfirmed" }]);
 	});
 
