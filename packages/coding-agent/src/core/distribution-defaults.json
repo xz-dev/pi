@@ -63,14 +63,6 @@
 		"git:github.com/xz-dev/pi-end-conversation",
 		"git:github.com/microsoft/TokenEconomizer",
 		"git:github.com/xz-dev/pi-audit-todo",
-		"git:github.com/xz-dev/pi-audit-ask",
-		"npm:@caveman-ai/pi",
-		{
-			"source": "git:github.com/JuliusBrussee/caveman",
-			"skills": ["skills/caveman/SKILL.md"],
-			"extensions": [],
-			"prompts": [],
-			"themes": []
-		}
+		"git:github.com/xz-dev/pi-audit-ask"
 	]
 }
