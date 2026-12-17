@@ -418,6 +418,15 @@ test("upstream sync integrates request-switch-notices through message-origin", (
   );
 });
 
+test("upstream sync integrates host-tool-ownership through process-ownership", () => {
+  assertPatchIntegrated(syncScript, "host-tool-ownership");
+  assertChainEdge(syncScript, "process-ownership", "host-tool-ownership");
+  assert.match(
+    syncWorkflowText,
+    /\+refs\/heads\/patch\/host-tool-ownership:refs\/remotes\/origin\/patch\/host-tool-ownership/,
+  );
+});
+
 test("esc abort integration builds the workspace dependency graph before focused regressions", () => {
   const steps = escWorkflow.jobs["esc-abort-integration"].steps;
   assert.equal(

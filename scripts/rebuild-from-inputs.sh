@@ -214,6 +214,7 @@ PATCH_ORDER=(
 	long-turn-runner
 	tui-prompt-feedback
 	process-ownership
+	host-tool-ownership
 	extension-node-fallback
 	node-fallback-pi-fabric-compat
 	bun-native-sdk-import
@@ -242,6 +243,7 @@ CHAIN_EDGES=(
 	model-refresh:single-executable
 	single-executable:plugin-dependency-updates
 	single-executable:process-ownership
+	process-ownership:host-tool-ownership
 	agent-run-failure-seam:managed-tool-executions
 	managed-tool-executions:esc-abort
 	esc-abort:manual-retry
