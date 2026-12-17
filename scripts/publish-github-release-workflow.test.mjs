@@ -409,6 +409,15 @@ test("upstream sync integrates model-thinking-sort as an independent patch", () 
   assert.doesNotMatch(syncScript, /:model-thinking-sort\n/);
 });
 
+test("upstream sync integrates request-switch-notices through message-origin", () => {
+  assertPatchIntegrated(syncScript, "request-switch-notices");
+  assertChainEdge(syncScript, "message-origin", "request-switch-notices");
+  assert.match(
+    syncWorkflowText,
+    /\+refs\/heads\/patch\/request-switch-notices:refs\/remotes\/origin\/patch\/request-switch-notices/,
+  );
+});
+
 test("esc abort integration builds the workspace dependency graph before focused regressions", () => {
   const steps = escWorkflow.jobs["esc-abort-integration"].steps;
   assert.equal(
