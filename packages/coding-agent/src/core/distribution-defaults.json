@@ -21,9 +21,6 @@
 			"credits exhausted"
 		]
 	},
-	"compaction": {
-		"background": true
-	},
 	"enableBuiltinPackages": false,
 	"contextMode": {
 		"excludeTools": [
