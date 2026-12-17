@@ -491,11 +491,12 @@ export class DefaultResourceLoader implements ResourceLoader {
 		return notices;
 	}
 
-	private ensureDistributionPluginConfig(): void {
+	private ensureDistributionPluginConfig(resolvedExtensions: readonly ResolvedResource[]): void {
 		if (this.noExtensions) return;
 		const result = ensureTokenEconomizerConfig({
 			settingsManager: this.settingsManager,
 			packageManager: this.packageManager,
+			resolvedExtensions,
 			homeDir: this.homeDir,
 		});
 		if (result.status === "created") this.startupNotices.push(formatTokenEconomizerConfigNotice(result.path));
@@ -598,7 +599,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 		// reload() preserves SettingsManager.projectTrusted and reloads settings for that trust state.
 		await this.settingsManager.reload();
 		const resolvedPaths = await this.packageManager.resolve();
-		this.ensureDistributionPluginConfig();
+		this.ensureDistributionPluginConfig(resolvedPaths.extensions);
 		const cliExtensionPaths = await this.packageManager.resolveExtensionSources(this.additionalExtensionPaths, {
 			temporary: true,
 		});
@@ -756,7 +757,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 	private async loadCurrentExtensionSet(options: { includeInlineFactories: boolean }): Promise<LoadExtensionsResult> {
 		const resolvedPaths = await this.packageManager.resolve();
-		this.ensureDistributionPluginConfig();
+		this.ensureDistributionPluginConfig(resolvedPaths.extensions);
 		const cliExtensionPaths = await this.packageManager.resolveExtensionSources(this.additionalExtensionPaths, {
 			temporary: true,
 		});
