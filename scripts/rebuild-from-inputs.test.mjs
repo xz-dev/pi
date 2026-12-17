@@ -224,7 +224,7 @@ test("complete marker and workflow declare the same common-first patch vector", 
 		assert.deepEqual(applied, ["ci", ...order, "openspec"]);
 		assert.equal(applied.filter(name => name === "session-shutdown-contract").length, 1);
 		assert.equal((marker.match(/^origin\/patch\/session-shutdown-contract /gm) ?? []).length, 1);
-		assert.equal(order.length, 67);
+		assert.equal(order.length, 68);
 		assert.equal(order[order.indexOf("message-origin") + 1], "request-switch-notices");
 		assert.equal(order[order.indexOf("request-switch-notices") + 1], "model-thinking-sort");
 		assert.equal(order[order.indexOf("embedded-bun-capture-env") + 1], "single-executable");
@@ -232,7 +232,8 @@ test("complete marker and workflow declare the same common-first patch vector", 
 		assert.ok(!order.includes("env-connection-close-windows"));
 		assert.equal(order[order.indexOf("long-turn-runner") + 1], "tui-prompt-feedback");
 		assert.equal(new Set(order).size, order.length);
-		assert.equal(order[order.indexOf("process-ownership") + 1], "extension-node-fallback");
+		assert.equal(order[order.indexOf("process-ownership") + 1], "host-tool-ownership");
+		assert.equal(order[order.indexOf("host-tool-ownership") + 1], "extension-node-fallback");
 		assert.equal(order[order.indexOf("extension-node-fallback") + 1], "node-fallback-pi-fabric-compat");
 		assert.equal(order[order.indexOf("node-fallback-pi-fabric-compat") + 1], "bun-native-sdk-import");
 		assert.ok(order.includes("zai-pricing-test-fixture"));
@@ -1234,9 +1235,11 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(sync.includes("refs/heads/patch/env-native-test-fixtures:refs/remotes/origin/patch/env-native-test-fixtures"));
 	assert.ok(sync.includes("            env-native-test-fixtures \\\n"));
 	const order = readFileSync(SCRIPT, "utf8").match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
-	assert.equal(order.length, 67);
+	assert.equal(order.length, 68);
 	assert.ok(sync.includes("refs/heads/patch/request-switch-notices:refs/remotes/origin/patch/request-switch-notices"));
 	assert.ok(sync.includes("            request-switch-notices \\\n"));
+	assert.ok(sync.includes("refs/heads/patch/host-tool-ownership:refs/remotes/origin/patch/host-tool-ownership"));
+	assert.ok(sync.includes("            host-tool-ownership \\\n"));
 	assert.equal(order[order.indexOf("env-process-output-drain") + 1], "env-http-timeout-range");
 	assert.equal(order[0], "session-shutdown-contract");
 	assert.equal(order.filter(name => name === "session-shutdown-contract").length, 1);
@@ -1245,7 +1248,8 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(sync.includes("            extension-node-fallback \\\n"));
 	assert.ok(sync.includes("refs/heads/patch/node-fallback-pi-fabric-compat:refs/remotes/origin/patch/node-fallback-pi-fabric-compat"));
 	assert.ok(sync.includes("            node-fallback-pi-fabric-compat \\\n"));
-	assert.equal(order[order.indexOf("process-ownership") + 1], "extension-node-fallback");
+	assert.equal(order[order.indexOf("process-ownership") + 1], "host-tool-ownership");
+	assert.equal(order[order.indexOf("host-tool-ownership") + 1], "extension-node-fallback");
 	assert.ok(sync.includes("refs/heads/patch/session-compression:refs/remotes/origin/patch/session-compression"));
 	assert.ok(sync.includes("            session-compression \\\n"));
 	for (const file of ["session-disk-compression.test.ts", "agent-session-runtime-events.test.ts"]) {
@@ -1264,6 +1268,8 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(sync.includes("refs/heads/openspec:refs/remotes/origin/openspec"));
 	assert.ok(sync.includes("refs/heads/patch/process-ownership:refs/remotes/origin/patch/process-ownership"));
 	assert.ok(sync.includes("            process-ownership \\\n"));
+	assert.ok(sync.includes("refs/heads/patch/host-tool-ownership:refs/remotes/origin/patch/host-tool-ownership"));
+	assert.ok(sync.includes("            host-tool-ownership \\\n"));
 	assert.equal(order[order.indexOf("single-executable") + 1], "env-process-output-drain");
 	assert.equal(order[order.indexOf("env-process-output-drain") + 1], "env-http-timeout-range");
 	assert.equal(order[order.indexOf("env-http-timeout-range") + 1], "agent-run-failure-seam");
@@ -1279,7 +1285,6 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(!order.includes("mimo-thinking-toggle-test"));
 	assert.ok(!sync.includes("refs/heads/patch/mimo-thinking-toggle-test"));
 	assert.deepEqual(order.slice(-18), [
-		"responses-background-replay",
 		"ws-retry-jitter",
 		"collapse-expanded-input",
 		"prompt-invocation-cards",
@@ -1287,6 +1292,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 		"long-turn-runner",
 		"tui-prompt-feedback",
 		"process-ownership",
+		"host-tool-ownership",
 		"extension-node-fallback",
 		"node-fallback-pi-fabric-compat",
 		"bun-native-sdk-import",
