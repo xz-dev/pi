@@ -224,13 +224,14 @@ test("complete marker and workflow declare the same common-first patch vector", 
 		assert.deepEqual(applied, ["ci", ...order, "openspec"]);
 		assert.equal(applied.filter(name => name === "session-shutdown-contract").length, 1);
 		assert.equal((marker.match(/^origin\/patch\/session-shutdown-contract /gm) ?? []).length, 1);
-		assert.equal(order.length, 68);
+		assert.equal(order.length, 69);
 		assert.equal(order[order.indexOf("message-origin") + 1], "request-switch-notices");
 		assert.equal(order[order.indexOf("request-switch-notices") + 1], "model-thinking-sort");
 		assert.equal(order[order.indexOf("embedded-bun-capture-env") + 1], "single-executable");
 		// radius-credential-gateway-fixture retired: upstream 72e6db45af fixed the same red.
 		assert.ok(!order.includes("env-connection-close-windows"));
-		assert.equal(order[order.indexOf("long-turn-runner") + 1], "tui-prompt-feedback");
+		assert.equal(order[order.indexOf("long-turn-runner") + 1], "lease-auto-detached-tasks");
+		assert.equal(order[order.indexOf("lease-auto-detached-tasks") + 1], "tui-prompt-feedback");
 		assert.equal(new Set(order).size, order.length);
 		assert.equal(order[order.indexOf("process-ownership") + 1], "host-tool-ownership");
 		assert.equal(order[order.indexOf("host-tool-ownership") + 1], "extension-node-fallback");
@@ -1118,6 +1119,7 @@ for (const [ancestor, descendant] of [
 	["compaction-boundary-insert", "async-compaction"],
 	["async-compaction", "session-compression"],
 	["message-origin", "collapse-expanded-input"],
+	["long-turn-runner", "lease-auto-detached-tasks"],
 	["collapse-expanded-input", "prompt-invocation-cards"],
 	["retry-non-retryable-patterns", "ws-cached-empty-delta"],
 	["codex-websocket-recovery", "responses-websocket-transport"],
@@ -1235,11 +1237,13 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(sync.includes("refs/heads/patch/env-native-test-fixtures:refs/remotes/origin/patch/env-native-test-fixtures"));
 	assert.ok(sync.includes("            env-native-test-fixtures \\\n"));
 	const order = readFileSync(SCRIPT, "utf8").match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
-	assert.equal(order.length, 68);
+	assert.equal(order.length, 69);
 	assert.ok(sync.includes("refs/heads/patch/request-switch-notices:refs/remotes/origin/patch/request-switch-notices"));
 	assert.ok(sync.includes("            request-switch-notices \\\n"));
 	assert.ok(sync.includes("refs/heads/patch/host-tool-ownership:refs/remotes/origin/patch/host-tool-ownership"));
 	assert.ok(sync.includes("            host-tool-ownership \\\n"));
+	assert.ok(sync.includes("refs/heads/patch/lease-auto-detached-tasks:refs/remotes/origin/patch/lease-auto-detached-tasks"));
+	assert.ok(sync.includes("            lease-auto-detached-tasks \\\n"));
 	assert.equal(order[order.indexOf("env-process-output-drain") + 1], "env-http-timeout-range");
 	assert.equal(order[0], "session-shutdown-contract");
 	assert.equal(order.filter(name => name === "session-shutdown-contract").length, 1);
@@ -1285,11 +1289,11 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(!order.includes("mimo-thinking-toggle-test"));
 	assert.ok(!sync.includes("refs/heads/patch/mimo-thinking-toggle-test"));
 	assert.deepEqual(order.slice(-18), [
-		"ws-retry-jitter",
 		"collapse-expanded-input",
 		"prompt-invocation-cards",
 		"plugin-dependency-updates",
 		"long-turn-runner",
+		"lease-auto-detached-tasks",
 		"tui-prompt-feedback",
 		"process-ownership",
 		"host-tool-ownership",
