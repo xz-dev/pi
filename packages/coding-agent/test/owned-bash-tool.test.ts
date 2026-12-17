@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, test } from "vitest";
 import { createProcessRegistry, type OwnedSession } from "../src/core/process-registry.ts";
+import { runWithToolProcessScope } from "../src/core/tool-process-scope.ts";
 import { createLocalBashOperations } from "../src/core/tools/bash.ts";
 
 // Native ownership tests require an explicit helper and a separate-kernel VM.
@@ -26,6 +27,7 @@ describe.skipIf(HELPER === undefined || process.platform !== "linux")("Linux VM 
 		const hostBootId = process.env.PROCWARD_VM_HOST_BOOT_ID;
 		expect(hostBootId, "native tests require the VM runner's host boot ID").toBeTruthy();
 		expect(readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim()).not.toBe(hostBootId);
+		process.env.PI_PROCWARD_BIN = HELPER;
 	});
 
 	afterEach(() => {
@@ -48,11 +50,16 @@ describe.skipIf(HELPER === undefined || process.platform !== "linux")("Linux VM 
 	function operations(enabled: boolean) {
 		const registry = createProcessRegistry();
 		registries.push(registry);
+		const ops = createLocalBashOperations();
+		if (!enabled) return { registry, ops };
 		return {
 			registry,
-			ops: createLocalBashOperations({
-				ownership: { procwardBinary: HELPER, registry, enabled, purpose: "bash transparency fixture" },
-			}),
+			ops: {
+				exec: (command: string, cwd: string, options: Parameters<typeof ops.exec>[2]) =>
+					runWithToolProcessScope(registry, { provenance: { toolName: "bash", toolCallId: "vm" } }, () =>
+						ops.exec(command, cwd, options),
+					),
+			},
 		};
 	}
 

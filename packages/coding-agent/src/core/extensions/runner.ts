@@ -18,6 +18,7 @@ import type { KeybindingsConfig } from "../keybindings.ts";
 import type { ModelRegistry } from "../model-registry.ts";
 import type { ScopedModel } from "../model-resolver.ts";
 import { sessionProcessRegistries } from "../process-ownership.ts";
+import type { OwnedSession } from "../process-registry.ts";
 import type { SessionManager } from "../session-manager.ts";
 import {
 	type BuildSystemPromptOptions,
@@ -418,6 +419,11 @@ export class ExtensionRunner {
 		this.cwd = cwd;
 		this.sessionManager = sessionManager;
 		this.modelRegistry = modelRegistry;
+	}
+
+	/** Session process registry while ownership is enabled. Tool wrappers scope child processes with it. */
+	processRegistry(): OwnedSession | undefined {
+		return sessionProcessRegistries.get(this.sessionManager);
 	}
 
 	bindCore(

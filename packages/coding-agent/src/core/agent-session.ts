@@ -155,6 +155,7 @@ import {
 	normalizeBuildSystemPromptOptions,
 	type SystemPromptModel,
 } from "./system-prompt.ts";
+import { runWithToolProcessScope } from "./tool-process-scope.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
 import { createAllToolDefinitions } from "./tools/index.ts";
 import { createProcessKillToolDefinition } from "./tools/process-kill.ts";
@@ -3938,9 +3939,6 @@ export class AgentSession {
 		const autoResizeImages = this.settingsManager.getImageAutoResize();
 		const shellCommandPrefix = this.settingsManager.getShellCommandPrefix();
 		const shellPath = this.settingsManager.getShellPath();
-		const ownership = this._processRegistry
-			? { enabled: true, registry: this._processRegistry, procwardBinary: undefined, purpose: "shell tool" }
-			: undefined;
 		const baseToolDefinitions = this._baseToolsOverride
 			? Object.fromEntries(
 					Object.entries(this._baseToolsOverride).map(([name, tool]) => [
@@ -3950,8 +3948,7 @@ export class AgentSession {
 				)
 			: createAllToolDefinitions(this._cwd, {
 					read: { autoResizeImages },
-					bash: { commandPrefix: shellCommandPrefix, shellPath, ownership },
-					powershell: { ownership },
+					bash: { commandPrefix: shellCommandPrefix, shellPath },
 				});
 		if (this._processRegistry && !this._baseToolsOverride) {
 			Object.assign(baseToolDefinitions, {
@@ -4206,29 +4203,23 @@ export class AgentSession {
 		};
 
 		try {
-			const result = await executeBashWithOperations(
-				resolvedCommand,
-				this.sessionManager.getCwd(),
-				options?.operations ??
-					createLocalBashOperations({
-						shellPath,
-						ownership: this._processRegistry
-							? {
-									enabled: true,
-									registry: this._processRegistry,
-									procwardBinary: undefined,
-									purpose: "user_bash",
-								}
-							: undefined,
-					}),
-				{
-					provenance,
-					onChunk: (delta) => {
-						onChunk?.(delta);
-						this._emit({ type: "bash_execution_update", id: options?.id, delta });
-					},
-					signal: abortController.signal,
-				},
+			const result = await runWithToolProcessScope(
+				this._processRegistry,
+				{ provenance, signal: abortController.signal },
+				() =>
+					executeBashWithOperations(
+						resolvedCommand,
+						this.sessionManager.getCwd(),
+						options?.operations ?? createLocalBashOperations({ shellPath }),
+						{
+							provenance,
+							onChunk: (delta) => {
+								onChunk?.(delta);
+								this._emit({ type: "bash_execution_update", id: options?.id, delta });
+							},
+							signal: abortController.signal,
+						},
+					),
 			);
 
 			const messageId = this.recordBashResult(command, result, options);
