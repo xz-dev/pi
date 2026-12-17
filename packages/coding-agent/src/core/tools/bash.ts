@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { access as fsAccess } from "node:fs/promises";
 import { constants as osConstants } from "node:os";
-import { registerManagedExecutionCleanup } from "@earendil-works/pi-agent-core";
+import * as agentCore from "@earendil-works/pi-agent-core";
 import { contentText } from "@earendil-works/pi-ai";
 import { spawn } from "child_process";
 import { type Static, Type } from "typebox";
@@ -19,7 +19,7 @@ import {
 	untrackDetachedChildPid,
 } from "../../utils/shell.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
-import type { OwnedSession, OwnedTaskProvenance } from "../process-registry.ts";
+import type { OwnedCompletion, OwnedSession, OwnedTaskProvenance } from "../process-registry.ts";
 import { OutputAccumulator, type OutputSnapshot } from "./output-accumulator.ts";
 import { type OwnedSpawn, prepareOwnedSpawn } from "./owned-exec.ts";
 import { BASH_UPDATE_THROTTLE_MS, createShellRenderers } from "./renderers/bash.ts";
@@ -27,6 +27,41 @@ import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wra
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult } from "./truncate.ts";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
+
+type ManagedExecutionCleanupRegistrar = (
+	signal: AbortSignal,
+	toolCallId: string,
+	cleanup: Promise<OwnedCompletion>,
+) => void;
+
+/**
+ * Long-turn tasks export `registerManagedExecutionCleanup` from pi-agent-core; the
+ * process-ownership patch also builds without that capability. Feature-detect the actual
+ * export so a present managed-execution registry gets the native cleanup proof, while a
+ * standalone tree has no consumer and still cleans through procward.
+ */
+function registerManagedCleanup(signal: AbortSignal, toolCallId: string, cleanup: Promise<OwnedCompletion>): void {
+	const registrar: unknown = Reflect.get(agentCore, "registerManagedExecutionCleanup");
+	if (typeof registrar === "function") {
+		(registrar as ManagedExecutionCleanupRegistrar)(signal, toolCallId, cleanup);
+		return;
+	}
+	// Only a registry that actually consumes cleanup evidence (cancelAndWait on
+	// ManagedExecutionRegistry.prototype) needs the registrar. Older registries and
+	// standalone trees export the class or no class at all without that consumer.
+	const registryCtor: unknown = Reflect.get(agentCore, "ManagedExecutionRegistry");
+	const registryPrototype: unknown =
+		typeof registryCtor === "function" ? Reflect.get(registryCtor, "prototype") : undefined;
+	if (
+		typeof registryPrototype === "object" &&
+		registryPrototype !== null &&
+		typeof Reflect.get(registryPrototype, "cancelAndWait") === "function"
+	) {
+		throw new Error(
+			"pi: managed-execution cleanup consumer is present but registerManagedExecutionCleanup is missing; process-ownership and long-turn patches are mismatched",
+		);
+	}
+}
 /** Output limit of `structuredContent.output`, which programmatic callers such as codemode scripts receive. */
 const STRUCTURED_OUTPUT_MAX_BYTES = 1024 * 1024;
 const MAX_TIMEOUT_SECONDS = MAX_TIMEOUT_MS / 1000;
@@ -223,7 +258,7 @@ export function createLocalShellOperations(
 					});
 			if (owned) {
 				owned.finalize(child);
-				if (signal && provenance) registerManagedExecutionCleanup(signal, provenance.toolCallId, owned.completion);
+				if (signal && provenance) registerManagedCleanup(signal, provenance.toolCallId, owned.completion);
 			}
 			if (commandFromStdin) {
 				child.stdin?.on("error", () => {});
