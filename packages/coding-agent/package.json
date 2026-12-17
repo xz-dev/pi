@@ -39,6 +39,7 @@
 		"test": "vitest --run && vitest --run --config vitest.isolated.config.ts",
 		"generate:schemas": "node --import ./src/experimental/source-resolver.ts scripts/generate-schemas.ts",
 		"generate:references": "node --import ./src/experimental/source-resolver.ts scripts/generate-references.ts",
+		"test:ownership-integration": "vitest --run --config vitest.integration.config.ts",
 		"prepublishOnly": "npm run clean && npm run build"
 	},
 	"dependencies": {
