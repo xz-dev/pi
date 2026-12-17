@@ -34,9 +34,12 @@
 #      lists each input tip. The changelog gate still inspects
 #      merge-base(upstream, patch)..patch on the input ref itself.
 #   4. Empty. A replayed commit whose patch is already present is dropped and
-#      logged. If the input's integration tree equals the tree it started
-#      from, the replay fails with "Empty patch integration for ...". Retiring
-#      an input stays an explicit decision.
+#      logged. A commit that hit a deferred intermediate conflict and then
+#      resolves to the current tree is kept as an empty commit with its
+#      original author, so WIP/fixup history survives. If the input's
+#      integration tree equals the tree it started from, the replay fails
+#      with "Empty patch integration for ...". Retiring an input stays an
+#      explicit decision.
 #   5. Tree and conflicts. The integration tree is exactly the tree the
 #      previous mechanism produced: a squash merge for an independent input,
 #      a predecessor-relative range diff (package-lock.json excluded) for a
@@ -846,11 +849,12 @@ restore_head_lockfile() {
 }
 
 commit_replayed() {
-	# commit_replayed <original-sha> <label>
+	# commit_replayed <original-sha> <label> [git-commit-flags...]
 	# Author name, email and author date come from the original commit. The
 	# committer is the bot configured on this scratch target. The committer
 	# date is the original committer date.
 	local commit="$1" label="$2" msgfile name email author_date committer_date
+	shift 2
 	msgfile="$(mktemp "${TMPDIR_WORK}/replay-msg.XXXXXX")"
 	git log -1 --format=%B "$commit" >"$msgfile"
 	git interpret-trailers --in-place --trailer "Downstream-Input: ${label} ${commit}" "$msgfile"
@@ -862,7 +866,7 @@ commit_replayed() {
 	GIT_AUTHOR_EMAIL="$email" \
 	GIT_AUTHOR_DATE="$author_date" \
 	GIT_COMMITTER_DATE="$committer_date" \
-		git commit -F "$msgfile" >/dev/null
+		git commit "$@" -F "$msgfile" >/dev/null
 	rm -f "$msgfile"
 }
 
@@ -881,7 +885,7 @@ align_replay() {
 
 replay_one() {
 	# replay_one <original-sha> <label> <flags> <predecessor-or-empty>
-	local commit="$1" label="$2" flags="$3" pred="$4" mainline=() pick_err
+	local commit="$1" label="$2" flags="$3" pred="$4" mainline=() pick_err deferred=0
 	if [[ "$(git cat-file -p "$commit" | grep -c '^parent ')" -gt 1 ]]; then
 		mainline=(-m 1)
 	fi
@@ -889,6 +893,7 @@ replay_one() {
 	if ! git cherry-pick -n "${mainline[@]}" "$commit" >"$pick_err" 2>&1; then
 		if [[ -n "$(unmerged_list)" ]]; then
 			defer_replay_conflicts "$label" "$commit" "$flags"
+			deferred=1
 		elif git diff --cached --quiet && git diff --quiet && grep -q 'empty' "$pick_err"; then
 			git cherry-pick --quit >/dev/null 2>&1 || true
 			rm -f "$pick_err"
@@ -905,6 +910,13 @@ replay_one() {
 		restore_head_lockfile
 	fi
 	if git diff --cached --quiet && git diff --quiet; then
+		if ((deferred)); then
+			# A deferred conflict can resolve to the current tree. Keep the original
+			# commit as empty so its author and WIP/fixup history survive.
+			commit_replayed "$commit" "$label" --allow-empty
+			say "kept conflict-deferred replay of $label $commit as empty commit"
+			return 0
+		fi
 		git reset --quiet --hard HEAD
 		say "dropped empty replay of $label $commit (absorbed upstream)"
 		return 0
