@@ -208,6 +208,9 @@ describe("background compaction settings", () => {
 				compaction: { background: false, backgroundStartRatio: 0.6 },
 			}).getCompactionBackgroundStartRatio(),
 		).toBeUndefined();
+		const disabled = SettingsManager.inMemory({ compaction: { background: false } });
+		expect(disabled.getCompactionBackgroundEnabled()).toBe(false);
+		expect(disabled.getCompactionBackgroundStartRatio()).toBeUndefined();
 	});
 
 	it("persists the background toggle across reload", async () => {
