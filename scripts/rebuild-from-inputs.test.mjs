@@ -927,6 +927,79 @@ test("replay keeps each original author and bot-authors the input marker", () =>
 	}
 });
 
+test("conflict-deferred WIP and fixup commits keep their authors while generated commits stay bot-authored", () => {
+	const fixture = buildFixture();
+	const base = Array.from({ length: 20 }, (_, i) => `line${i + 1}`).join("\n") + "\n";
+	const upstream = fixture.file("conflict.txt", base, "conflict base", "upstream-main");
+	const commitAs = (name, email, date, message) => {
+		execFileSync("git", ["add", "--", "conflict.txt"], { cwd: fixture.dir });
+		execFileSync("git", ["commit", "-q", "-m", message], {
+			cwd: fixture.dir,
+			env: {
+				...process.env,
+				GIT_AUTHOR_NAME: name,
+				GIT_AUTHOR_EMAIL: email,
+				GIT_AUTHOR_DATE: date,
+				GIT_COMMITTER_NAME: name,
+				GIT_COMMITTER_EMAIL: email,
+				GIT_COMMITTER_DATE: date,
+			},
+		});
+		return fixture.run("git rev-parse HEAD").trim();
+	};
+	fixture.run(`git checkout -q -B patch/skill-overrides ${upstream}`);
+	writeFileSync(join(fixture.dir, "conflict.txt"), base.replace("line1", "wip-line1").replace("line20", "wip-line20"));
+	const wip = commitAs("WIP Author", "wip@invalid", "2020-02-03T04:05:06Z", "WIP: temporary conflicting edit");
+	writeFileSync(join(fixture.dir, "conflict.txt"), base.replace("line20", "wip-line20"));
+	const fixup = commitAs("Fixup Author", "fixup@invalid", "2020-02-04T05:06:07Z", "fixup! WIP: temporary conflicting edit");
+	fixture.run(`git checkout -q -B ci ${upstream}`);
+	writeFileSync(join(fixture.dir, "conflict.txt"), base.replace("line1", "ci-line1"));
+	fixture.run("git add -- conflict.txt");
+	fixture.run("git commit -q -m ci-conflict");
+	const ci = fixture.run("git rev-parse HEAD").trim();
+	const { target, out } = replay(fixture, [
+		"--upstream", upstream,
+		"--ci", ci,
+		"--patch", `skill-overrides=${fixup}`,
+	]);
+	try {
+		assert.match(out, /deferred 1 intermediate conflicts while replaying patch\/skill-overrides /);
+		assert.match(out, new RegExp(`kept conflict-deferred replay of patch/skill-overrides ${wip} as empty commit`));
+		assert.match(out, new RegExp(`kept conflict-deferred replay of patch/skill-overrides ${fixup} as empty commit`));
+		assert.doesNotMatch(out, /dropped empty replay of patch\/skill-overrides [0-9a-f]{40} \(absorbed upstream\)/);
+		assert.deepEqual(log(target), [
+			"base",
+			"conflict base",
+			"ci-conflict",
+			"WIP: temporary conflicting edit",
+			"fixup! WIP: temporary conflicting edit",
+			"align patch/skill-overrides replay to integration tree",
+			"record upstream sync inputs (diagnostic subset)",
+		]);
+		const row = (rev, fmt) => execFileSync("git", ["log", "-1", `--format=${fmt}`, rev], { cwd: target, encoding: "utf8" }).trim();
+		const originalDate = (sha) => execFileSync("git", ["log", "-1", "--format=%aI", sha], { cwd: fixture.dir, encoding: "utf8" }).trim();
+		for (const [rev, name, email, sha] of [
+			["HEAD~3", "WIP Author", "wip@invalid", wip],
+			["HEAD~2", "Fixup Author", "fixup@invalid", fixup],
+		]) {
+			assert.equal(row(rev, "%an"), name);
+			assert.equal(row(rev, "%ae"), email);
+			assert.equal(row(rev, "%aI"), originalDate(sha));
+			assert.equal(row(rev, "%cn"), "github-actions[bot]");
+			assert.equal(row(rev, "%ce"), "41898282+github-actions[bot]@users.noreply.github.com");
+			assert.match(row(rev, "%B"), new RegExp(`^Downstream-Input: patch/skill-overrides ${sha}$`, "m"));
+		}
+		assert.equal(row("HEAD~1", "%an"), "github-actions[bot]");
+		assert.equal(row("HEAD~1", "%ae"), "41898282+github-actions[bot]@users.noreply.github.com");
+		assert.equal(row("HEAD~1", "%cn"), "github-actions[bot]");
+		assert.equal(row("HEAD", "%an"), "github-actions[bot]");
+		assert.equal(row("HEAD", "%ae"), "41898282+github-actions[bot]@users.noreply.github.com");
+		assert.equal(readFileSync(join(target, "conflict.txt"), "utf8"), base.replace("line1", "ci-line1").replace("line20", "wip-line20"));
+	} finally {
+		cleanup(fixture, target);
+	}
+});
+
 test("a wide intermediate conflict still reaches the net-merge tree", () => {
 	// More unmerged paths than a pipe buffer. grep -q must not hide them.
 	const fixture = buildFixture();
