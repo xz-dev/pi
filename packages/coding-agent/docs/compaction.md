@@ -42,7 +42,7 @@ During a multi-turn agent run, Pi checks the canonical projected context after t
 
 ### Background Compaction
 
-Waiting for the summary at the threshold stalls the agent for the duration of a summarization request. With `compaction.background` enabled (`false` by default), Pi starts the threshold compaction early instead:
+Waiting for the summary at the threshold stalls the agent for the duration of a summarization request. With `compaction.background` enabled (the default; set it to `false` to wait at the threshold), Pi starts the threshold compaction early instead:
 
 1. At the same points where it checks the threshold (before the next assistant response and before delivering new input), Pi starts summarizing in the background once the projected context reaches `contextWindow - reserveTokens` minus `min(32768, (1 - backgroundStartRatio) * (contextWindow - reserveTokens))`. The `backgroundStartRatio` setting (default `0.85`) bounds how early background work may start on small windows; the 32768-token fixed budget bounds it on large windows. It snapshots the current branch, runs `session_before_compact` with `reason: "threshold"`, and generates the summary without blocking the agent.
 2. The agent keeps working. Messages appended meanwhile come after the snapshot's `firstKeptEntryId`, so the compaction keeps them verbatim. Background work alone does not make `AgentSession.isCompacting` true.
