@@ -1,6 +1,5 @@
 import { win32 } from "node:path";
 import { cacheShellConfig, getPowerShellConfig, getShellEnv } from "../../utils/shell.ts";
-import type { ShellOwnershipOptions } from "./bash.ts";
 import {
 	type BashOperations,
 	type BashSpawnContext,
@@ -11,6 +10,7 @@ import {
 	type createBashTool,
 	createLocalShellOperations,
 	createShellToolDefinition,
+	type ShellOwnershipOptions,
 	type ShellToolConfig,
 } from "./bash.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
