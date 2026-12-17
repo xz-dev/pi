@@ -93,6 +93,13 @@ for name in CI GITHUB_ACTIONS; do
 	[[ -z "$value" ]] || test_env+=("$name=$value")
 done
 
+# Combined ownership integration entry: mandatory in combined trees. The product
+# test directory owns the entry and its Vitest configuration; this runner must
+# fail when the script, configuration or entry is missing, undiscovered or failing.
+run_ownership_integration() {
+	env -i "${test_env[@]}" npm run test:ownership-integration --workspace packages/coding-agent
+}
+
 # Downstream: vitest skips names in scripts/catalog-drift-test-skips.txt.
 # CI passes `scripts/test-suite.sh <suite>` (upstream's entry). That command is run here so the
 # skip applies on Linux and macOS. PI_TEST_WORKSPACE_GROUP is the upstream-sync grouping.
@@ -101,7 +108,11 @@ echo "Running tests without API keys in isolated home: $test_root/home"
 if [[ "${1-}" == scripts/test-suite.sh && $# -eq 2 ]]; then
 	suite="$2"
 	if [[ "$suite" != other ]]; then
-		exec env -i "${test_env[@]}" npm run test --workspace "packages/$suite" -- --testNamePattern="$skip_pattern"
+		env -i "${test_env[@]}" npm run test --workspace "packages/$suite" -- --testNamePattern="$skip_pattern"
+		if [[ "$suite" == coding-agent ]]; then
+			run_ownership_integration
+		fi
+		exit 0
 	fi
 	args=()
 	for dir in packages/*/; do
@@ -130,4 +141,7 @@ esac
 if [[ -z "${PI_TEST_WORKSPACE_GROUP-}" || "$PI_TEST_WORKSPACE_GROUP" == other ]]; then
 	env -i "${test_env[@]}" npm run test:scripts
 fi
-exec env -i "${test_env[@]}" npm run test "${workspace_args[@]}" --if-present -- --testNamePattern="$skip_pattern"
+env -i "${test_env[@]}" npm run test "${workspace_args[@]}" --if-present -- --testNamePattern="$skip_pattern"
+if [[ -z "${PI_TEST_WORKSPACE_GROUP-}" || "$PI_TEST_WORKSPACE_GROUP" == coding-agent ]]; then
+	run_ownership_integration
+fi
