@@ -53,6 +53,16 @@ ownership 开启时，pi SHALL 在每次 tool call 执行期间建立进程所�
 - **WHEN** 作用域包装的子进程启动
 - **THEN** 其环境不含 `CONTRACT_ENV_KEYS` 与 `PI_PROCWARD_BOOTSTRAP_NONCE`
 
+#### Scenario: 自定义 argv0 不变成参数
+- **WHEN** 作用域内 `spawn(file, args, { argv0: "custom" })`
+- **THEN** Node 内部 `args[0]` 的 argv0 不被当作 `argv[1]` 传给被包装命令；原始自定义 argv0 值本身在 procward 包装后不保留（列为不支持）
+
+#### Scenario: kill(0) 与信号语义
+- **WHEN** 调用方对已接管的 `ChildProcess` 调用 `child.kill(0)`
+- **THEN** 只做存活探测，不取消受管任务
+- **WHEN** 调用方传入非 0 信号（如 `SIGTERM`）
+- **THEN** 按 Node/系统信号语义转发，不吞掉 signal 参数；procward 收到信号后仍清理进程树并给出完成记录
+
 ### Requirement: 作用域生命周期清理进程树
 
 作用域 SHALL 在以下事件取消其已登记任务并清理进程树：tool call 正常返回或抛错（`finally`）、AbortSignal abort、tool timeout 触发的 abort、会话退出。取消 SHALL 复用 `process-ownership/execution-completion` 的确认语义（`unconfirmed` 不报告为成功）。作用域关闭后才发起的 spawn SHALL 被立即取消。
@@ -73,13 +83,21 @@ ownership 开启时，pi SHALL 在每次 tool call 执行期间建立进程所�
 - **WHEN** 会话退出时仍有作用域内启动的任务
 - **THEN** registry 关闭取消所有 pending 与已登记任务
 
+#### Scenario: 进入时 signal 已 abort
+- **WHEN** `runWithToolProcessScope` 收到已 aborted 的 signal
+- **THEN** 作用域在入口即取消；其内 spawn 不停留在运行状态（procward 对过早 CANCEL 返回错误记录时保持 unconfirmed 可见）
+
+#### Scenario: IPC 子进程已退出
+- **WHEN** IPC stdio 子进程已退出后作用域取消
+- **THEN** 不再用该旧 pid 调用 `killProcessTree`
+
 #### Scenario: 嵌套作用域
 - **WHEN** 一个 tool call 的作用域内又建立内层作用域（嵌套 tool call）
 - **THEN** 内层 spawn 归属内层 provenance；内层结束后外层继续接管外层 spawn；外层取消时其覆盖的任务同样被清理
 
 ### Requirement: 旧 ownership 入口保留兼容
 
-`ShellOwnershipOptions`、`BashToolOptions.ownership`、`PowerShellToolOptions.ownership` SHALL 继续存在并可被调用；传入 `ownership.enabled` 时 SHALL 通过同一 host scope 机制执行（不得恢复第二套并行归属机制）。`ownership.procwardBinary` SHALL 作为该次作用域的显式 helper 覆盖。`ownership.purpose` 无 provenance 时 MAY 不再用于 registry 的 purpose 字段。
+`ShellOwnershipOptions`、`BashToolOptions.ownership`、`PowerShellToolOptions.ownership` SHALL 继续存在并可被调用；传入 `ownership.enabled` 时 SHALL 通过同一 host scope 机制执行（不得恢复第二套并行归属机制）。`ownership.procwardBinary` SHALL 作为该次作用域的显式 helper 覆盖。`ownership.purpose` SHALL 在无 provenance 时作为 registry 的 purpose 字段。
 
 #### Scenario: 旧入口仍可接管子进程
 - **WHEN** 调用方用旧的 `createLocalBashOperations({ ownership: { enabled: true, registry, procwardBinary } })` 执行命令
