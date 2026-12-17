@@ -120,6 +120,7 @@ jobs:
             +refs/heads/patch/long-turn-runner:refs/remotes/origin/patch/long-turn-runner \
             +refs/heads/patch/tui-prompt-feedback:refs/remotes/origin/patch/tui-prompt-feedback \
             +refs/heads/patch/process-ownership:refs/remotes/origin/patch/process-ownership \
+            +refs/heads/patch/host-tool-ownership:refs/remotes/origin/patch/host-tool-ownership \
             +refs/heads/patch/extension-node-fallback:refs/remotes/origin/patch/extension-node-fallback \
             +refs/heads/patch/node-fallback-pi-fabric-compat:refs/remotes/origin/patch/node-fallback-pi-fabric-compat \
             +refs/heads/patch/bun-native-sdk-import:refs/remotes/origin/patch/bun-native-sdk-import \
@@ -203,6 +204,7 @@ jobs:
             long-turn-runner \
             tui-prompt-feedback \
             process-ownership \
+            host-tool-ownership \
             extension-node-fallback \
             node-fallback-pi-fabric-compat \
             bun-native-sdk-import \
