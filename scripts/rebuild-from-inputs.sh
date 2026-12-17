@@ -212,6 +212,7 @@ PATCH_ORDER=(
 	prompt-invocation-cards
 	plugin-dependency-updates
 	long-turn-runner
+	lease-auto-detached-tasks
 	tui-prompt-feedback
 	process-ownership
 	host-tool-ownership
@@ -267,6 +268,7 @@ CHAIN_EDGES=(
 	message-origin:stabilize-extension-message-clicks
 	collapse-expanded-input:prompt-invocation-cards
 	prompt-invocation-cards:long-turn-runner
+	long-turn-runner:lease-auto-detached-tasks
 	long-turn-runner:tui-prompt-feedback
 	compact-input-dock:responsive-selectors
 	ws-retry-jitter:distribution-retry-defaults
