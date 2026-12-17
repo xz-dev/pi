@@ -224,7 +224,9 @@ test("complete marker and workflow declare the same common-first patch vector", 
 		assert.deepEqual(applied, ["ci", ...order, "openspec"]);
 		assert.equal(applied.filter(name => name === "session-shutdown-contract").length, 1);
 		assert.equal((marker.match(/^origin\/patch\/session-shutdown-contract /gm) ?? []).length, 1);
-		assert.equal(order.length, 66);
+		assert.equal(order.length, 67);
+		assert.equal(order[order.indexOf("message-origin") + 1], "request-switch-notices");
+		assert.equal(order[order.indexOf("request-switch-notices") + 1], "model-thinking-sort");
 		assert.equal(order[order.indexOf("embedded-bun-capture-env") + 1], "single-executable");
 		// radius-credential-gateway-fixture retired: upstream 72e6db45af fixed the same red.
 		assert.ok(!order.includes("env-connection-close-windows"));
@@ -1111,6 +1113,7 @@ for (const [ancestor, descendant] of [
 	["startup-submit-readiness", "cold-start-retry"],
 	["cold-start-retry", "compaction-boundary-insert"],
 	["session-compression", "message-origin"],
+	["message-origin", "request-switch-notices"],
 	["compaction-boundary-insert", "async-compaction"],
 	["async-compaction", "session-compression"],
 	["message-origin", "collapse-expanded-input"],
@@ -1231,7 +1234,9 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(sync.includes("refs/heads/patch/env-native-test-fixtures:refs/remotes/origin/patch/env-native-test-fixtures"));
 	assert.ok(sync.includes("            env-native-test-fixtures \\\n"));
 	const order = readFileSync(SCRIPT, "utf8").match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
-	assert.equal(order.length, 66);
+	assert.equal(order.length, 67);
+	assert.ok(sync.includes("refs/heads/patch/request-switch-notices:refs/remotes/origin/patch/request-switch-notices"));
+	assert.ok(sync.includes("            request-switch-notices \\\n"));
 	assert.equal(order[order.indexOf("env-process-output-drain") + 1], "env-http-timeout-range");
 	assert.equal(order[0], "session-shutdown-contract");
 	assert.equal(order.filter(name => name === "session-shutdown-contract").length, 1);
