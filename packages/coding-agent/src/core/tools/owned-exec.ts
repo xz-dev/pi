@@ -22,6 +22,8 @@ export interface OwnedExecOptions {
 	readonly provenance?: OwnedTaskProvenance;
 	/** Command text for tasks whose argv carries only a shell wrapper. */
 	readonly displayCommand?: string;
+	/** Index of the duplex control pipe. The fixed `stdio` tuple uses 3. */
+	readonly controlFd?: number;
 }
 
 export interface OwnedSpawn {
@@ -31,8 +33,9 @@ export interface OwnedSpawn {
 	readonly ready: Promise<OwnedTask | undefined>;
 	/** Direct-runtime command result, independently of later C + EOF; completion keeps full native X. */
 	readonly primaryExit: Promise<number | undefined>;
-	/** Attach the spawned child's duplex control endpoint at fd 3. */
+	/** Attach the spawned child's duplex control endpoint at `controlFd`. */
 	finalize(child: ChildProcess): void;
+	readonly controlFd: number;
 	readonly completion: Promise<OwnedCompletion>;
 	cancel(): Promise<OwnedCompletion>;
 }
@@ -40,6 +43,7 @@ export interface OwnedSpawn {
 export function prepareOwnedSpawn(options: OwnedExecOptions, command: string, args: string[]): OwnedSpawn | undefined {
 	if (options.procwardBinary === undefined) return undefined;
 	assertSessionProcessesOpen(options.registry);
+	const controlFd = options.controlFd ?? 3;
 	let control: Duplex | undefined;
 	let task: OwnedTask | undefined;
 	let record = "";
@@ -113,6 +117,9 @@ export function prepareOwnedSpawn(options: OwnedExecOptions, command: string, ar
 		settle();
 	};
 	const sendCancellation = () => {
+		// Send CANCEL even before S so a peer that never emits S still gets cancellation.
+		// Real procward answers an early CANCEL with an E record (unconfirmed); that is
+		// preferable to waiting for the reap deadline with no signal sent.
 		if (!control || cancellationSent || transportEnded || invalid || settled) return;
 		cancellationSent = true;
 		control.write(CANCEL_REQUEST, (error) => {
@@ -133,7 +140,8 @@ export function prepareOwnedSpawn(options: OwnedExecOptions, command: string, ar
 		command: options.procwardBinary,
 		// Default primary-exit cleanup starts at X. --quiet suppresses only the routine
 		// Linux cgroup-fallback notice; user stderr and fatal diagnostics pass through.
-		args: ["run", "--quiet", "--control-fd", "3", "--", command, ...args],
+		args: ["run", "--quiet", "--control-fd", String(controlFd), "--", command, ...args],
+		controlFd,
 		// libuv's Unix UV_CREATE_PIPE uses socketpair(SOCK_STREAM). Extra
 		// stdio pipes are duplex; no listener, socket path or retained peer is
 		// needed. See Node deps/uv/src/unix/process.c: uv__process_init_stdio.
@@ -152,7 +160,7 @@ export function prepareOwnedSpawn(options: OwnedExecOptions, command: string, ar
 				if (!transportEnded && !invalid) armReapDeadline();
 				settle();
 			});
-			const endpoint = child.stdio[3];
+			const endpoint = child.stdio[controlFd];
 			if (!(endpoint instanceof Duplex) || child.pid === undefined) {
 				invalidate();
 				return;
