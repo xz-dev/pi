@@ -427,6 +427,15 @@ test("upstream sync integrates host-tool-ownership through process-ownership", (
   );
 });
 
+test("upstream sync integrates lease-auto-detached-tasks on long-turn-runner", () => {
+  assertPatchIntegrated(syncScript, "lease-auto-detached-tasks");
+  assertChainEdge(syncScript, "long-turn-runner", "lease-auto-detached-tasks");
+  assert.match(
+    syncWorkflowText,
+    /\+refs\/heads\/patch\/lease-auto-detached-tasks:refs\/remotes\/origin\/patch\/lease-auto-detached-tasks/,
+  );
+});
+
 test("esc abort integration builds the workspace dependency graph before focused regressions", () => {
   const steps = escWorkflow.jobs["esc-abort-integration"].steps;
   assert.equal(
