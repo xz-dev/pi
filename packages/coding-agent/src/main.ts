@@ -1128,9 +1128,14 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		await runRpcMode(runtime);
 	} else if (appMode === "interactive") {
 		announcePackageInstalls = false;
+		const startupNotices = resourceLoader.takeStartupNotices?.() ?? [];
+		const interactiveStartupDiagnostics =
+			startupNotices.length === 0
+				? startupDiagnostics
+				: [...startupDiagnostics, ...startupNotices.map((message) => ({ type: "info" as const, message }))];
 		const interactiveMode = new InteractiveMode(runtime, {
 			migratedProviders,
-			startupDiagnostics,
+			startupDiagnostics: interactiveStartupDiagnostics,
 			// A fallback to another model is already in startupDiagnostics.
 			modelFallbackMessage: session.model ? undefined : modelFallbackMessage,
 			autoTrustOnReloadCwd,
