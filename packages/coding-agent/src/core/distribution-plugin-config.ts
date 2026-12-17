@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { PackageManager } from "./package-manager.ts";
+import { pathsEqual } from "../utils/paths.ts";
+import type { PackageManager, ResolvedResource } from "./package-manager.ts";
 import type { SettingsManager } from "./settings-manager.ts";
 
 export const TOKEN_ECONOMIZER_PACKAGE_SOURCE = "git:github.com/microsoft/TokenEconomizer";
@@ -18,7 +19,8 @@ export type TokenEconomizerConfigResult =
 
 export interface EnsureTokenEconomizerConfigOptions {
 	settingsManager: Pick<SettingsManager, "distributionPackages" | "getEnableBuiltinPackages">;
-	packageManager: Pick<PackageManager, "getInstalledPath" | "listConfiguredPackages">;
+	packageManager: Pick<PackageManager, "getInstalledPath">;
+	resolvedExtensions: readonly ResolvedResource[];
 	homeDir?: string;
 }
 
@@ -38,14 +40,22 @@ export function ensureTokenEconomizerConfig(options: EnsureTokenEconomizerConfig
 	) {
 		return { status: "skipped" };
 	}
-	const configured = packageManager.listConfiguredPackages();
-	const active = (source: string) => configured.some((pkg) => pkg.scope === "user" && pkg.source === source);
-	if (!active(TOKEN_ECONOMIZER_PACKAGE_SOURCE) || !active(OPENAI_API_EXTENSION_PACKAGE_SOURCE)) {
+	const configured = options.resolvedExtensions;
+	const enabledFrom = (source: string) =>
+		configured.some((resource) => resource.enabled && resource.metadata.source === source);
+	if (!enabledFrom(TOKEN_ECONOMIZER_PACKAGE_SOURCE) || !enabledFrom(OPENAI_API_EXTENSION_PACKAGE_SOURCE)) {
 		return { status: "skipped" };
 	}
 	const installedRoot = packageManager.getInstalledPath(OPENAI_API_EXTENSION_PACKAGE_SOURCE, "user");
 	if (!installedRoot) return { status: "skipped" };
 	const entryPath = join(installedRoot, "index.ts");
+	const openaiEntryEnabled = configured.some(
+		(resource) =>
+			resource.enabled &&
+			resource.metadata.source === OPENAI_API_EXTENSION_PACKAGE_SOURCE &&
+			pathsEqual(resource.path, entryPath),
+	);
+	if (!openaiEntryEnabled) return { status: "skipped" };
 	try {
 		if (!statSync(entryPath).isFile()) return { status: "skipped" };
 	} catch {
