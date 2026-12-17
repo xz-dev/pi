@@ -13,6 +13,7 @@ export type { ResourceCollision, ResourceDiagnostic } from "./diagnostics.ts";
 import { canonicalizePath, isLocalPath, isPathWithin, pathsEqual, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import { createEventBus, type EventBus } from "./event-bus.ts";
+import { ensureTokenEconomizerConfig, formatTokenEconomizerConfigNotice } from "./distribution-plugin-config.ts";
 import {
 	clearExtensionCache,
 	createExtensionRuntime,
@@ -199,6 +200,7 @@ export interface ResourceLoader {
 	getAppendSystemPromptSources(): Array<{ path: string }>;
 	extendResources(paths: ResourceExtensionPaths): void;
 	reload(options?: ResourceLoaderReloadOptions): Promise<void>;
+	takeStartupNotices?(): string[];
 }
 
 function resolvePromptInput(input: string | undefined, description: string): string | undefined {
@@ -319,6 +321,7 @@ export function loadProjectContextFiles(options: {
 export interface DefaultResourceLoaderOptions {
 	cwd: string;
 	agentDir: string;
+	homeDir?: string;
 	settingsManager?: SettingsManager;
 	eventBus?: EventBus;
 	/** Where git and npm output goes when packages are installed or refreshed. Default `inherit`. */
@@ -362,6 +365,7 @@ export interface DefaultResourceLoaderOptions {
 export class DefaultResourceLoader implements ResourceLoader {
 	private cwd: string;
 	private agentDir: string;
+	private homeDir?: string;
 	private settingsManager: SettingsManager;
 	private eventBus: EventBus;
 	private packageManager: DefaultPackageManager;
@@ -417,11 +421,13 @@ export class DefaultResourceLoader implements ResourceLoader {
 	private resourceMetadataByPath: Map<string, PathMetadata>;
 	private lastPromptPaths: string[];
 	private lastThemePaths: string[];
+	private startupNotices: string[] = [];
 	private loaded: boolean;
 
 	constructor(options: DefaultResourceLoaderOptions) {
 		this.cwd = resolvePath(options.cwd);
 		this.agentDir = resolvePath(options.agentDir);
+		this.homeDir = options.homeDir;
 		this.settingsManager = options.settingsManager ?? SettingsManager.create(this.cwd, this.agentDir);
 		this.eventBus = options.eventBus ?? createEventBus();
 		const factories = options.extensionFactories ?? [];
@@ -477,6 +483,22 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 	getExtensions(): LoadExtensionsResult {
 		return this.extensionsResult;
+	}
+
+	takeStartupNotices(): string[] {
+		const notices = this.startupNotices;
+		this.startupNotices = [];
+		return notices;
+	}
+
+	private ensureDistributionPluginConfig(): void {
+		if (this.noExtensions) return;
+		const result = ensureTokenEconomizerConfig({
+			settingsManager: this.settingsManager,
+			packageManager: this.packageManager,
+			homeDir: this.homeDir,
+		});
+		if (result.status === "created") this.startupNotices.push(formatTokenEconomizerConfigNotice(result.path));
 	}
 
 	getSkills(): { skills: Skill[]; diagnostics: ResourceDiagnostic[] } {
@@ -576,6 +598,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 		// reload() preserves SettingsManager.projectTrusted and reloads settings for that trust state.
 		await this.settingsManager.reload();
 		const resolvedPaths = await this.packageManager.resolve();
+		this.ensureDistributionPluginConfig();
 		const cliExtensionPaths = await this.packageManager.resolveExtensionSources(this.additionalExtensionPaths, {
 			temporary: true,
 		});
@@ -733,6 +756,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 	private async loadCurrentExtensionSet(options: { includeInlineFactories: boolean }): Promise<LoadExtensionsResult> {
 		const resolvedPaths = await this.packageManager.resolve();
+		this.ensureDistributionPluginConfig();
 		const cliExtensionPaths = await this.packageManager.resolveExtensionSources(this.additionalExtensionPaths, {
 			temporary: true,
 		});
