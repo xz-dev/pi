@@ -87,7 +87,17 @@
 - IPC stdio 子进程：不改成 procward control-fd 包装（fd3 与控制通道冲突），只按进程组 pid 追踪；作用域取消时 `killProcessTree`，不登记 registry、不提供 unconfirmed 确认语义，属于尽力而为。
 - 无作用域的 spawn：原样通过，不接管。
 - Windows/macOS 平台的真实 procward 语义未在本机验证。
-- 自定义 `argv0` 的 spawn 归属假设 `options.args[0] === file`；未测试。
+- 自定义 `argv0`：已修 `commandArgs` 始终按 Node 内部 `args[0]=argv0` 剥离，`argv0` 不再被插入命令参数；但原自定义 `argv0` 值在 procward 包装下不保留，属于不支持场景。
+
+### D9. 复核修复（透明性）
+
+复核发现并已用短命探针复现、修复：
+- `child.kill` 无条件覆盖：`kill(0)` 会取消进程而非探活，且忽略信号参数。修复为删除覆盖，沿用 Node 原生 signal 语义（探针：真实 procward 收到 SIGTERM 后树清理且 completion confirmed；SIGKILL 亦实测树死亡）。
+- `groupPids` 不随 IPC 子进程退出删除：旧 pid 会在收尾被再次 `killProcessTree`。修复为 `exit` 时从集合删除；探针 spy `process.kill` 验证无旧 pid kill。
+- 进入时 signal 已 aborted：`addEventListener("abort")` 永不再触发。修复为入口即 `cancelScope`。CANCEL 立即发送（不等 `S`）：若等 `S`，永不发 `S` 的 peer 只能等 15s reap deadline；A/B 实测定向用例 51.5s → 4.3s、完整 SDK 55s → 8.3s。真实 procward 对过早 CANCEL 返回 `E 125`，状态保持 unconfirmed 可见（快速结束，不伪装确认）；无 `S` 的 peer 正常收到 CANCEL（时序断言 <2s）。
+- `commandArgs` 自定义 `argv0`：原先 `args[0] !== file` 时把 argv0 当参数塞进 argv[1]。修复为始终 `args.slice(1)`。
+- 兼容入口无 provenance 时保留 `ownership.purpose`（此前变为 "tool process"）。
+- 新增测试：并行独立作用域交错取消互不影响、kill(0)/SIGTERM、已 abort 信号、argv0、已退出 IPC pid、legacy purpose；结果 peer 8 passed、real helper 6 passed，`npm run check` 退出 0。
 
 ## Risks / Trade-offs
 
