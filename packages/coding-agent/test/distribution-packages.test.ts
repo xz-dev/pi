@@ -40,19 +40,14 @@ describe("distribution packages", () => {
 		};
 	}
 
-	it("offers native MCP and includes only the selected Caveman skill from the Git source", () => {
+	it("offers native MCP without removed Caveman packages and keeps one TokenEconomizer", () => {
 		const sources = DISTRIBUTION_PACKAGES.map((pkg) => (typeof pkg === "string" ? pkg : pkg.source));
-		expect(sources).toHaveLength(32);
+		expect(sources).toHaveLength(30);
 		expect(new Set(sources).size).toBe(sources.length);
 		expect(sources).not.toContain("npm:pi-mcp-adapter");
-		expect(sources).toContain("npm:@caveman-ai/pi");
-		expect(DISTRIBUTION_PACKAGES).toContainEqual({
-			source: "git:github.com/JuliusBrussee/caveman",
-			skills: ["skills/caveman/SKILL.md"],
-			extensions: [],
-			prompts: [],
-			themes: [],
-		});
+		expect(sources).not.toContain("npm:@caveman-ai/pi");
+		expect(sources).not.toContain("git:github.com/JuliusBrussee/caveman");
+		expect(sources.filter((source) => source === "git:github.com/microsoft/TokenEconomizer")).toHaveLength(1);
 	});
 
 	it("resolves and lists the fallback without saving it in an existing user file", async () => {
