@@ -118,6 +118,7 @@ jobs:
             +refs/heads/patch/prompt-invocation-cards:refs/remotes/origin/patch/prompt-invocation-cards \
             +refs/heads/patch/plugin-dependency-updates:refs/remotes/origin/patch/plugin-dependency-updates \
             +refs/heads/patch/long-turn-runner:refs/remotes/origin/patch/long-turn-runner \
+            +refs/heads/patch/lease-auto-detached-tasks:refs/remotes/origin/patch/lease-auto-detached-tasks \
             +refs/heads/patch/tui-prompt-feedback:refs/remotes/origin/patch/tui-prompt-feedback \
             +refs/heads/patch/process-ownership:refs/remotes/origin/patch/process-ownership \
             +refs/heads/patch/host-tool-ownership:refs/remotes/origin/patch/host-tool-ownership \
@@ -202,6 +203,7 @@ jobs:
             prompt-invocation-cards \
             plugin-dependency-updates \
             long-turn-runner \
+            lease-auto-detached-tasks \
             tui-prompt-feedback \
             process-ownership \
             host-tool-ownership \
