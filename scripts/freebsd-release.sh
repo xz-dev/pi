@@ -40,7 +40,43 @@ else
 	export PI_XZ_UNPINNED_RUST="$(rustc --version)"
 	echo "Unpinned system Rust for $target: $PI_XZ_UNPINNED_RUST"
 fi
-npm ci --ignore-scripts --include=dev
+# npm 12 blocks git dependencies by default (EALLOWGIT) and its allow-git switch only accepts
+# all/none/root. Verify the only git source is the pinned HTTPS ai-transport commit and its
+# integrity checksum, then allow project/workspace-declared git dependencies for this command only.
+node --input-type=module - <<'NODE'
+import { readFileSync } from "node:fs";
+
+const lock = JSON.parse(readFileSync("package-lock.json", "utf8"));
+const packages = lock.packages ?? {};
+const fields = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
+const gitSpec = /^(?:git(?:\+[^:]+)?:|github:|gitlab:|bitbucket:|ssh:\/\/|https?:\/\/[^#]+\.git(?:#|$))/;
+const declared = [];
+for (const [path, entry] of Object.entries(packages)) {
+	if (path.startsWith("node_modules/")) continue;
+	for (const field of fields) {
+		for (const [name, spec] of Object.entries(entry?.[field] ?? {})) {
+			if (typeof spec === "string" && gitSpec.test(spec)) declared.push({ path, name, spec });
+		}
+	}
+}
+const resolved = Object.entries(packages)
+	.filter(([path, entry]) => path.startsWith("node_modules/") && typeof entry.resolved === "string" && /^(?:git\+|git:\/\/|ssh:\/\/|git@|https?:\/\/[^#]+\.git(?:#|$))/.test(entry.resolved))
+	.map(([path, entry]) => ({ path, resolved: entry.resolved, integrity: entry.integrity }));
+const pinned = /^git\+https:\/\/github\.com\/xz-dev\/pi-extension-utils\.git#([0-9a-f]{40})$/;
+const [dependency] = declared;
+const sha = dependency && pinned.exec(dependency.spec)?.[1];
+const resolvedOk =
+	resolved.length === 1 &&
+	resolved[0].path === "node_modules/@xz-dev/ai-transport" &&
+	typeof resolved[0].integrity === "string" &&
+	resolved[0].integrity.startsWith("sha512-") &&
+	sha &&
+	new RegExp(`^git\\+(?:https|ssh)://(?:git@)?github\\.com/xz-dev/pi-extension-utils\\.git#${sha}$`).test(resolved[0].resolved);
+if (declared.length !== 1 || dependency.name !== "@xz-dev/ai-transport" || !sha || !resolvedOk) {
+	throw new Error("FreeBSD release expects exactly the pinned HTTPS @xz-dev/ai-transport git dependency");
+}
+NODE
+npm ci --ignore-scripts --include=dev --allow-git=root
 # The release workflow transfers the SHA-scoped input artifact with the checkout; never hydrate remotely here.
 node scripts/release-model-input.mjs install .artifacts/release-model-input
 npm run build:offline
