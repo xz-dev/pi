@@ -1,7 +1,25 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { posix, win32 } from "node:path";
 import test from "node:test";
 import YAML from "yaml";
+import { assertPluginTreeUnchanged } from "./lib/extension-node-fallback-tree.mjs";
+
+for (const path of [posix, win32]) {
+	test(`fallback permits only new root install-plan files (${path === win32 ? "Windows" : "POSIX"})`, () => {
+		const key = (...parts) => path.join("plugin", ...parts).slice("plugin".length);
+		const before = { [key("index.ts")]: "source" };
+		const after = { ...before, [key(".pi-extension-load.json")]: "plan", [key(".pi-bundles", "entry.mjs")]: "bundle" };
+		assertPluginTreeUnchanged(before, after, path.sep);
+		for (const name of [key(".pi-extension-load.json.tmp"), key(".pi-bundles-old", "entry.mjs"), key("nested", ".pi-bundles", "entry.mjs"), key("extra.ts")]) {
+			assert.throws(() => assertPluginTreeUnchanged(before, { ...after, [name]: "new" }, path.sep), /fallback added/);
+		}
+		for (const name of Object.keys(after)) {
+			assert.throws(() => assertPluginTreeUnchanged(after, { ...after, [name]: "changed" }, path.sep), /fallback rewrote/);
+		}
+		assert.throws(() => assertPluginTreeUnchanged(before, {}, path.sep), /fallback rewrote/);
+	});
+}
 
 const workflow = YAML.parse(readFileSync(new URL("../.github/workflows/publish-github-release.yml", import.meta.url), "utf8"));
 
