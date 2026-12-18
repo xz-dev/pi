@@ -56,8 +56,9 @@ import {
 	readOpenRouterNativeFinishReason,
 } from "../utils/openrouter-finish-reason.ts";
 import { getProviderEnvValue } from "../utils/provider-env.ts";
+import { createProviderCompressionFetch } from "../utils/provider-http-fetch.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
-import { createRequestCompressionFetch, getRequestCompressionEncoding } from "../utils/request-compression.ts";
+import { getRequestCompressionEncoding } from "../utils/request-compression.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
@@ -279,7 +280,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				options?.headers,
 				options?.identity,
 				options?.fetch ??
-					createRequestCompressionFetch(undefined, (encoding) =>
+					createProviderCompressionFetch(undefined, options?.env, (encoding) =>
 						emitTransport(options?.onTransport, probeTransportLabel("SSE", encoding), model),
 					),
 				cacheSessionId,

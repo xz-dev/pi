@@ -1,3 +1,4 @@
+import { resolveEnvironmentProxy } from "@xz-dev/ai-transport";
 import { minimatch } from "minimatch";
 import OpenAI from "openai";
 import type { ResponseCreateParamsStreaming, ResponseStreamEvent } from "openai/resources/responses/responses.js";
@@ -27,8 +28,9 @@ import {
 import { headersToRecord, providerHeadersToRecord } from "../utils/headers.ts";
 import { type ClientIdentity, getIdentityHeaders } from "../utils/identity.ts";
 import { getProviderEnvValue } from "../utils/provider-env.ts";
+import { createProviderCompressionFetch } from "../utils/provider-http-fetch.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
-import { createRequestCompressionFetch, getRequestCompressionEncoding } from "../utils/request-compression.ts";
+import { getRequestCompressionEncoding } from "../utils/request-compression.ts";
 import { getDeclaredTools, normalizeContext, resolveTranscript } from "../utils/transcript.ts";
 import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
@@ -327,7 +329,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				options?.headers,
 				options?.identity,
 				options?.fetch ??
-					createRequestCompressionFetch(undefined, (encoding) =>
+					createProviderCompressionFetch(undefined, options?.env, (encoding) =>
 						emitTransport(options?.onTransport, probeTransportLabel("SSE", encoding), model),
 					),
 				cacheSessionId,
@@ -392,7 +394,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 
 			const transport = options?.transport || "auto";
 			const sessionId = options?.sessionId;
-			const identityKey = websocketIdentityKey(model, websocketHeaders);
+			const identityKey = websocketIdentityKey(model, websocketHeaders, options?.env);
 			const fallbackState =
 				sessionId && transport !== "sse"
 					? getWebSocketSseFallbackState(OPENAI_RESPONSES_WEBSOCKET_SCOPE, sessionId, identityKey)
@@ -965,9 +967,12 @@ function isSseMediaType(contentType: string | null | undefined): boolean {
 	return contentType?.split(";", 1)[0].trim().toLowerCase() === "text/event-stream";
 }
 
-function websocketIdentityKey(model: Model<"openai-responses">, headers: Headers): string {
+function websocketIdentityKey(model: Model<"openai-responses">, headers: Headers, env?: ProviderEnv): string {
 	// Effective headers include automatic auth; an overridden API key is not part of the wire identity.
-	return `${model.baseUrl}\n${JSON.stringify(headersToRecord(headers))}`;
+	const identity = `${model.baseUrl}\n${JSON.stringify(headersToRecord(headers))}`;
+	// A socket opened through one proxy (or none) is not reused for a different route.
+	const proxy = resolveEnvironmentProxy(resolveResponsesWebSocketUrl(model.baseUrl), env);
+	return proxy ? `${identity}\n${proxy}` : identity;
 }
 
 function resolveResponsesWebSocketUrl(baseUrl?: string): string {
