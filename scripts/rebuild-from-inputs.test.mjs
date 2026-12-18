@@ -224,7 +224,7 @@ test("complete marker and workflow declare the same common-first patch vector", 
 		assert.deepEqual(applied, ["ci", ...order, "openspec"]);
 		assert.equal(applied.filter(name => name === "session-shutdown-contract").length, 1);
 		assert.equal((marker.match(/^origin\/patch\/session-shutdown-contract /gm) ?? []).length, 1);
-		assert.equal(order.length, 69);
+		assert.equal(order.length, 70);
 		assert.equal(order[order.indexOf("message-origin") + 1], "request-switch-notices");
 		assert.equal(order[order.indexOf("request-switch-notices") + 1], "model-thinking-sort");
 		assert.equal(order[order.indexOf("embedded-bun-capture-env") + 1], "single-executable");
@@ -1124,6 +1124,7 @@ for (const [ancestor, descendant] of [
 	["retry-non-retryable-patterns", "ws-cached-empty-delta"],
 	["codex-websocket-recovery", "responses-websocket-transport"],
 	["responses-websocket-transport", "request-compression"],
+	["request-compression", "shared-transport"],
 	["responses-websocket-transport", "provider-transport-indicator"],
 ]) {
 	test(`${descendant} rejects a tip missing ${ancestor}`, () => {
@@ -1237,7 +1238,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(sync.includes("refs/heads/patch/env-native-test-fixtures:refs/remotes/origin/patch/env-native-test-fixtures"));
 	assert.ok(sync.includes("            env-native-test-fixtures \\\n"));
 	const order = readFileSync(SCRIPT, "utf8").match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
-	assert.equal(order.length, 69);
+	assert.equal(order.length, 70);
 	assert.ok(sync.includes("refs/heads/patch/request-switch-notices:refs/remotes/origin/patch/request-switch-notices"));
 	assert.ok(sync.includes("            request-switch-notices \\\n"));
 	assert.ok(sync.includes("refs/heads/patch/host-tool-ownership:refs/remotes/origin/patch/host-tool-ownership"));
@@ -1264,7 +1265,10 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	}
 	const downstreamChanges = readFileSync(join(ROOT, "docs/downstream-changes.md"), "utf8");
 	assert.equal(order.at(-1), "concurrent-session-branches");
-	assert.equal(order[order.indexOf("request-compression") + 1], "llama-compression-probe");
+	assert.equal(order[order.indexOf("request-compression") + 1], "shared-transport");
+	assert.equal(order[order.indexOf("shared-transport") + 1], "llama-compression-probe");
+	assert.ok(sync.includes("refs/heads/patch/shared-transport:refs/remotes/origin/patch/shared-transport"));
+	assert.ok(sync.includes("            shared-transport \\\n"));
 	assert.equal(order[order.indexOf("llama-compression-probe") + 1], "radius-intro-quit");
 	assert.equal(order[order.indexOf("tui-unconsumed-input") + 1], "p4-mac-xcode-26");
 	assert.equal(order[order.indexOf("p4-mac-xcode-26") + 1], "extension-prebundle");
