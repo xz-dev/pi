@@ -12,8 +12,8 @@ export type { ResourceCollision, ResourceDiagnostic } from "./diagnostics.ts";
 
 import { canonicalizePath, isLocalPath, isPathWithin, pathsEqual, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
-import { createEventBus, type EventBus } from "./event-bus.ts";
 import { ensureTokenEconomizerConfig, formatTokenEconomizerConfigNotice } from "./distribution-plugin-config.ts";
+import { createEventBus, type EventBus } from "./event-bus.ts";
 import {
 	clearExtensionCache,
 	createExtensionRuntime,
