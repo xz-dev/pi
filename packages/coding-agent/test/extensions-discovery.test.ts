@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -406,8 +407,15 @@ describe("extensions discovery", () => {
 	});
 
 	it("resolves dependencies from extension's own node_modules", async () => {
-		// Load extension that has its own package.json and node_modules with 'ms' package
-		const extPath = path.resolve(__dirname, "../examples/extensions/with-deps");
+		// Load a copy with its own package.json and node_modules so loading does not write into the example.
+		const sourcePath = path.resolve(__dirname, "../examples/extensions/with-deps");
+		const extPath = path.join(tempDir, "with-deps");
+		fs.mkdirSync(path.join(extPath, "node_modules"), { recursive: true });
+		for (const file of ["index.ts", "package.json", "package-lock.json"]) {
+			fs.copyFileSync(path.join(sourcePath, file), path.join(extPath, file));
+		}
+		const require = createRequire(import.meta.url);
+		fs.cpSync(path.dirname(require.resolve("ms")), path.join(extPath, "node_modules", "ms"), { recursive: true });
 
 		const result = await discoverAndLoadExtensions([extPath], tempDir, tempDir);
 
