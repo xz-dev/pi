@@ -21,6 +21,7 @@ import {
 } from "node:fs";
 import { delimiter, join, resolve, sep, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertPluginTreeUnchanged } from "./lib/extension-node-fallback-tree.mjs";
 
 const usage = `Usage: node scripts/e2e-extension-node-fallback.mjs <standalone-pi> <fresh-receipt-dir> [--case positive|mcp-excluded|plugin-excluded|real-node|compat|cjs-cycle|toolchain|auto|fabric|git-extension|intercom|all]
 
@@ -246,22 +247,6 @@ function treeDigests(dir) {
 }
 const pluginTreeBefore = treeDigests(pluginDir);
 
-function isInstallPlan(relative) {
-	return relative === `${sep}.pi-extension-load.json` || relative.startsWith(`${sep}.pi-bundles${sep}`);
-}
-
-function assertPluginTreeUnchanged() {
-	const after = treeDigests(pluginDir);
-	for (const [relative, digest] of Object.entries(pluginTreeBefore)) {
-		assert.equal(after[relative], digest, `fallback rewrote ${relative}`);
-	}
-	for (const relative of Object.keys(after)) {
-		if (!isInstallPlan(relative) && !(relative in pluginTreeBefore)) {
-			assert.fail(`fallback added ${relative}`);
-		}
-	}
-}
-
 function writeAuth() {
 	writeFileSync(
 		join(env.PI_CODING_AGENT_DIR, "auth.json"),
@@ -355,7 +340,7 @@ async function positiveCase() {
 	const agentBashText = JSON.stringify(observed.bashToolResult ?? {});
 	assert.ok(observed.bashToolResult, "agent-driven bash tool result missing from model context");
 	assert.match(agentBashText, /agent-bash-exit=(127|1)\b/, `agent-driven bash unexpectedly found node: ${agentBashText}`);
-	assertPluginTreeUnchanged();
+	assertPluginTreeUnchanged(pluginTreeBefore, treeDigests(pluginDir));
 	const bash = await runPi("positive-bash", ["--mode", "rpc", "--no-session", "--no-extensions", "--no-skills", "--no-prompt-templates"], {
 		input: `${JSON.stringify({ id: "bash-1", type: "bash", command: "node --version" })}\n`,
 		untilStdout: '"command":"bash"',
