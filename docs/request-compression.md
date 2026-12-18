@@ -107,3 +107,25 @@ Implementation and regression coverage:
 The implementation lives on
 [`patch/request-compression`](https://github.com/xz-dev/pi/tree/patch/request-compression);
 root documentation is maintained on `ci` and carried into `main` by Sync.
+
+## Shared transport and environment proxies
+
+The HTTP codec policy, WebSocket negotiation and encoding labels come from the
+shared [`@xz-dev/ai-transport`](https://github.com/xz-dev/pi-extension-utils/tree/ai-transport)
+package, pinned to a full commit in `packages/ai/package.json`, so built-in
+providers and the companion plugin run one policy. The compressor wraps the
+environment proxy fetch at each provider's final sender: an upload is compressed
+once and the proxy carries the compressed body. Ordinary providers keep a
+caller-supplied `fetch` untouched; Codex keeps its encoded custom-fetch
+contract.
+
+Built-in providers honor environment proxy variables for HTTP and WebSocket
+transfers: `HTTP_PROXY` / `HTTPS_PROXY` (also lowercase and the `npm_config_`
+spellings), `WS_PROXY` / `WSS_PROXY`, a generic `ALL_PROXY` / `NPM_CONFIG_PROXY`,
+and bypass through `NO_PROXY` / `npm_config_noproxy` / `npm_config_no_proxy`.
+Plain HTTP(S) proxies, SOCKS and PAC URLs are supported. `ws:` / `wss:` resolve
+through their own aliases before the HTTPS/HTTP settings, and pooled Responses
+WebSockets are partitioned by the resolved proxy so one route's socket is never
+reused for another. Browsers keep the previous behavior: no compression and no
+proxy; the package's `browser` field maps the shared package to a browser-safe
+shim.
