@@ -105,7 +105,7 @@ describe("SDK disposal during owned startup", () => {
 				sessions.push(session);
 				vi.spyOn(childProcess, "spawn").mockImplementation((...args: Parameters<typeof childProcess.spawn>) => {
 					const child = originalSpawn(...args);
-					if (args[0] === helper) {
+					if (child.spawnfile === helper) {
 						children.push(child);
 						child.stdio[3]?.once("end", transportEnded.resolve);
 						child.stdio[3]?.once("close", transportClosed.resolve);
