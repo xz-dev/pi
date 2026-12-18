@@ -1085,3 +1085,71 @@ test("FreeBSD guest verifies the exact checked-out commit with Git", () => {
   assert.match(vmStep.with.prepare, /\bgit-lite\b/);
   assert.match(vmStep.with.run, /git config --global --add safe\.directory "\$PWD" && .*bash scripts\/freebsd-release\.sh/);
 });
+
+test("FreeBSD release verifies the pinned HTTPS git dependency before npm 12 root authorization", () => {
+  const script = readFileSync(join(ROOT, "scripts", "freebsd-release.sh"), "utf8");
+  const npmCi = "npm ci --ignore-scripts --include=dev --allow-git=root";
+  assert.ok(script.includes(npmCi));
+  assert.doesNotMatch(script, /allow-git=(?:all|none)/);
+  assert.doesNotMatch(script, /npm config set|npm_config_allow_git/);
+  const validation = script.match(/node --input-type=module - <<'NODE'\n([\s\S]*?)\nNODE\n/);
+  assert.ok(validation, "freebsd-release.sh must validate git dependency sources inline");
+  assert.ok(script.indexOf(validation[0]) < script.indexOf(npmCi), "git validation must run before npm ci");
+
+  const dir = mkdtempSync(join(tmpdir(), "freebsd-npm-git-"));
+  try {
+    const sha = "978c7200512945b0ef9f1e3ef8a8980e07e77021";
+    const goodPackages = () => ({
+      "packages/ai": {
+        dependencies: {
+          "@xz-dev/ai-transport": `git+https://github.com/xz-dev/pi-extension-utils.git#${sha}`,
+        },
+      },
+      "node_modules/@xz-dev/ai-transport": {
+        resolved: `git+ssh://git@github.com/xz-dev/pi-extension-utils.git#${sha}`,
+        integrity: "sha512-test",
+      },
+    });
+    const check = (packages) => {
+      writeFileSync(join(dir, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages }));
+      return spawnSync(process.execPath, ["--input-type=module", "-"], {
+        cwd: dir,
+        input: validation[1],
+        encoding: "utf8",
+      });
+    };
+    const rejects = (packages, message) => assert.notEqual(check(packages).status, 0, message);
+    assert.equal(check(goodPackages()).status, 0, "pinned HTTPS SHA and matching lock resolution must pass");
+
+    const sshSpec = goodPackages();
+    sshSpec["packages/ai"].dependencies["@xz-dev/ai-transport"] =
+      `git+ssh://git@github.com/xz-dev/pi-extension-utils.git#${sha}`;
+    rejects(sshSpec, "manifest git dependency must be HTTPS");
+
+    const unpinned = goodPackages();
+    unpinned["packages/ai"].dependencies["@xz-dev/ai-transport"] =
+      "git+https://github.com/xz-dev/pi-extension-utils.git#main";
+    rejects(unpinned, "manifest git dependency must use a full 40-hex SHA");
+
+    const extra = goodPackages();
+    extra["packages/other"] = {
+      dependencies: { "@other/pkg": `git+https://github.com/other/repo.git#${sha}` },
+    };
+    extra["node_modules/@other/pkg"] = {
+      resolved: `git+https://github.com/other/repo.git#${sha}`,
+      integrity: "sha512-test",
+    };
+    rejects(extra, "a second git dependency must be rejected");
+
+    const mismatched = goodPackages();
+    mismatched["node_modules/@xz-dev/ai-transport"].resolved =
+      `git+https://github.com/xz-dev/pi-extension-utils.git#${"0".repeat(40)}`;
+    rejects(mismatched, "lock resolution must match the pinned SHA");
+
+    const unsigned = goodPackages();
+    delete unsigned["node_modules/@xz-dev/ai-transport"].integrity;
+    rejects(unsigned, "the git lock entry must retain its integrity checksum");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
