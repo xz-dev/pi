@@ -176,6 +176,7 @@ PATCH_ORDER=(
 	codex-websocket-recovery
 	responses-websocket-transport
 	request-compression
+	shared-transport
 	llama-compression-probe
 	radius-intro-quit
 	provider-transport-indicator
@@ -253,6 +254,7 @@ CHAIN_EDGES=(
 	ws-cached-empty-delta:codex-websocket-recovery
 	codex-websocket-recovery:responses-websocket-transport
 	responses-websocket-transport:request-compression
+	request-compression:shared-transport
 	request-compression:responses-background-replay
 	responses-background-replay:ws-retry-jitter
 	responses-websocket-transport:provider-transport-indicator
