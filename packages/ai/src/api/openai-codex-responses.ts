@@ -1,3 +1,4 @@
+import { resolveEnvironmentProxy } from "@xz-dev/ai-transport";
 import type {
 	Tool as OpenAITool,
 	ResponseCreateParamsStreaming,
@@ -9,6 +10,7 @@ import type {
 	Api,
 	AssistantMessage,
 	Model,
+	ProviderEnv,
 	ProviderHeaders,
 	SimpleStreamOptions,
 	StreamFunction,
@@ -31,7 +33,8 @@ import {
 } from "../utils/event-stream.ts";
 import { headersToRecord } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
-import { createRequestCompressionFetch, getRequestCompressionEncoding } from "../utils/request-compression.ts";
+import { createProviderCompressionFetch } from "../utils/provider-http-fetch.ts";
+import { getRequestCompressionEncoding } from "../utils/request-compression.ts";
 import { SseDecoder } from "../utils/sse.ts";
 import { getDeclaredTools, normalizeContext, resolveTranscript } from "../utils/transcript.ts";
 import { uuidv7 } from "../utils/uuid.ts";
@@ -292,8 +295,8 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 					apiKey,
 					websocketRequestId,
 				);
-				identityKey = websocketIdentityKey(model, websocketHeaders, websocketRequestId);
-				recoveryKey = websocketRecoveryKey(model, websocketHeaders, websocketRequestId);
+				identityKey = websocketIdentityKey(model, websocketHeaders, websocketRequestId, options?.env);
+				recoveryKey = websocketRecoveryKey(model, websocketHeaders, websocketRequestId, options?.env);
 			}
 			const fallbackState = sessionId
 				? getWebSocketSseFallbackState(CODEX_WEBSOCKET_SCOPE, sessionId, recoveryKey)
@@ -432,7 +435,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			}
 
 			// Preserve Codex's encoded custom-fetch contract while sharing bounded codec downgrade.
-			const fetchRequest = createRequestCompressionFetch(options?.fetch, (encoding) =>
+			const fetchRequest = createProviderCompressionFetch(options?.fetch, options?.env, (encoding) =>
 				emitTransport(options?.onTransport, probeTransportLabel("SSE", encoding), model),
 			);
 
@@ -1044,12 +1047,16 @@ function websocketIdentityKey(
 	model: Model<"openai-codex-responses">,
 	headers: Headers,
 	generatedRequestId: string,
+	env?: ProviderEnv,
 ): string {
 	const identityHeaders = headersToRecord(headers);
 	for (const name of ["x-client-request-id", "session-id"]) {
 		if (identityHeaders[name] === generatedRequestId) delete identityHeaders[name];
 	}
-	return `${resolveCodexUrl(model.baseUrl)}\n${JSON.stringify(identityHeaders)}`;
+	const identity = `${resolveCodexUrl(model.baseUrl)}\n${JSON.stringify(identityHeaders)}`;
+	// A socket opened through one proxy (or none) is not reused for a different route.
+	const proxy = resolveEnvironmentProxy(resolveCodexWebSocketUrl(model.baseUrl), env);
+	return proxy ? `${identity}\n${proxy}` : identity;
 }
 
 /**
@@ -1061,6 +1068,7 @@ function websocketRecoveryKey(
 	model: Model<"openai-codex-responses">,
 	headers: Headers,
 	generatedRequestId: string,
+	env?: ProviderEnv,
 ): string {
-	return websocketIdentityKey(model, headers, generatedRequestId);
+	return websocketIdentityKey(model, headers, generatedRequestId, env);
 }
