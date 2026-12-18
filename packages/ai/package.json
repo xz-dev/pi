@@ -4,6 +4,7 @@
 	"description": "Unified LLM API with automatic model discovery and provider configuration",
 	"type": "module",
 	"browser": {
+		"@xz-dev/ai-transport": "./dist/utils/ai-transport-browser.js",
 		"http-proxy-agent": false,
 		"https-proxy-agent": false
 	},
@@ -91,6 +92,7 @@
 		"@earendil-works/pi-telemetry": "1.10.0",
 		"@google/genai": "3.6.1",
 		"@smithy/node-http-handler": "4.12.1",
+		"@xz-dev/ai-transport": "git+https://github.com/xz-dev/pi-extension-utils.git#978c7200512945b0ef9f1e3ef8a8980e07e77021",
 		"http-proxy-agent": "9.1.0",
 		"https-proxy-agent": "9.1.0",
 		"minimatch": "11.0.3",
