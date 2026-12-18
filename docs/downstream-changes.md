@@ -132,6 +132,10 @@ Losslessly reduce model-upload bytes without changing JSON or image data. HTTP s
 - Details: [Request compression](request-compression.md) — supported paths, codec levels, refusal rules and compatibility limits.
 - Companion plugin: [Host requirements and bridge integration](https://github.com/xz-dev/openai-api-pi-extension/blob/main/docs/request-compression.md).
 - Patch branch: [`patch/request-compression`](https://github.com/xz-dev/pi/tree/patch/request-compression)
+- Honor environment proxy settings for built-in provider HTTP and WebSocket transfers, sharing compression and proxy policy through `@xz-dev/ai-transport` (pinned full commit). The proxy runs inside the request compressor, `ws:`/`wss:` resolve through their own aliases, and pooled WebSockets are isolated per proxy. Caller-supplied fetch keeps its contract; browsers get a browser-safe shim.
+  - Use case: Reach model endpoints through HTTP(S), SOCKS or PAC proxies from the standard environment variables without a plugin.
+  - Limits: Proxy variables only affect built-in provider transports; custom fetch owns its transport on the ordinary providers. Compression and proxy are process/request scoped, not a sandbox.
+  - Patch branch: [`patch/shared-transport`](https://github.com/xz-dev/pi/tree/patch/shared-transport)
 
 ## Session disk compression
 
