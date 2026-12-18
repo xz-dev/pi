@@ -247,7 +247,7 @@ function treeDigests(dir) {
 const pluginTreeBefore = treeDigests(pluginDir);
 
 function isInstallPlan(relative) {
-	return relative === "/.pi-extension-load.json" || relative.startsWith("/.pi-bundles/");
+	return relative === `${sep}.pi-extension-load.json` || relative.startsWith(`${sep}.pi-bundles${sep}`);
 }
 
 function assertPluginTreeUnchanged() {
