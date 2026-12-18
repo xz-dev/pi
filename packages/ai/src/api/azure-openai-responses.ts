@@ -11,8 +11,9 @@ import {
 } from "../utils/event-stream.ts";
 import { headersToRecord } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
+import { createProviderCompressionFetch } from "../utils/provider-http-fetch.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
-import { createRequestCompressionFetch, getRequestCompressionEncoding } from "../utils/request-compression.ts";
+import { getRequestCompressionEncoding } from "../utils/request-compression.ts";
 import { getDeclaredTools, resolveTranscript } from "../utils/transcript.ts";
 import { type AzureEndpointOptions, resolveAzureConfig, resolveDeploymentName } from "./azure-openai-config.ts";
 import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
@@ -195,7 +196,7 @@ function createClient(model: Model<"azure-openai-responses">, apiKey: string, op
 		dangerouslyAllowBrowser: true,
 		fetch:
 			options?.fetch ??
-			createRequestCompressionFetch(undefined, (encoding) =>
+			createProviderCompressionFetch(undefined, options?.env, (encoding) =>
 				emitTransport(options?.onTransport, probeTransportLabel("SSE", encoding), model),
 			),
 		defaultHeaders: headers,
