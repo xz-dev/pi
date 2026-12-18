@@ -1,5 +1,4 @@
-import { HttpProxyAgent } from "http-proxy-agent";
-import { HttpsProxyAgent } from "https-proxy-agent";
+import { createWebSocketProxyAgent, resolveEnvironmentProxy } from "@xz-dev/ai-transport";
 import type { ResponseInput, ResponseStreamEvent } from "openai/resources/responses/responses.js";
 import NodeWebSocket from "ws";
 
@@ -8,7 +7,6 @@ import type { Api, AssistantMessage, Model, ProviderEnv, ResponseCheckpoint, Str
 import { formatThrownValue } from "../utils/diagnostics.ts";
 import { type AssistantMessageEventStream, emitTransport, transportLabel } from "../utils/event-stream.ts";
 import { headersToRecord } from "../utils/headers.ts";
-import { resolveHttpProxyUrlForTarget } from "../utils/node-http-proxy.ts";
 import {
 	captureCheckpoint,
 	isResponseCheckpoint,
@@ -663,12 +661,8 @@ async function getWebSocketConstructor(env?: ProviderEnv): Promise<WebSocketCons
 		constructor(url: string, options?: string | string[] | NodeWebSocket.ClientOptions) {
 			const protocols = typeof options === "string" || Array.isArray(options) ? options : [];
 			const clientOptions = options && typeof options === "object" && !Array.isArray(options) ? options : {};
-			const proxyUrl = resolveHttpProxyUrlForTarget(url.replace(/^wss:/, "https:").replace(/^ws:/, "http:"), env);
-			const agent = proxyUrl
-				? url.startsWith("wss:")
-					? new HttpsProxyAgent(proxyUrl)
-					: new HttpProxyAgent(proxyUrl)
-				: undefined;
+			// ws and wss resolve through their own proxy aliases; no proxy leaves the socket untunnelled.
+			const agent = createWebSocketProxyAgent(resolveEnvironmentProxy(url, env));
 			// Match the prior native transport's unbounded frame receiver.
 			super(url, protocols, { ...clientOptions, ...(agent ? { agent } : {}), maxPayload: 0 });
 		}
