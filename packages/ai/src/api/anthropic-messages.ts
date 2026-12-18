@@ -55,8 +55,9 @@ import {
 	type OpenRouterUsageAccounting,
 } from "../utils/openrouter-cost.ts";
 import { getProviderEnvValue } from "../utils/provider-env.ts";
+import { createProviderCompressionFetch } from "../utils/provider-http-fetch.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
-import { createRequestCompressionFetch, getRequestCompressionEncoding } from "../utils/request-compression.ts";
+import { getRequestCompressionEncoding } from "../utils/request-compression.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { type ServerSentEvent, SseDecoder } from "../utils/sse.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
@@ -774,7 +775,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					apiKey,
 					options?.headers,
 					options?.fetch ??
-						createRequestCompressionFetch(undefined, (encoding) =>
+						createProviderCompressionFetch(undefined, options?.env, (encoding) =>
 							emitTransport(options?.onTransport, probeTransportLabel("SSE", encoding), model),
 						),
 					copilotDynamicHeaders,
