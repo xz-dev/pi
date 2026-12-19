@@ -4,9 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	Agent,
 	type AgentEvent,
-	BackgroundExecutionCoordinator,
 	type AgentTool,
 	type AgentToolResult,
+	BackgroundExecutionCoordinator,
 	type ManagedExecutionCancelResult,
 	type ManagedExecutionInfo,
 	type ManagedExecutionOutcome,
