@@ -60,6 +60,7 @@ import {
 	isRetryableAssistantError,
 	modelsAreEqual,
 	type RetryCallbacks,
+	type RetryPolicy,
 	resetApiProviders,
 	streamSimple,
 } from "@earendil-works/pi-ai/compat";
@@ -90,6 +91,7 @@ import { exportSessionToHtml, type ToolHtmlRenderer } from "./export-html/index.
 import { createToolHtmlRenderer } from "./export-html/tool-renderer.ts";
 import {
 	type AgentActivityOutcome,
+	type AgentRetryLimit,
 	type BoundaryContextPreview,
 	type ContextUsage,
 	type ExecuteToolOptions,
@@ -239,7 +241,13 @@ export type AgentSessionEvent =
 			willRetry: boolean;
 			errorMessage?: string;
 	  }
-	| { type: "auto_retry_start"; attempt: number; maxAttempts: number; delayMs: number; errorMessage: string }
+	| {
+			type: "auto_retry_start";
+			attempt: number;
+			maxAttempts: AgentRetryLimit;
+			delayMs: number;
+			errorMessage: string;
+	  }
 	| { type: "auto_retry_end"; success: boolean; attempt: number; finalError?: string }
 	| {
 			type: "summarization_retry_scheduled";
@@ -318,6 +326,8 @@ export interface AgentSessionConfig {
 	extensionRunnerRef?: { current?: ExtensionRunner };
 	/** Session start event metadata emitted when extensions bind to this runtime. */
 	sessionStartEvent?: SessionStartEvent;
+	/** Remove the ordinary automatic retry cap for this session (CLI --forever-retry). */
+	foreverRetry?: boolean;
 }
 
 export interface ExtensionBindings {
@@ -471,6 +481,8 @@ export class AgentSession {
 	private _branchSummaryAbortController: AbortController | undefined = undefined;
 
 	// Retry state
+	private readonly _cliForeverRetry: boolean;
+	private _retryLimitOverride: AgentRetryLimit | undefined;
 	private _retryGlobalAttempt = 0;
 	private _retryAbortController: AbortController | undefined = undefined;
 	private _retryAttempt = 0;
@@ -574,6 +586,7 @@ export class AgentSession {
 		this._excludedTools = config.excludedToolNames ? createToolNameMatcher(config.excludedToolNames) : undefined;
 		this._baseToolsOverride = config.baseToolsOverride;
 		this._sessionStartEvent = config.sessionStartEvent ?? { type: "session_start", reason: "startup" };
+		this._cliForeverRetry = config.foreverRetry === true;
 
 		// Always subscribe to agent events for internal handling
 		// (session persistence, extensions, auto-compaction, retry logic)
@@ -1299,14 +1312,14 @@ export class AgentSession {
 
 	private _willRetryAfterAgentEnd(event: Extract<AgentEvent, { type: "agent_end" }>): boolean {
 		if (this._agentRunAbortRequested) return false;
-		const settings = this.settingsManager.getRetrySettings();
+		const policy = this._effectiveRetryPolicy();
 
 		for (let i = event.messages.length - 1; i >= 0; i--) {
 			const message = event.messages[i];
 			if (message.role === "assistant") {
 				return (
 					this._isRetryableError(message as AssistantMessage) &&
-					getAssistantRetryPlan(message as AssistantMessage, settings, this._retryGlobalAttempt) !== undefined
+					getAssistantRetryPlan(message as AssistantMessage, policy, this._retryGlobalAttempt) !== undefined
 				);
 			}
 		}
@@ -3702,6 +3715,7 @@ export class AgentSession {
 					}
 					void this.abort();
 				},
+				setRetryLimit: (limit) => this.setRetryLimit(limit),
 				hasPendingMessages: () => this.pendingMessageCount > 0,
 				shutdown: () => {
 					this._extensionShutdownHandler?.();
@@ -3925,6 +3939,7 @@ export class AgentSession {
 		const previousFlagValues = oldRunner.getFlagValues();
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
 		oldRunner.invalidate();
+		this._retryLimitOverride = undefined;
 		const getDefaultTools = () =>
 			this._usesDefaultTools
 				? applyToolModifiers(
@@ -3960,6 +3975,15 @@ export class AgentSession {
 	// =========================================================================
 	// Auto-Retry
 	// =========================================================================
+
+	private _effectiveRetryPolicy(): RetryPolicy {
+		const settings = this.settingsManager.getRetrySettings();
+		const limit = this._cliForeverRetry ? "forever" : (this._retryLimitOverride ?? settings.maxRetries);
+		return {
+			...settings,
+			maxRetries: limit === "forever" ? Number.POSITIVE_INFINITY : limit,
+		};
+	}
 
 	/**
 	 * Check if an error is retryable (overloaded, rate limit, server errors).
@@ -4021,7 +4045,7 @@ export class AgentSession {
 	 * @returns true if the caller should continue the agent, false otherwise
 	 */
 	private async _prepareRetry(message: AssistantMessage): Promise<boolean> {
-		const plan = prepareAssistantRetry(message, this.settingsManager.getRetrySettings(), this._retryGlobalAttempt);
+		const plan = prepareAssistantRetry(message, this._effectiveRetryPolicy(), this._retryGlobalAttempt);
 		if (!plan) return false;
 		this._retryAttempt = plan.attempt;
 		this._retryGlobalAttempt = plan.globalAttempt;
@@ -4033,7 +4057,7 @@ export class AgentSession {
 			this._emit({
 				type: "auto_retry_start",
 				attempt: plan.attempt,
-				maxAttempts: plan.maxAttempts,
+				maxAttempts: Number.isFinite(plan.maxAttempts) ? plan.maxAttempts : "forever",
 				delayMs: plan.delayMs,
 				errorMessage: message.errorMessage || "Unknown error",
 			});
@@ -4067,6 +4091,18 @@ export class AgentSession {
 	/** Whether auto-retry is enabled */
 	get autoRetryEnabled(): boolean {
 		return this.settingsManager.getRetryEnabled();
+	}
+
+	/**
+	 * Set the ordinary automatic retry limit for this AgentSession only. 0 disables
+	 * ordinary automatic retries, "forever" never exhausts the limit, and undefined
+	 * clears the temporary override. Invalid values throw without changing settings.
+	 */
+	setRetryLimit(limit: AgentRetryLimit | undefined): void {
+		if (limit !== undefined && limit !== "forever" && (!Number.isSafeInteger(limit) || limit < 0)) {
+			throw new RangeError('setRetryLimit expects a non-negative safe integer, "forever", or undefined');
+		}
+		this._retryLimitOverride = limit;
 	}
 
 	/**

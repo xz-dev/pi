@@ -112,6 +112,8 @@ export interface HarnessOptions {
 	provider?: string;
 	models?: FauxModelDefinition[];
 	settings?: Partial<Settings>;
+	settingsManager?: SettingsManager;
+	foreverRetry?: boolean;
 	tools?: AgentTool[];
 	initialActiveToolNames?: string[];
 	allowedToolNames?: string[];
@@ -236,7 +238,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 	const session = new AgentSession({
 		agent,
 		sessionManager,
-		settingsManager,
+		settingsManager: options.settingsManager ?? settingsManager,
 		cwd: tempDir,
 		modelRuntime: getModelRuntime(modelRegistry),
 		resourceLoader,
@@ -246,6 +248,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 		allowedToolNames: options.allowedToolNames,
 		excludedToolNames: options.excludedToolNames,
 		extensionRunnerRef,
+		foreverRetry: options.foreverRetry,
 	});
 
 	const events: AgentSessionEvent[] = [];
@@ -256,7 +259,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 	return {
 		session,
 		sessionManager,
-		settingsManager,
+		settingsManager: session.settingsManager,
 		authStorage,
 		faux: fauxProvider,
 		models: fauxProvider.models,

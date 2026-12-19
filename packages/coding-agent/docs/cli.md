@@ -244,6 +244,8 @@ See [Configuration](configuration.md) for saved configuration, [Security](securi
   Ignores trust-gated project-local configuration and resources for this process.
 - `--offline`<br>
   Disables automatic network activity, including model catalog refreshes. Equivalent to `PI_OFFLINE=1`.
+- `--forever-retry`<br>
+  Removes the ordinary automatic retry cap for this run. `retry.enabled=false` still disables ordinary retries, non-retryable errors stay terminal, and WebSocket transport and provider retry budgets stay independent.
 - `-h`, `--help`<br>
   Shows help, including flags registered by loaded extensions, then exits.
 - `-v`, `--version`<br>

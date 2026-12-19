@@ -103,6 +103,8 @@ export interface CreateAgentSessionOptions {
 	settingsManager?: SettingsManager;
 	/** Session start event metadata for extension runtime startup. */
 	sessionStartEvent?: SessionStartEvent;
+	/** Remove the ordinary automatic retry cap for this session (CLI --forever-retry). */
+	foreverRetry?: boolean;
 }
 
 /** Result from createAgentSession */
@@ -119,6 +121,7 @@ export interface CreateAgentSessionResult {
 
 export * from "./agent-session-runtime.ts";
 export type {
+	AgentRetryLimit,
 	ExtensionAPI,
 	ExtensionCommandContext,
 	ExtensionContext,
@@ -477,6 +480,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		excludedToolNames,
 		extensionRunnerRef,
 		sessionStartEvent: options.sessionStartEvent,
+		foreverRetry: options.foreverRetry,
 	});
 
 	const extensionsResult = resourceLoader.getExtensions();
