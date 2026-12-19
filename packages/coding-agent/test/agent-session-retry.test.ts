@@ -10,7 +10,7 @@ import { AuthStorage } from "../src/core/auth-storage.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { createModelRegistry, getModelRuntime } from "./model-runtime-test-utils.ts";
-import { createTestResourceLoader } from "./utilities.ts";
+import { createTestExtensionsResult, createTestResourceLoader } from "./utilities.ts";
 
 function createAssistantMessage(text: string, overrides?: Partial<AssistantMessage>): AssistantMessage {
 	return {
@@ -60,6 +60,7 @@ describe("AgentSession retry", () => {
 		maxRetries?: number;
 		maxAgentDelayMs?: number;
 		delayAssistantMessageEndMs?: number;
+		extensionFactories?: Parameters<typeof createTestExtensionsResult>[0];
 	}) {
 		const failCount = options?.failCount ?? 1;
 		const maxRetries = options?.maxRetries ?? 3;
@@ -98,6 +99,9 @@ describe("AgentSession retry", () => {
 		const modelRegistry = await createModelRegistry(authStorage, tempDir);
 		await authStorage.modify("anthropic", async () => ({ type: "api_key", key: "test-key" }));
 		settingsManager.applyOverrides({ retry: { enabled: true, maxRetries, baseDelayMs: 1, maxAgentDelayMs } });
+		const extensionsResult = options?.extensionFactories
+			? await createTestExtensionsResult(options.extensionFactories, tempDir)
+			: undefined;
 
 		session = new AgentSession({
 			agent,
@@ -105,7 +109,7 @@ describe("AgentSession retry", () => {
 			settingsManager,
 			cwd: tempDir,
 			modelRuntime: getModelRuntime(modelRegistry),
-			resourceLoader: createTestResourceLoader(),
+			resourceLoader: createTestResourceLoader(extensionsResult ? { extensionsResult } : undefined),
 		});
 
 		if (delayAssistantMessageEndMs > 0) {
@@ -232,6 +236,36 @@ describe("AgentSession retry", () => {
 
 		expect(callCount).toBe(2);
 		expect(events).toEqual(["start:1", "end:success=true"]);
+	});
+
+	it("reload clears a temporary extension retry limit", async () => {
+		let setRetryLimit: ((limit: number | "forever" | undefined) => void) | undefined;
+		const created = await createSession({
+			failCount: 2,
+			maxRetries: 1,
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_start", (_event, ctx) => {
+						setRetryLimit = (limit) => ctx.setRetryLimit(limit);
+					});
+				},
+			],
+		});
+		await created.session.bindExtensions({});
+		setRetryLimit?.(2);
+		await created.session.reload();
+		created.session.settingsManager.applyOverrides({
+			retry: { enabled: true, maxRetries: 1, baseDelayMs: 1, maxAgentDelayMs: 60000 },
+		});
+		const starts: Array<number | "forever"> = [];
+		created.session.subscribe((event) => {
+			if (event.type === "auto_retry_start") starts.push(event.maxAttempts);
+		});
+
+		await created.session.prompt("Test");
+
+		expect(created.getCallCount()).toBe(2);
+		expect(starts).toEqual([1]);
 	});
 
 	it("prompt waits for full agent loop when retry produces tool calls", async () => {
