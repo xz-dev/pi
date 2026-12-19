@@ -26,6 +26,7 @@ export type {
 	AgentBeforeSettleEvent,
 	AgentBeforeSettleEventResult,
 	AgentEndEvent,
+	AgentRetryLimit,
 	AgentSettledEvent,
 	AgentStartEvent,
 	// Re-exports
