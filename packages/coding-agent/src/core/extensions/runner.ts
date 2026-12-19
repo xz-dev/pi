@@ -30,6 +30,7 @@ import type { VirtualModelDefinition } from "../virtual-models.ts";
 import { getExtensionOrigin } from "./origin.ts";
 import type {
 	AgentBeforeSettleEvent,
+	AgentRetryLimit,
 	BeforeAgentStartCustomEvent,
 	BeforeAgentStartEvent,
 	BeforeAgentStartEventResult,
@@ -441,6 +442,7 @@ export class ExtensionRunner {
 	private getSignalFn: () => AbortSignal | undefined = () => undefined;
 	private waitForIdleFn: () => Promise<void> = async () => {};
 	private abortFn: () => void = () => {};
+	private setRetryLimitFn?: (limit: AgentRetryLimit | undefined) => void;
 	private hasPendingMessagesFn: () => boolean = () => false;
 	private getContextUsageFn: () => ContextUsage | undefined = () => undefined;
 	private compactFn: (options?: CompactOptions) => void = () => {};
@@ -536,6 +538,7 @@ export class ExtensionRunner {
 		this.isProjectTrustedFn = contextActions.isProjectTrusted;
 		this.getSignalFn = contextActions.getSignal;
 		this.abortFn = contextActions.abort;
+		this.setRetryLimitFn = contextActions.setRetryLimit;
 		this.hasPendingMessagesFn = contextActions.hasPendingMessages;
 		this.shutdownHandler = contextActions.shutdown;
 		this.getContextUsageFn = contextActions.getContextUsage;
@@ -1042,6 +1045,11 @@ export class ExtensionRunner {
 			abort: () => {
 				runner.assertActive();
 				runner.abortFn();
+			},
+			setRetryLimit: (limit) => {
+				runner.assertActive();
+				if (!runner.setRetryLimitFn) throw new Error("Retry limits require a bound agent session");
+				runner.setRetryLimitFn(limit);
 			},
 			hasPendingMessages: () => {
 				runner.assertActive();

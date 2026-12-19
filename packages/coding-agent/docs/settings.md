@@ -198,6 +198,8 @@ Keep `retry.provider.maxRetries` at `0` unless provider-level retries are requir
 
 `retry.nonRetryableErrorPatterns` is useful when a gateway returns a terminal quota/limit error that still looks retryable (for example a plain HTTP 429 whose body is not covered by the built-in patterns).
 
+`--forever-retry` removes the ordinary agent retry cap for one run. Extensions can set a session-local limit with `ctx.setRetryLimit(number | "forever" | undefined)`. Neither writes settings; `retry.enabled=false` still disables ordinary retries, and delay, WebSocket transport, and provider budgets are unchanged. See [Extensions](extensions.md#ctxsetretrylimitlimit) for the session-local lifecycle.
+
 ## Shell
 
 | Setting | Type | Default | Description |

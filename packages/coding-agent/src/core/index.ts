@@ -36,6 +36,7 @@ export {
 	type AgentBeforeSettleEvent,
 	type AgentBeforeSettleEventResult,
 	type AgentEndEvent,
+	type AgentRetryLimit,
 	type AgentSettledEvent,
 	type AgentStartEvent,
 	type AgentToolResult,
