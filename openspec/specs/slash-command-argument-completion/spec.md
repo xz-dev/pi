@@ -8,11 +8,11 @@
 
 ### Requirement: Separate command name completion from argument completion
 
-Pi SHALL 保留命令名菜单中的 `Tab` 确认行为：写入选中的命令名及分隔空格，但不打开参数菜单，也不执行该命令。此时按 `Enter` SHALL 继续执行无参命令。
+命令名菜单只有一个候选时，`Tab` SHALL 写入该命令名及分隔空格。多个候选时，`Tab` SHALL 只浏览候选；浏览后按 `Enter` 才写入命令名及分隔空格。两种确认方式均不打开参数菜单、不执行命令。确认后再按 `Enter` SHALL 执行无参命令。
 
-#### Scenario: First Tab confirms the command name
+#### Scenario: Tab confirms a single command name
 
-- **GIVEN** 用户已打开命令名菜单，选中 `/ponytail`
+- **GIVEN** 命令名菜单只有 `/ponytail` 一个候选
 - **WHEN** 用户按 `Tab`
 - **THEN** 输入为 `/ponytail `，光标在空格后
 - **AND** 参数菜单未打开，命令未执行
@@ -22,6 +22,22 @@ Pi SHALL 保留命令名菜单中的 `Tab` 确认行为：写入选中的命令�
 - **GIVEN** 用户已按 `Tab` 确认 `/model`，且没有打开参数菜单
 - **WHEN** 用户按 `Enter`
 - **THEN** 打开原有模型选择器，不会选中第一个补全候选
+
+### Requirement: Browse ambiguous completions without editing the draft
+
+当文件、命令名或命令参数有多个候选时，`Tab` SHALL 打开补全菜单。菜单已显示时，`Tab` SHALL 将高亮移至下一项，并从末项循环至首项。上下方向键 SHALL 移动同一高亮。浏览期间不得改变输入文字。
+
+#### Scenario: Browse and cancel
+
+- **GIVEN** 输入 `src` 且匹配 `src/` 和 `src.txt`
+- **WHEN** 按 `Tab` 打开菜单，再按 `Tab` 浏览，最后按 `Esc`
+- **THEN** 菜单关闭，草稿仍为 `src`
+
+#### Scenario: Confirm a command after browsing
+
+- **GIVEN** 输入 `/mo`，菜单已有 `/model` 和 `/models`
+- **WHEN** 用 `Tab` 和方向键选中 `/model` 并按 `Enter`
+- **THEN** 仅填入 `/model `，不执行命令
 
 ### Requirement: Offer argument candidates before the first character
 
@@ -48,7 +64,7 @@ Pi SHALL 保留命令名菜单中的 `Tab` 确认行为：写入选中的命令�
 
 ### Requirement: Preserve existing completion outside the empty argument position
 
-没有参数补全函数或空前缀没有候选时，Pi MUST NOT 显示参数菜单。已有参数前缀的过滤，以及文件路径和 `@` 补全 SHALL 沿用原有行为。
+没有参数补全函数或空前缀没有候选时，Pi MUST NOT 显示参数菜单。已有参数前缀的过滤，以及文件路径和 `@` 的候选查询规则 SHALL 沿用原有行为。
 
 #### Scenario: Command has no empty-prefix candidates
 
