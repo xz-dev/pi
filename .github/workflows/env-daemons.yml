@@ -6,14 +6,14 @@ name: pi-env daemons
 on:
   workflow_call:
     inputs:
-      ref:
-        description: Source ref to build
-        required: false
-        type: string
       include-macos:
         description: Build Darwin daemons on macOS runners
         type: boolean
         default: true
+      ref:
+        description: Source ref to build
+        required: false
+        type: string
   workflow_dispatch:
 
 permissions:
