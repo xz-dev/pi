@@ -230,6 +230,11 @@ describe("parseArgs", () => {
 		});
 	});
 
+	test("--forever-retry enables unlimited retries for this invocation only", () => {
+		expect(parseArgs(["--forever-retry"]).foreverRetry).toBe(true);
+		expect(parseArgs([]).foreverRetry).toBeUndefined();
+	});
+
 	describe("--no-session flag", () => {
 		test("parses --no-session flag", () => {
 			const result = parseArgs(["--no-session"]);

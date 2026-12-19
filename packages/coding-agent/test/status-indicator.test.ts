@@ -108,4 +108,16 @@ describe("status indicators", () => {
 
 		expect(requestRender).toHaveBeenCalledTimes(callsBeforeDispose);
 	});
+
+	it("renders an unlimited retry limit as infinity", () => {
+		initTheme("dark");
+		vi.useFakeTimers();
+		const tui = { requestRender: vi.fn() } as unknown as TUI;
+		const indicator = new RetryStatusIndicator(tui, 2, "forever", 3000);
+		try {
+			expect(stripAnsi(indicator.render(120).join("\n"))).toContain("Retrying (2/∞) in 3s");
+		} finally {
+			indicator.dispose();
+		}
+	});
 });
