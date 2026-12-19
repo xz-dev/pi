@@ -194,6 +194,7 @@ PATCH_ORDER=(
 	compact-input-dock
 	responsive-selectors
 	slash-command-argument-completion
+	tab-completion-menu
 	thinking-preview
 	retry-error-presentation
 	message-origin
@@ -258,6 +259,7 @@ CHAIN_EDGES=(
 	request-compression:shared-transport
 	request-compression:responses-background-replay
 	responses-background-replay:ws-retry-jitter
+	slash-command-argument-completion:tab-completion-menu
 	ws-retry-jitter:forever-retry
 	responses-websocket-transport:provider-transport-indicator
 	slow-hook-tui-only:defer-threshold-compaction
