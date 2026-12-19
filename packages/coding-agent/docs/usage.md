@@ -15,7 +15,7 @@ Type a request and press `Enter` to send it. Use `Shift+Enter` to add a line, or
 To include files or images:
 
 - Type `@` to search for a file and insert its path into your prompt. The `@` only opens the search: selected files and folders are inserted as plain paths, and the search continues inside a selected folder.
-- Press `Tab` to complete a path.
+- Press `Tab` to complete a path. With multiple matches, `Tab` opens the menu without changing your text. In an open menu, use `Tab` to cycle or `↑` and `↓` to move. `Enter` inserts the highlighted choice and `Esc` dismisses the menu.
 - Paste an image or drag it into a compatible terminal.
 
 ## Follow Pi's work
@@ -43,7 +43,9 @@ Windows Terminal reserves some Alt shortcuts. See [Terminal Setup](terminal-setu
 
 ## Change the model or settings
 
-Type `/` to search the available commands. The commands you will use most often are:
+Type `/` to search the available commands. When several commands match, use `Tab` to browse them. Then press `Enter` to fill in the name without running it. You can add arguments or press `Enter` again to run it.
+
+The commands you will use most often are:
 
 - `/model` selects a model. Press `Ctrl+L` to open the same selector.
 - `/thinking` selects how much reasoning the current model uses. Press `Shift+Tab` to cycle through supported levels.
