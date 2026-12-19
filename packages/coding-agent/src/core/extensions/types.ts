@@ -388,6 +388,8 @@ export interface CompactOptions {
 	onError?: (error: Error) => void;
 }
 
+export type AgentRetryLimit = number | "forever";
+
 /**
  * Context passed to extension event handlers.
  */
@@ -423,6 +425,12 @@ export interface ExtensionContext {
 	signal: AbortSignal | undefined;
 	/** Abort the current agent operation */
 	abort(): void;
+	/**
+	 * Limit ordinary automatic retries for this AgentSession only. Pass a non-negative
+	 * safe integer, "forever", or undefined to clear the temporary override. Never
+	 * writes settings; `--forever-retry` takes precedence over this override.
+	 */
+	setRetryLimit(limit: AgentRetryLimit | undefined): void;
 	/** Whether there are queued messages waiting */
 	hasPendingMessages(): boolean;
 	/** Gracefully shutdown pi and exit. Available in all contexts. */
@@ -2352,6 +2360,7 @@ export interface ExtensionContextActions {
 	isProjectTrusted: () => boolean;
 	getSignal: () => AbortSignal | undefined;
 	abort: () => void;
+	setRetryLimit?: (limit: AgentRetryLimit | undefined) => void;
 	hasPendingMessages: () => boolean;
 	shutdown: () => void;
 	getContextUsage: () => ContextUsage | undefined;
