@@ -593,7 +593,6 @@ const GoogleCompatProperties = {
 		description:
 			"Whether the model enforces strict tools through Gemini's VALIDATED function-calling mode. Default: true for model IDs containing gemini-3 or a later version, such as gemini-3-pro or vendor-gemini-4-argon, false otherwise. Set true for Gemini 3+ models served under IDs without the version.",
 	}),
-	supportsTemperature: supportsTemperatureProperty(),
 };
 
 export const GoogleCompatSchema = openObject(GoogleCompatProperties, {
