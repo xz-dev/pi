@@ -157,6 +157,14 @@ export class SelectList implements Component {
 		return undefined;
 	}
 
+	/** Move down with wraparound. Returns whether the highlight moved. */
+	selectNext(): boolean {
+		if (this.filteredItems.length === 0) return false;
+		this.selectedIndex = (this.selectedIndex + 1) % this.filteredItems.length;
+		this.notifySelectionChange();
+		return this.filteredItems.length > 1;
+	}
+
 	handleInput(keyData: string): void {
 		const kb = getKeybindings();
 		const pageIndex = getSelectPageIndex(kb, keyData, this.selectedIndex, this.filteredItems.length, this.maxVisible);
@@ -167,8 +175,7 @@ export class SelectList implements Component {
 		}
 		// Down arrow - wrap to top when at bottom
 		else if (kb.matches(keyData, "tui.select.down")) {
-			this.selectedIndex = this.selectedIndex === this.filteredItems.length - 1 ? 0 : this.selectedIndex + 1;
-			this.notifySelectionChange();
+			this.selectNext();
 		}
 		// Page up/down - move by one visible page, clamped to the list bounds
 		else if (pageIndex !== undefined) {
