@@ -603,7 +603,6 @@ const GoogleCompatProperties = {
 		description:
 			"Whether function calls and responses must carry the tool call ID. The built-in catalog sets it for Gemini 3 and later. When omitted: true for model IDs containing gemini-3 or a later version and for claude-* and gpt-oss-* models, false otherwise. Set true for Gemini 3+ models served under IDs without the version, such as gemini-helium.",
 	}),
-	supportsTemperature: supportsTemperatureProperty(),
 };
 
 export const GoogleCompatSchema = openObject(GoogleCompatProperties, {
