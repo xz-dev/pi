@@ -475,7 +475,7 @@ editor.getPaddingX();  // Get current padding
 **Key Bindings:**
 - `Enter` - Submit
 - `Shift+Enter`, `Ctrl+Enter`, or `Alt+Enter` - New line (terminal-dependent, Alt+Enter most reliable)
-- `Tab` - Autocomplete
+- `Tab` - Complete a single match or cycle through an open menu. `↑` and `↓` also move the highlight. `Enter` accepts a Tab selection; `Esc` cancels.
 - `Ctrl+K` - Delete to end of line
 - `Ctrl+U` - Delete to start of line
 - `Ctrl+W` or `Alt+Backspace` - Delete word backwards

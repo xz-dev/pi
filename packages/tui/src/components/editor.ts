@@ -379,6 +379,7 @@ export class Editor implements Component, Focusable {
 	private autocompleteTriggerPattern = buildTriggerPattern(this.autocompleteTriggerCharacters);
 	private autocompleteDebouncePattern = buildDebouncePattern(this.autocompleteTriggerCharacters);
 	private autocompleteList?: SelectList;
+	private browsingWithTab = false;
 	private autocompleteState: "regular" | "force" | null = null;
 	private autocompletePrefix: string = "";
 	// The token the open list was computed for, to apply its items to the token as it is now (currentAutocompletePrefix).
@@ -2256,6 +2257,10 @@ export class Editor implements Component, Focusable {
 		const beforeCursor = this.completionTextBeforeCursor();
 		const staleArgumentMenu = this.isStaleSlashArgumentMenu(beforeCursor);
 		if (this.autocompleteState && !staleArgumentMenu) {
+			if (this.currentAutocompletePrefix() !== undefined && this.autocompleteList?.selectNext()) {
+				this.browsingWithTab = true;
+				return;
+			}
 			if (this.applySelectedCompletion() === "applied") this.onChange?.(this.getText());
 			return;
 		}
@@ -2484,6 +2489,7 @@ export class Editor implements Component, Focusable {
 			return;
 		}
 
+		if (options.explicitTab && suggestions.items.length > 1) this.browsingWithTab = true;
 		this.applyAutocompleteSuggestions(suggestions, options.force ? "force" : "regular");
 		this.tui.requestRender();
 	}
@@ -2547,6 +2553,7 @@ export class Editor implements Component, Focusable {
 	private clearAutocompleteUi(): void {
 		this.autocompleteState = null;
 		this.autocompleteList = undefined;
+		this.browsingWithTab = false;
 		this.autocompletePrefix = "";
 		this.autocompleteToken = undefined;
 		this.slashArgumentMenuText = undefined;
@@ -2588,7 +2595,11 @@ export class Editor implements Component, Focusable {
 			this.updateAutocomplete();
 			return "applied";
 		}
-		const submitsCommand = this.autocompletePrefix.startsWith("/") && this.isInSlashCommandNameContext(beforeCursor);
+		// After browsing with Tab, Enter fills the command so the user can still add arguments.
+		const submitsCommand =
+			!this.browsingWithTab &&
+			this.autocompletePrefix.startsWith("/") &&
+			this.isInSlashCommandNameContext(beforeCursor);
 		const applied = this.applySelectedCompletion();
 		if (applied === "none") {
 			return "none";
