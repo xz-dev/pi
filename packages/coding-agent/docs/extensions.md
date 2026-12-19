@@ -1239,6 +1239,18 @@ Use `ctx.modelRegistry.streamSimple(model, context, options)` for provider-neutr
 
 For non-chat models, `findOfType()`, `getModelsOfType()`, `getAvailableOfType()`, and `getModelOfType()` look up image and decision (`"classifier"`) models, and `classify()` and `generateImages()` call them. See [Use decision models](models.md#use-decision-models) and [Use image models](models.md#use-image-models).
 
+### ctx.setRetryLimit(limit)
+
+Limits ordinary automatic retries for the current `AgentSession` only. `limit` must be a non-negative safe integer, `"forever"`, or `undefined` to clear the temporary override; other values throw a `RangeError`. `0` disables ordinary automatic retries, `"forever"` removes their cap, and `undefined` restores the `retry.maxRetries` setting. The default is the effective settings value.
+
+The override never writes settings or changes another session sharing the same `SettingsManager`. A replacement session (new, forked, resumed, or a child session) starts without it, and a reload clears it. `retry.enabled=false` still disables ordinary retries, non-retryable errors stay terminal, cancellation and the existing exponential backoff (`retry.baseDelayMs` and `retry.maxAgentDelayMs`) are unchanged, and WebSocket transport and provider retry budgets stay independent. The `--forever-retry` CLI flag takes precedence over this override. While unlimited, retry events use `maxAttempts: "forever"` and the interactive indicator shows `∞`.
+
+```typescript
+pi.on("session_start", (_event, ctx) => {
+  ctx.setRetryLimit("forever");
+});
+```
+
 ### ctx.signal
 
 The current agent abort signal, or `undefined` when no agent turn is active.
