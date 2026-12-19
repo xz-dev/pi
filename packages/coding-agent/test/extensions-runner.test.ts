@@ -115,6 +115,7 @@ describe("ExtensionRunner", () => {
 		isProjectTrusted: () => true,
 		getSignal: () => undefined,
 		abort: () => {},
+		setRetryLimit: () => {},
 		hasPendingMessages: () => false,
 		shutdown: () => {},
 		getContextUsage: () => undefined,
