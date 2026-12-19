@@ -115,6 +115,7 @@ jobs:
             +refs/heads/patch/idle-interrupt-hook:refs/remotes/origin/patch/idle-interrupt-hook \
             +refs/heads/patch/responses-background-replay:refs/remotes/origin/patch/responses-background-replay \
             +refs/heads/patch/ws-retry-jitter:refs/remotes/origin/patch/ws-retry-jitter \
+            +refs/heads/patch/forever-retry:refs/remotes/origin/patch/forever-retry \
             +refs/heads/patch/collapse-expanded-input:refs/remotes/origin/patch/collapse-expanded-input \
             +refs/heads/patch/prompt-invocation-cards:refs/remotes/origin/patch/prompt-invocation-cards \
             +refs/heads/patch/plugin-dependency-updates:refs/remotes/origin/patch/plugin-dependency-updates \
@@ -201,6 +202,7 @@ jobs:
             idle-interrupt-hook \
             responses-background-replay \
             ws-retry-jitter \
+            forever-retry \
             collapse-expanded-input \
             prompt-invocation-cards \
             plugin-dependency-updates \
