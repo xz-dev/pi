@@ -619,6 +619,9 @@ function buildSessionOptions(
 	if (parsed.excludeTools) {
 		options.excludeTools = [...parsed.excludeTools];
 	}
+	if (parsed.foreverRetry) {
+		options.foreverRetry = true;
+	}
 
 	return { options, cliThinkingFromModel, diagnostics };
 }
@@ -1031,6 +1034,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			excludeTools: sessionOptions.excludeTools,
 			noTools: sessionOptions.noTools,
 			customTools: sessionOptions.customTools,
+			foreverRetry: sessionOptions.foreverRetry,
 		});
 		const cliThinkingOverride = parsed.thinking !== undefined || cliThinkingFromModel;
 		if (created.session.model && cliThinkingOverride) {

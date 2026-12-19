@@ -164,10 +164,11 @@ Assistant-turn retry emits:
 
 ```json
 {"type":"auto_retry_start","attempt":1,"maxAttempts":3,"delayMs":2000,"errorMessage":"529 overloaded"}
+{"type":"auto_retry_start","attempt":4,"maxAttempts":"forever","delayMs":60000,"errorMessage":"529 overloaded"}
 {"type":"auto_retry_end","success":true,"attempt":2}
 ```
 
-On final failure, `auto_retry_end` has `success: false` and a `finalError` string.
+On final failure, `auto_retry_end` has `success: false` and a `finalError` string. An unlimited retry limit is the string `"forever"`, never `Infinity` or `null`; the interactive indicator displays it as `∞`.
 
 Compaction and branch-summary retry emit:
 
