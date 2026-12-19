@@ -198,9 +198,11 @@ Interactive input, layout, selectors, thinking display, and startup screen.
   - Limits: Streaming, a running `!` command, compaction, retry, and branch summary still abort and do not notify. RPC, print, and JSON expose the method and never call it. This is not `onUnconsumedTerminalInput`, which still delivers raw bytes the focused UI did not consume.
   - Details: [Idle interrupt](../packages/coding-agent/docs/extensions.md#idle-interrupt)
   - Patch branch: [`patch/idle-interrupt-hook`](https://github.com/xz-dev/pi/tree/patch/idle-interrupt-hook)
-- Slash-command completion works in two stages. Tab confirms the command name. Space or another Tab at the empty argument position opens the argument list if the command supplies candidates.
+- With multiple matches, Tab opens or cycles the completion menu without changing the draft. Use Up/Down to navigate, Enter to insert, or Escape to cancel. After browsing commands with Tab, Enter fills the command name instead of running it.
+  - Patch branch: [`patch/tab-completion-menu`](https://github.com/xz-dev/pi/tree/patch/tab-completion-menu)
+- Slash-command completion works in two stages. Tab confirms a single command name. Space or another Tab at the empty argument position opens the argument list if the command supplies candidates.
   - Use case: Browse `/ponytail` modes and actions without guessing the first letter.
-  - Limits: Only commands with argument candidates show a list. Tab followed by Enter still runs a command without arguments, so `/model` keeps its model selector.
+  - Limits: Only commands with argument candidates show a list. Press Enter after confirming a command name to run it without arguments, so `/model` keeps its model selector.
   - Upstream context: [#7479](https://github.com/earendil-works/pi/issues/7479), [#5593](https://github.com/earendil-works/pi/issues/5593).
   - Patch branch: [`patch/slash-command-argument-completion`](https://github.com/xz-dev/pi/tree/patch/slash-command-argument-completion)
 - Show the current model request's actual established protocol beside the default Working indicator: `Working(SSE)`, `Working(WS/full)`, or `Working(WS/continuation)`.
