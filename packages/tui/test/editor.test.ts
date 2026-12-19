@@ -2772,7 +2772,7 @@ describe("Editor component", () => {
 			assert.strictEqual(editor.getText(), "Work");
 		});
 
-		it("shows menu when force-file has multiple suggestions", async () => {
+		it("cycles a multi-file menu with Tab and arrows without editing the draft", async () => {
 			const editor = new Editor(createTestTUI(), defaultEditorTheme);
 
 			const mockProvider: AutocompleteProvider = {
@@ -2810,10 +2810,53 @@ describe("Editor component", () => {
 			assert.strictEqual(editor.getText(), "src");
 			assert.strictEqual(editor.isShowingAutocomplete(), true);
 
-			// Press Tab again to accept first suggestion
+			const changes: string[] = [];
+			editor.onChange = (text) => changes.push(text);
+			const menu = () => editor.render(80).map(stripVTControlCharacters).join("\n");
+			assert.match(menu(), /→ src\//);
+			for (const [key, selected] of [
+				["\t", /→ src\.txt/],
+				["\t", /→ src\//],
+				["\x1b[A", /→ src\.txt/],
+				["\x1b[B", /→ src\//],
+			] as const) {
+				editor.handleInput(key);
+				assert.equal(editor.getText(), "src");
+				assert.match(menu(), selected);
+			}
 			editor.handleInput("\t");
-			assert.strictEqual(editor.getText(), "src/");
-			assert.strictEqual(editor.isShowingAutocomplete(), false);
+			assert.match(menu(), /→ src\.txt/);
+			assert.deepEqual(changes, []);
+			editor.handleInput("\r");
+			assert.deepEqual(changes, ["src.txt"]);
+			assert.equal(editor.isShowingAutocomplete(), false);
+		});
+
+		it("previews automatically suggested commands without executing them on confirmation", async () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			const submitted: string[] = [];
+			editor.onSubmit = (text) => submitted.push(text);
+			editor.setAutocompleteProvider(
+				new CombinedAutocompleteProvider([{ name: "model" }, { name: "models" }], process.cwd()),
+			);
+			for (const char of "/mo") editor.handleInput(char);
+			await flushAutocomplete();
+			assert.equal(editor.isShowingAutocomplete(), true);
+			editor.handleInput("\t");
+			assert.equal(editor.getText(), "/mo");
+			editor.handleInput("\x1b");
+			assert.equal(editor.getText(), "/mo");
+			assert.equal(editor.isShowingAutocomplete(), false);
+
+			editor.handleInput("\t");
+			await flushAutocomplete();
+			editor.handleInput("d");
+			await flushAutocomplete();
+			editor.handleInput("\r");
+			assert.equal(editor.getText(), "/model ");
+			assert.deepEqual(submitted, []);
+			editor.handleInput("\r");
+			assert.deepEqual(submitted, ["/model"]);
 		});
 
 		it("keeps suggestions open when typing in force mode (Tab-triggered)", async () => {
@@ -3469,6 +3512,17 @@ describe("Editor component", () => {
 					assert.deepEqual(submitted, []);
 				});
 			}
+
+			it("cycles an automatic argument menu and inserts only the confirmed choice", async () => {
+				const editor = await openModelCommandMenu();
+				editor.handleInput(" ");
+				await flushAutocomplete();
+				editor.handleInput("\t");
+				assert.equal(editor.getText(), "/model ");
+				assert.match(editor.render(80).map(stripVTControlCharacters).join("\n"), /→ opus/);
+				editor.handleInput("\r");
+				assert.equal(editor.getText(), "/model opus");
+			});
 
 			it("keeps a single suggestion selectable and filters after multiple spaces", async () => {
 				const editor = await openModelCommandMenu(["sonnet"]);
