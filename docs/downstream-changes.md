@@ -93,6 +93,9 @@ Manual and automatic retry of interrupted work, plus transport-level recovery.
   - Use case: Reduce repeated context uploads in tool loops while recovering from transient socket failures without restarting Pi.
   - Limits: New ChatGPT sign-in tokens use the public Responses endpoint, not the legacy Codex backend. Custom gateways must support the Responses WebSocket protocol; a Chat Completions-compatible endpoint alone is not sufficient.
   - Patch branch: [`patch/responses-websocket-transport`](https://github.com/xz-dev/pi/tree/patch/responses-websocket-transport)
+- Use `--forever-retry` to keep retrying transient agent errors for the current run. Extensions can use `ctx.setRetryLimit()` to change or clear the limit for one session without writing settings.
+  - Cancellation, disabled retries, non-retryable errors, backoff and separate transport budgets still apply.
+  - Patch branch: [`patch/forever-retry`](https://github.com/xz-dev/pi/tree/patch/forever-retry)
 - Allow `settings.retry.nonRetryableErrorPatterns` to fail-fast on gateway-specific terminal quota/limit error messages without expanding the built-in retry classifier.
   - Use case: Stop retrying when a gateway returns a known terminal quota or limit message.
   - Patch branch: [`patch/retry-non-retryable-patterns`](https://github.com/xz-dev/pi/tree/patch/retry-non-retryable-patterns)

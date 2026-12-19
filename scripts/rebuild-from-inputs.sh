@@ -209,6 +209,7 @@ PATCH_ORDER=(
 	idle-interrupt-hook
 	responses-background-replay
 	ws-retry-jitter
+	forever-retry
 	collapse-expanded-input
 	prompt-invocation-cards
 	plugin-dependency-updates
@@ -257,6 +258,7 @@ CHAIN_EDGES=(
 	request-compression:shared-transport
 	request-compression:responses-background-replay
 	responses-background-replay:ws-retry-jitter
+	ws-retry-jitter:forever-retry
 	responses-websocket-transport:provider-transport-indicator
 	slow-hook-tui-only:defer-threshold-compaction
 	defer-threshold-compaction:startup-submit-readiness
