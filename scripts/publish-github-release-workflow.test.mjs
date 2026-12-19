@@ -868,6 +868,14 @@ test("final native smoke proves every executable contains bytecode", () => {
   assert.match(smoke, /\[Disk Cache\] Cache hit for sourceCode/);
   assert.match(smoke, /did not load its entrypoint from embedded bytecode/);
 });
+test("FreeBSD uses the same pinned Bun release as the other binary targets", () => {
+  const setup = workflow.jobs["build-target"].steps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
+  const version = setup.with["bun-version"];
+  assert.match(version, /^\d+\.\d+\.\d+$/);
+  const script = readFileSync(join(ROOT, "scripts", "freebsd-release.sh"), "utf8");
+  assert.ok(script.includes(`https://github.com/oven-sh/bun/releases/download/bun-v${version}/$bun_asset.zip`));
+});
+
 test("Windows ConPTY uses Bun's native Terminal implementation", () => {
   const smoke = readFileSync(join(ROOT, "scripts", "smoke-binary-release.mjs"), "utf8");
   const harness = readFileSync(join(ROOT, "scripts", "smoke-bun-tui.mjs"), "utf8");
