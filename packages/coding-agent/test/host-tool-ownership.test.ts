@@ -148,6 +148,48 @@ afterEach(async () => {
 });
 
 describe.skipIf(realHelper !== undefined)("host scopes an extension bash (protocol peer)", () => {
+	test("hands off only unreferenced or independently detached processes after success", async () => {
+		const registry = createProcessRegistry();
+		const adopt = vi.spyOn(registry, "adoptBackgroundProcess").mockReturnValue(true);
+		const origin = { toolName: "plugin", toolCallId: "launch" };
+		const meta = { provenance: origin, procwardBinary: writePeer(), allowBackground: (ok: boolean) => ok };
+		try {
+			await runWithToolProcessScope(registry, meta, async () => {
+				spawn("runner", ["wait-cancel"], { stdio: "ignore" }).unref();
+				spawn("worker", ["wait-cancel"], { detached: true, stdio: "ignore" });
+				spawn("piped", ["wait-cancel"], { detached: true });
+				const referenced = spawn("referenced", ["wait-cancel"], { stdio: "ignore" });
+				referenced.unref();
+				referenced.ref();
+				return true;
+			});
+			expect(adopt).toHaveBeenCalledTimes(2);
+			await vi.waitFor(() =>
+				expect(
+					registry
+						.list()
+						.map((task) => task.command)
+						.sort(),
+				).toEqual(["runner wait-cancel", "worker wait-cancel"]),
+			);
+			for (const fail of ["error", "abort", "throw"]) {
+				const controller = new AbortController();
+				const result = runWithToolProcessScope(registry, { ...meta, signal: controller.signal }, async () => {
+					spawn("failed", ["wait-cancel"], { detached: true, stdio: "ignore" }).unref();
+					if (fail === "throw") throw new Error("launch failed");
+					if (fail === "abort") controller.abort();
+					return fail !== "error";
+				});
+				if (fail === "throw") await expect(result).rejects.toThrow("launch failed");
+				else await result;
+			}
+			expect(adopt).toHaveBeenCalledTimes(2);
+		} finally {
+			await registry.close();
+		}
+		expect(registry.list()).toEqual([]);
+	});
+
 	test("abort and timeout cancel the replacement's sleep and process_list shows it", async () => {
 		vi.stubEnv("PI_PROCWARD_BIN", writePeer());
 		const { session, marker } = await sessionWithBashReplacement(() =>
