@@ -770,7 +770,7 @@ export class AgentSession {
 		this._customTools = config.customTools ?? [];
 		this._cwd = config.cwd;
 		const ownership = getProcessOwnership();
-		this._processRegistry = ownership.enabled ? createProcessRegistry(ownership.ownerPid) : undefined;
+		this._processRegistry = ownership.enabled ? createProcessRegistry(ownership.ownerPid, this.agent) : undefined;
 		if (this._processRegistry) sessionProcessRegistries.set(this.sessionManager, this._processRegistry);
 		this._modelRuntime = config.modelRuntime;
 		this._cacheWarmer = config.cacheWarmer;

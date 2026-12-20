@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -120,6 +121,37 @@ async function processes(s, callId = "list") {
   return data(await tool(s, "process_list").execute(callId, {})).processes;
 }
 describe("long-turn session process ownership (Node-only protocol peer)", () => {
+  test("keeps the plugin receipt and transfers each independent process to its own renewable task", async () => {
+    const release = join(directory, "release-background");
+    vi.stubEnv("PI_TEST_PEER_RELEASE_FILE", release);
+    const receipt = { content: [{ type: "text", text: "run queued" }], details: { runId: "plugin-id" } };
+    const s = await session({
+      customTools: [{
+        name: "launch", label: "launch", description: "Launch processes", parameters: Type.Object({}),
+        async execute() {
+          spawn("runner", ["finish"], { stdio: "ignore" }).unref();
+          spawn("worker", ["wait-cancel"], { detached: true, stdio: "ignore" });
+          return receipt;
+        }
+      }]
+    });
+    const registry = s.agent.managedExecutions;
+    const notify = vi.fn();
+    registry.setCompletionHandler(notify);
+    expect(await tool(s, "launch").execute("plugin-call", {})).toEqual(receipt);
+    const tasks = registry.list();
+    expect(tasks).toHaveLength(2);
+    for (const task of tasks) {
+      expect(task).toMatchObject({ kind: "background_process", toolCallId: "plugin-call", status: "running", remainingSeconds: 1800 });
+    }
+    await vi.waitFor(async () => expect(await processes(s)).toHaveLength(2));
+    expect(registry.renew(tasks[1].id, 21600).remainingSeconds).toBe(21600);
+    writeFileSync(release, "finish");
+    expect(await registry.wait(tasks[0].id, 5)).toMatchObject({ isError: false });
+    expect(await registry.cancelAndWait(tasks[1].id)).toMatchObject({ cleanup: { unconfirmed: false, exitCode: 143 } });
+    expect(await processes(s)).toEqual([]);
+    expect(notify).not.toHaveBeenCalled();
+  });
   test.for(["report", "bash"])(
     "long_turn returns a task ID for registered %s without native ownership",
     async (name) => {
