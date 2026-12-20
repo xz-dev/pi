@@ -98,7 +98,7 @@ export class FooterComponent implements Component {
 	/**
 	 * Usage totals and context usage scan the whole session, and the footer renders on every frame.
 	 * Entries are append-only and every append moves the leaf, so the results only change with the
-	 * session, leaf, entry count, or the model whose context window applies.
+	 * session, leaf, entry count, model, or a session-local context window override.
 	 */
 	private getSessionStats(): SessionStats {
 		const sessionManager = this.session.sessionManager;
@@ -113,7 +113,8 @@ export class FooterComponent implements Component {
 			cached.sessionId === sessionId &&
 			cached.leafId === leafId &&
 			cached.entryCount === entryCount &&
-			cached.limitsModel === limitsModel
+			cached.limitsModel === limitsModel &&
+			cached.contextUsage?.contextWindow === this.session.contextWindow
 		) {
 			return cached;
 		}
@@ -228,7 +229,7 @@ export class FooterComponent implements Component {
 
 		// Add thinking level indicator if model supports reasoning
 		let rightSideWithoutProvider = modelName;
-		if (state.model?.reasoning) {
+		if (state.model?.reasoning || (state.thinkingLevel && state.thinkingLevel !== "off")) {
 			const thinkingLevel = state.thinkingLevel || "off";
 			rightSideWithoutProvider =
 				thinkingLevel === "off" ? `${modelName} • thinking off` : `${modelName} • ${thinkingLevel}`;
