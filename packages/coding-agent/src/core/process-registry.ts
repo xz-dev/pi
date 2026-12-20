@@ -1,3 +1,5 @@
+import type { Agent } from "@earendil-works/pi-agent-core";
+
 /** Registry of procward tasks whose control transcripts prove cleanup. */
 export type OwnedTaskStatus = "running" | "reaping" | "unconfirmed";
 
@@ -25,7 +27,16 @@ export interface OwnedTask {
 	readonly startedAt: number;
 }
 
+type BackgroundProcessOwner = Agent & {
+	// The host ownership patch also runs without the managed execution patch.
+	readonly backgroundExecutions?: { allowsBackgroundProcess(toolCallId: string, toolName: string): boolean };
+	readonly managedExecutions?: {
+		registerBackgroundProcess(origin: OwnedTaskProvenance, child: OwnedLifetime): string | undefined;
+	};
+};
+
 export interface OwnedSession {
+	adoptBackgroundProcess(origin: OwnedTaskProvenance, child: OwnedLifetime): boolean;
 	/** Only a validated bootstrap handoff supplies the current session owner. */
 	readonly selfProcwardPid: number | undefined;
 	readonly startedAt: number;
@@ -71,11 +82,19 @@ export function closePendingSessionSpawns(registry: OwnedSession): Promise<void>
 }
 
 /** Create one registry for the lifetime of an AgentSession, including runtime reloads. */
-export function createProcessRegistry(selfProcwardPid?: number): OwnedSession {
+export function createProcessRegistry(selfProcwardPid?: number, agent?: BackgroundProcessOwner): OwnedSession {
 	let nextId = 1;
 	const tasks = new Map<number, OwnedTask>();
 	const registry: OwnedSession = {
 		selfProcwardPid,
+		adoptBackgroundProcess(origin, child) {
+			if (
+				closedSessions.has(registry) ||
+				!agent?.backgroundExecutions?.allowsBackgroundProcess(origin.toolCallId, origin.toolName)
+			)
+				return false;
+			return agent.managedExecutions?.registerBackgroundProcess(origin, child) !== undefined;
+		},
 		startedAt: Date.now(),
 		list: () => [...tasks.values()].sort((a, b) => a.startedAt - b.startedAt || a.id - b.id),
 		get: (id) => tasks.get(id),
