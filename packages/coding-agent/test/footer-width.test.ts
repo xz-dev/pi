@@ -213,6 +213,17 @@ describe("FooterComponent width handling", () => {
 		expect(statsLine).toContain("$1.250");
 	});
 
+	it("updates the context percentage without appending a session entry", () => {
+		const session = createSession({ sessionName: "" });
+		let window = 200_000;
+		Object.defineProperty(session, "contextWindow", { get: () => window });
+		session.getContextUsage = () => ({ tokens: 50_000, contextWindow: window, percent: (50_000 / window) * 100 });
+		const footer = new FooterComponent(session, createFooterData(1));
+		expect(stripAnsi(footer.render(120)[1])).toContain("25.0%/200k");
+		window = 100_000;
+		expect(stripAnsi(footer.render(120)[1])).toContain("50.0%/100k");
+	});
+
 	it("updates cached usage totals after an entry is appended", () => {
 		const usage = { input: 10, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total: 0.5 } };
 		const session = createSession({ sessionName: "", usage });
