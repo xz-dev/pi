@@ -63,6 +63,8 @@ describe("ModelRuntime credential synchronization", () => {
 	it("publishes locally consistent availability before login and logout resolve", async () => {
 		const credentials = AuthStorage.inMemory();
 		const runtime = await runtimeWithProvider(provider("dynamic"), credentials);
+		const availability: boolean[] = [];
+		const unsubscribe = runtime.onModelsChanged(() => availability.push(runtime.hasConfiguredAuth("dynamic")));
 
 		await runtime.login("dynamic", "api_key", { prompt: async () => "unused", notify: () => {} });
 		expect(runtime.hasConfiguredAuth("dynamic")).toBe(true);
@@ -73,6 +75,8 @@ describe("ModelRuntime credential synchronization", () => {
 		expect(runtime.hasConfiguredAuth("dynamic")).toBe(false);
 		expect(runtime.getAvailableSnapshot().some((entry) => entry.provider === "dynamic")).toBe(false);
 		expect(await credentials.read("dynamic")).toBeUndefined();
+		unsubscribe();
+		expect(availability).toEqual([true, false]);
 	});
 
 	it("orders same-provider credential operations through local synchronization", async () => {
