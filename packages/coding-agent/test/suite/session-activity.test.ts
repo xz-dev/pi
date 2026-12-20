@@ -46,6 +46,7 @@ describe("extension session activity", () => {
 			backgroundCompaction: false,
 			ordinaryTasks: 1,
 			longTurnTasks: 1,
+			backgroundProcesses: 0,
 		});
 		registry.cancel(long.id);
 		expect(ctx.isIdle()).toBe(true);
@@ -61,6 +62,7 @@ describe("extension session activity", () => {
 			backgroundCompaction: false,
 			ordinaryTasks: 0,
 			longTurnTasks: 0,
+			backgroundProcesses: 0,
 		});
 		expect(history).toHaveLength(6);
 		expect(h.faux.state.callCount).toBe(2);

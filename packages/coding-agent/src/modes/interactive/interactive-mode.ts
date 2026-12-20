@@ -222,8 +222,8 @@ import { TrustSelectorComponent } from "./components/trust-selector.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
 import { UserMessageSelectorComponent } from "./components/user-message-selector.ts";
 import { editInExternalEditor, stopForExternalEditor } from "./external-editor.ts";
-import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
 import { getSubmittedCommandText } from "./input-presentation.ts";
+import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
 import { getModelSearchPenalty, getModelSearchText } from "./model-search.ts";
 import { ProgramResumeReporter } from "./program-resume-reporter.ts";
 import { type BlockedStatus, dialogBlockedStatus, ProgramStatusReporter } from "./program-status-reporter.ts";
@@ -4151,10 +4151,16 @@ export class InteractiveMode {
 		this.unsubscribeFromActiveTasks?.();
 		const registry = this.agent.managedExecutions;
 		const onActiveTasksChanged = () => {
-			const { ordinaryTasks: ordinary, longTurnTasks: longTurn } = registry.getActiveTaskCounts();
+			const {
+				ordinaryTasks: ordinary,
+				longTurnTasks: longTurn,
+				backgroundProcesses,
+			} = registry.getActiveTaskCounts();
 			const counts: string[] = [];
 			if (ordinary) counts.push(`${ordinary} task${ordinary === 1 ? "" : "s"}`);
 			if (longTurn) counts.push(`${longTurn} long-turn task${longTurn === 1 ? "" : "s"}`);
+			if (backgroundProcesses)
+				counts.push(`${backgroundProcesses} background process${backgroundProcesses === 1 ? "" : "es"}`);
 			this.activeTaskSummary = counts.join(" / ");
 			this.refreshWorkingForActiveTasks();
 			this.ui.requestRender();

@@ -20,6 +20,7 @@ function createContext(tokens: number | null, compact = vi.fn()): ExtensionConte
 			backgroundCompaction: false,
 			ordinaryTasks: 0,
 			longTurnTasks: 0,
+			backgroundProcesses: 0,
 		}),
 		isProjectTrusted: () => true,
 		signal: undefined,

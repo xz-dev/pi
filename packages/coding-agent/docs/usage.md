@@ -94,7 +94,7 @@ Default budget, then an explicit budget:
 {"running_time_sec":1200,"func_data":{"name":"bash","arguments":{"command":"npm run build"}}}
 ```
 
-The default budget is 600 seconds. Start and renewal accept 1–3600 seconds per lease. A call that moves to the background on its own gets the same 600-second budget from the moment it detaches; foreground waiting is not debited. Sleep does not consume the budget. Renewal replaces the remaining budget without restarting the tool. The target tool's own timeout, if any, remains a separate execution limit.
+The default budget is 600 seconds. `long_turn` accepts 1–3600 seconds at startup. You can renew any managed task for 1–21600 seconds (up to 6 hours) at a time. A call that moves to the background on its own gets the same 600-second budget from the moment it detaches; foreground waiting is not debited. Sleep does not consume the budget. Renewal replaces the remaining budget without restarting the tool. The target tool's own timeout, if any, remains a separate execution limit.
 
 Pi exposes `tool_task` as soon as a task starts. Example arguments (replace `<id>` with the returned task ID):
 
@@ -106,7 +106,7 @@ Pi exposes `tool_task` as soon as a task starts. Example arguments (replace `<id
 | Cancel | `{"action":"cancel","id":"<id>"}` |
 | Retrieve retained output | `{"action":"wait","id":"<id>","timeoutSeconds":1}` |
 
-Plain `list` also shows retained terminal records. Listings distinguish `long_turn` from `ordinary` managed executions. `wait` takes a positive `timeoutSeconds` of at most 1800; it does not change the runtime budget, and repeated calls return the cached outcome without rerunning. If the budget expires while waiting, `wait` returns early so the agent can act on the expiry notice.
+Plain `list` also shows retained terminal records. Listings distinguish `long_turn`, `ordinary` and `background_process` executions. A `background_process` is a plugin's child process that continues after a successful tool call. It gets a 30-minute budget and a separate count in `Working`. The plugin still delivers its own result. `wait` on the process reports exit and cleanup, not plugin output. `wait` takes a positive `timeoutSeconds` of at most 1800; it does not change the runtime budget, and repeated calls return the cached outcome without rerunning. If the budget expires while waiting, `wait` returns early so the agent can act on the expiry notice.
 
 At expiry, Pi sends one notice asking the agent to renew immediately or cancel. The round that actually sees the notice is round one. Renewal through round ten is accepted; only entering round eleven without renewal silently requests cancellation. Idle time does not use rounds. `info` and `wait` remain available after automatic cancellation.
 
