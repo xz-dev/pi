@@ -261,6 +261,10 @@ The footer tracks your selection immediately. Chat shows one notice for the swit
 
 Model catalog refresh, selection, and provider-facing fixes.
 
+- `/context-window 128k` changes the local token budget for compaction. Use `/context-window` to see the window and thresholds or `/context-window reset` to restore the catalog value. This cannot raise a server limit.
+- `/thinking max` explicitly requests a Pi thinking level even if the catalog disables it or maps it to a different effort. The selector and `Shift+Tab` continue to use advertised capabilities. Providers can reject unsupported values.
+  - Patch branch: [`patch/session-model-overrides`](https://github.com/xz-dev/pi/tree/patch/session-model-overrides)
+
 - Press `Ctrl+R` in `/model` (`Ctrl+L`) or `/scoped-models` to refresh after a successful check or retry after a failure. The picker shows the configured shortcut (`app.models.refresh`).
   - Use case: Check for a newly enabled model or retry a timeout without losing your search, highlighted model or unsaved scope edits.
   - Limits: Pi ignores repeated presses during a refresh. It rechecks fresh catalogs online; `PI_OFFLINE` limits it to local configuration and cached models.
