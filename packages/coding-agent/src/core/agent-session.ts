@@ -2230,7 +2230,7 @@ export class AgentSession {
 	backgroundCompactionStart(threshold: number): number | undefined {
 		const ratio = this.settingsManager.getCompactionBackgroundStartRatio();
 		if (ratio === undefined || threshold <= 0) return undefined;
-		return Math.ceil(threshold - Math.min(32768, (1 - ratio) * threshold));
+		return threshold - Math.min(32768, (1 - ratio) * threshold);
 	}
 
 	private _contextWindowFor(model: Model<string> | undefined): number {
