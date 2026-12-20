@@ -108,6 +108,7 @@ describe("interactive managed tasks", () => {
 				backgroundCompaction: false,
 				ordinaryTasks: 0,
 				longTurnTasks: 1,
+				backgroundProcesses: 0,
 			});
 			expect(ui.status()?.renderInBorder(110)).toContain("Working | 1 long-turn task");
 			const transitions: string[] = [];
@@ -125,6 +126,28 @@ describe("interactive managed tasks", () => {
 			ui.cleanup();
 		}
 	});
+	it("shows adopted processes independently of long turns and removes the last count on exit", async () => {
+		const ui = await setup();
+		try {
+			await ui.mode.init();
+			const task = registerTask(ui.registry, "long_turn");
+			const exit = Promise.withResolvers<{ exitCode: number; scope: "kernel"; unconfirmed: boolean }>();
+			const id = ui.registry.registerBackgroundProcess(
+				{ toolName: "plugin", toolCallId: "launch" },
+				{ completion: exit.promise, cancel: () => exit.promise },
+			);
+			expect(ui.status()?.renderInBorder(110)).toContain("Working | 1 long-turn task / 1 background process");
+			await task.finish();
+			expect(ui.status()?.renderInBorder(110)).toContain("Working | 1 background process");
+			expect(ui.harness.session.getSessionActivity()).toMatchObject({ state: "working", backgroundProcesses: 1 });
+			exit.resolve({ exitCode: 0, scope: "kernel", unconfirmed: false });
+			await ui.registry.wait(id!, 1);
+			expect(ui.status()).toBeUndefined();
+		} finally {
+			ui.cleanup();
+		}
+	});
+
 	it("counts both kinds on the existing label and stays Working after the foreground ends", async () => {
 		const ui = await setup();
 		try {
