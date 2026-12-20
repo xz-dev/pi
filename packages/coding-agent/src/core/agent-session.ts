@@ -30,12 +30,13 @@ import {
 	type BackgroundToolCallRule,
 	type BeforeToolCallContext,
 	type BeforeToolCallResult,
+	MAX_RENEWAL_SECONDS,
 	type ManagedExecutionLeaseExpiration,
 	type ManagedExecutionNotification,
 	type PrepareNextTurnContext,
 	runToolCall,
-	startLongTurnToolCall,
 	type StreamFn,
+	startLongTurnToolCall,
 	type ThinkingLevel,
 } from "@earendil-works/pi-agent-core";
 import {
@@ -1013,7 +1014,8 @@ export class AgentSession {
 			sourceInfo.source === PI_MCP_ADAPTER_SOURCE ||
 			sourceInfo.source === "npm:pi-mcp-adapter" ||
 			sourceInfo.source.startsWith("npm:pi-mcp-adapter@")
-		) return true;
+		)
+			return true;
 		const path = sourceInfo.path.replaceAll("\\", "/");
 		return path.includes(PI_MCP_ADAPTER_PATH_PART) || path.includes("/node_modules/pi-mcp-adapter/");
 	}
@@ -1049,7 +1051,10 @@ export class AgentSession {
 		if (this._isShuttingDown) return;
 		this._activateToolTaskForManagedExecutions();
 		const { id } = notice;
-		const renew = JSON.stringify({ action: "renew", id, running_time_sec: 600 });
+		const task = this.agent.managedExecutions.info(id);
+		const process = task?.kind === "background_process";
+		const label = process ? `background_process ${id} (${notice.toolName})` : `task ${id}`;
+		const renew = JSON.stringify({ action: "renew", id, running_time_sec: process ? MAX_RENEWAL_SECONDS : 600 });
 		const cancel = JSON.stringify({ action: "cancel", id });
 		await this.sendCustomMessage(
 			{
@@ -1057,7 +1062,7 @@ export class AgentSession {
 				content: [
 					{
 						type: "text",
-						text: `The runtime budget for task ${id} expired. If the task is still needed, call tool_task immediately with ${renew}. Otherwise call tool_task immediately with ${cancel}.`,
+						text: `The runtime budget for ${label} expired. You can renew for up to 6 hours (${MAX_RENEWAL_SECONDS} seconds) at a time. If the task is still needed, call tool_task immediately with ${renew}. Otherwise call tool_task immediately with ${cancel}.`,
 					},
 				],
 				display: false,
@@ -1261,7 +1266,10 @@ export class AgentSession {
 					if (!assistantMessage) {
 						return Promise.resolve({
 							toolCall,
-							result: { content: [{ type: "text", text: "No assistant message issued this call" }], details: {} },
+							result: {
+								content: [{ type: "text", text: "No assistant message issued this call" }],
+								details: {},
+							},
 							isError: true,
 						});
 					}
@@ -2478,14 +2486,21 @@ export class AgentSession {
 
 	/** Specific foreground phases take precedence without hiding concurrent managed work. */
 	getSessionActivity(): SessionActivity {
-		const { ordinaryTasks, longTurnTasks } = this.agent.managedExecutions.getActiveTaskCounts();
+		const { ordinaryTasks, longTurnTasks, backgroundProcesses } = this.agent.managedExecutions.getActiveTaskCounts();
 		const runActive = this._isAgentRunActive;
 		let state: SessionActivity["state"] = "idle";
 		if (this._branchSummaryAbortController) state = "branchSummary";
 		else if (this.isCompacting) state = "compaction";
 		else if (this.isRetrying) state = "retry";
-		else if (runActive || ordinaryTasks || longTurnTasks) state = "working";
-		return { state, runActive, backgroundCompaction: this.isBackgroundCompacting, ordinaryTasks, longTurnTasks };
+		else if (runActive || ordinaryTasks || longTurnTasks || backgroundProcesses) state = "working";
+		return {
+			state,
+			runActive,
+			backgroundCompaction: this.isBackgroundCompacting,
+			ordinaryTasks,
+			longTurnTasks,
+			backgroundProcesses,
+		};
 	}
 
 	private _notifySessionActivity(): void {
@@ -2497,7 +2512,8 @@ export class AgentSession {
 			next.runActive === previous.runActive &&
 			next.backgroundCompaction === previous.backgroundCompaction &&
 			next.ordinaryTasks === previous.ordinaryTasks &&
-			next.longTurnTasks === previous.longTurnTasks
+			next.longTurnTasks === previous.longTurnTasks &&
+			next.backgroundProcesses === previous.backgroundProcesses
 		)
 			return;
 		this._lastActivity = next;
@@ -3379,7 +3395,9 @@ export class AgentSession {
 		// Reserve the context through async input hooks and auth checks so tree navigation cannot
 		// start meanwhile (#9154).
 		this._promptPreflightCount++;
-		let prepared: { text: string; images: ImageContent[] | undefined; origin: MessageOrigin; rawInputText?: string } | undefined;
+		let prepared:
+			| { text: string; images: ImageContent[] | undefined; origin: MessageOrigin; rawInputText?: string }
+			| undefined;
 		try {
 			prepared = await this._preparePrompt(text, options);
 			if (!prepared) return;
@@ -3414,7 +3432,9 @@ export class AgentSession {
 	private async _preparePrompt(
 		text: string,
 		options?: PromptOptions,
-	): Promise<{ text: string; images: ImageContent[] | undefined; origin: MessageOrigin; rawInputText?: string } | undefined> {
+	): Promise<
+		{ text: string; images: ImageContent[] | undefined; origin: MessageOrigin; rawInputText?: string } | undefined
+	> {
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
 		const preflightResult = options?.preflightResult;
 		const origin = options?.origin ?? inputOrigin(options?.source);
