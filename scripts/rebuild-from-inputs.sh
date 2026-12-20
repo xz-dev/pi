@@ -199,6 +199,7 @@ PATCH_ORDER=(
 	retry-error-presentation
 	message-origin
 	request-switch-notices
+	session-model-overrides
 	model-thinking-sort
 	zai-pricing-test-fixture
 	env-native-test-fixtures
@@ -270,6 +271,7 @@ CHAIN_EDGES=(
 	async-compaction:session-compression
 	session-compression:message-origin
 	message-origin:request-switch-notices
+	request-switch-notices:session-model-overrides
 	message-origin:collapse-expanded-input
 	message-origin:stabilize-extension-message-clicks
 	collapse-expanded-input:prompt-invocation-cards
