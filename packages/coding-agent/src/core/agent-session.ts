@@ -546,6 +546,8 @@ export class AgentSession {
 	readonly settingsManager: SettingsManager;
 
 	private _scopedModels: Array<{ model: Model<any>; thinkingLevel?: ThinkingLevel }>;
+	private _contextWindowOverride?: number;
+	private _forcedThinkingLevel?: ThinkingLevel;
 
 	// Event subscription state
 	private _unsubscribeAgent?: () => void;
@@ -841,9 +843,16 @@ export class AgentSession {
 	 * model. Under a virtual selection, that is the physical model that produced it.
 	 */
 	private _modelForMessage(message: AssistantMessage): Model<any> | undefined {
-		const model = this.model;
-		if (model && isVirtualModel(model)) return this._modelRuntime.getPhysicalModel(message.provider, message.model);
-		return model?.provider === message.provider && model.id === message.model ? model : undefined;
+		const selected = this.model;
+		const model =
+			selected && isVirtualModel(selected)
+				? this._modelRuntime.getPhysicalModel(message.provider, message.model)
+				: selected?.provider === message.provider && selected.id === message.model
+					? selected
+					: undefined;
+		return model && this._contextWindowOverride !== undefined
+			? { ...model, contextWindow: this._contextWindowOverride }
+			: model;
 	}
 
 	/** Record the live model and thinking level on the current branch, so a resume restores them. */
@@ -879,7 +888,7 @@ export class AgentSession {
 	 */
 	private _recordThinkingLevel(branch: SessionEntry[]): void {
 		const recorded = branch.findLast((entry) => entry.type === "thinking_level_change");
-		if (!recorded) return;
+		if (!recorded || recorded.thinkingLevel === this.thinkingLevel) return;
 		const recordedLevel = recorded.thinkingLevel as ThinkingLevel;
 		const availableLevels = this.getAvailableThinkingLevels();
 		const effective = availableLevels.includes(recordedLevel)
@@ -1095,10 +1104,11 @@ export class AgentSession {
 		projection: SessionProjection,
 		additionalTokens = 0,
 	): boolean {
-		if (model.contextWindow <= 0) return false;
+		const contextWindow = this._contextWindowFor(model);
+		if (contextWindow <= 0) return false;
 		return shouldCompact(
 			estimateProjectedContextTokens(projection, this.sessionManager.getBranch()).tokens + additionalTokens,
-			model.contextWindow,
+			contextWindow,
 			this.settingsManager.getCompactionSettings(this.model),
 		);
 	}
@@ -1135,21 +1145,17 @@ export class AgentSession {
 			}
 			this._backgroundCompaction = undefined;
 		}
-		if (this._backgroundCompaction || this._backgroundCompactionBarrier || model.contextWindow <= 0) return false;
+		const contextWindow = this._contextWindowFor(model);
+		if (this._backgroundCompaction || this._backgroundCompactionBarrier || contextWindow <= 0) return false;
 
 		const settings = this.settingsManager.getCompactionSettings(this.model);
-		const startRatio = this.settingsManager.getCompactionBackgroundStartRatio();
-		if (!settings.enabled || startRatio === undefined) return false;
+		const start = this.backgroundCompactionStart(contextWindow - settings.reserveTokens);
+		if (!settings.enabled || start === undefined) return false;
 		const branch = this.sessionManager.getBranch();
 		const latestCompactionId = getLatestCompactionEntry(branch)?.id ?? null;
 		if (this._backgroundCompactionFailedAt === latestCompactionId) return false;
 		const tokens = estimateProjectedContextTokens(projection, branch).tokens + additionalTokens;
-		// Hybrid start: T - min(32768, (1 - r) * T). The ratio bounds earliest start
-		// on small windows; the 32768-token fixed budget bounds how far ahead large
-		// windows speculate.
-		const threshold = model.contextWindow - settings.reserveTokens;
-		const headroom = Math.min(32768, (1 - startRatio) * threshold);
-		if (headroom <= 0 || tokens < threshold - headroom) return false;
+		if (tokens < start) return false;
 
 		const leafId = this.sessionManager.getLeafId();
 		const preparation = prepareCompaction(branch, settings);
@@ -1305,7 +1311,23 @@ export class AgentSession {
 			);
 			if (entry) this._emit({ type: "entry_appended", entry });
 		}
-		return route;
+		return {
+			...route,
+			model: this._requestModel(route.model),
+			thinkingLevel: this._forcedThinkingLevel ?? route.thinkingLevel,
+		};
+	}
+
+	/** Providers also clamp effort. Override only the outgoing copy, never the shared model catalog. */
+	private _requestModel(model: Model<string>): Model<string> {
+		const level = this._forcedThinkingLevel;
+		if (this._contextWindowOverride === undefined && level === undefined) return model;
+		const request = { ...model, contextWindow: this._contextWindowFor(model) };
+		if (level !== undefined) {
+			request.reasoning = level !== "off" || model.reasoning;
+			request.thinkingLevelMap = { ...model.thinkingLevelMap, [level]: level === "off" ? undefined : level };
+		}
+		return request;
 	}
 
 	private _installAgentRequestProjection(): void {
@@ -1434,7 +1456,13 @@ export class AgentSession {
 					await this._runAutoCompaction("threshold", false);
 					({ previous, context } = await prepare());
 				}
-				return { ...previous, context, model, thinkingLevel, onSent };
+				return {
+					...previous,
+					context,
+					model: this._requestModel(model),
+					thinkingLevel: this._forcedThinkingLevel ?? thinkingLevel,
+					onSent,
+				};
 			}
 
 			// Input-bearing requests already routed before their input events. Context-only
@@ -2196,6 +2224,34 @@ export class AgentSession {
 	setCacheWarmingMode(mode: CacheWarmingMode): void {
 		this.settingsManager.setCacheWarmingMode(mode);
 		this._cacheWarmer?.onModeChanged();
+	}
+
+	/** Speculate at most 32768 tokens before the foreground threshold. */
+	backgroundCompactionStart(threshold: number): number | undefined {
+		const ratio = this.settingsManager.getCompactionBackgroundStartRatio();
+		if (ratio === undefined || threshold <= 0) return undefined;
+		return Math.ceil(threshold - Math.min(32768, (1 - ratio) * threshold));
+	}
+
+	private _contextWindowFor(model: Model<string> | undefined): number {
+		return this._contextWindowOverride ?? model?.contextWindow ?? 0;
+	}
+
+	/** Effective local token budget, including a virtual model's most recent route. */
+	get contextWindow(): number {
+		return this._contextWindowFor(this._limitsModel());
+	}
+
+	setContextWindow(tokens: number | undefined): void {
+		if (!this.model) throw new Error("Select a model first");
+		const reserve = this.settingsManager.getCompactionReserveTokens(this.model);
+		if (tokens !== undefined && (!Number.isSafeInteger(tokens) || tokens <= reserve || tokens <= 0)) {
+			throw new RangeError(`Context window must be a whole number of tokens greater than the reserve (${reserve})`);
+		}
+		if (tokens === this._contextWindowOverride) return;
+		this._contextWindowOverride = tokens;
+		// A previously prepared summary may no longer be due under the new threshold.
+		this._discardBackgroundCompaction(true);
 	}
 
 	/** Current model (may be undefined if not yet selected) */
@@ -3633,6 +3689,7 @@ export class AgentSession {
 		const previousModel = this.model;
 		const previousThinkingLevel = this.thinkingLevel;
 		const thinkingLevel = this._getThinkingLevelForModelSwitch(model);
+		this._contextWindowOverride = undefined;
 		this.agent.state.model = model;
 		this.sessionManager.appendModelChange(model.provider, model.id);
 		if (options.persist) {
@@ -3697,6 +3754,7 @@ export class AgentSession {
 		const previousThinkingLevel = this.thinkingLevel;
 
 		// Apply model
+		this._contextWindowOverride = undefined;
 		this.agent.state.model = next.model;
 		this.sessionManager.appendModelChange(next.model.provider, next.model.id);
 		if (options.persist) {
@@ -3729,6 +3787,7 @@ export class AgentSession {
 		const previousThinkingLevel = this.thinkingLevel;
 
 		const thinkingLevel = this._getThinkingLevelForModelSwitch(nextModel);
+		this._contextWindowOverride = undefined;
 		this.agent.state.model = nextModel;
 		this.sessionManager.appendModelChange(nextModel.provider, nextModel.id);
 		if (options.persist) {
@@ -3751,13 +3810,15 @@ export class AgentSession {
 
 	/**
 	 * Set thinking level.
-	 * Clamps to model capabilities based on available thinking levels.
+	 * Clamps to model capabilities unless the user explicitly typed a level.
 	 * Saves the clamped level to the session transcript only if the level actually changes.
 	 * Persists the requested level to global defaults only when options.persist is true.
 	 */
-	setThinkingLevel(level: ThinkingLevel, options: ModelMutationOptions = {}): void {
+	setThinkingLevel(level: ThinkingLevel, options: ModelMutationOptions & { force?: boolean } = {}): void {
 		const availableLevels = this.getAvailableThinkingLevels();
-		const effectiveLevel = availableLevels.includes(level) ? level : this._clampThinkingLevel(level, availableLevels);
+		this._forcedThinkingLevel = options.force ? level : undefined;
+		const effectiveLevel =
+			options.force || availableLevels.includes(level) ? level : this._clampThinkingLevel(level, availableLevels);
 
 		// Only persist if actually changing
 		const previousLevel = this.agent.state.thinkingLevel;
@@ -4252,7 +4313,7 @@ export class AgentSession {
 		// physical model that produced the message supplies the limits.
 		const messageModel = this._modelForMessage(assistantMessage);
 		const sameModel = messageModel !== undefined;
-		const contextWindow = (messageModel ?? this.model)?.contextWindow ?? 0;
+		const contextWindow = this._contextWindowFor(messageModel ?? this.model);
 
 		// Skip compaction checks if this assistant message is older than the latest
 		// compaction boundary. This prevents a stale pre-compaction usage/error
@@ -5645,7 +5706,7 @@ export class AgentSession {
 		const model = this._limitsModel();
 		if (!model) return undefined;
 
-		const contextWindow = model.contextWindow ?? 0;
+		const contextWindow = this._contextWindowFor(model);
 		if (contextWindow <= 0) return undefined;
 
 		// After compaction, the last assistant usage reflects pre-compaction context size.
