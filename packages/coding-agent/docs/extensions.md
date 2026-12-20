@@ -1286,7 +1286,7 @@ Control flow helpers. `ctx.isIdle()` is false while Pi is processing an agent ru
 
 - `state` is the first applicable value: `branchSummary`, `compaction` (foreground), `retry`, `working` (an active run or managed task), then `idle`.
 - `runActive` reports an active agent run. `backgroundCompaction` reports concurrent background compaction independently of `state`.
-- `ordinaryTasks` and `longTurnTasks` count active managed tasks, including tasks awaiting renewal or still stopping. Retained results don't count. The snapshot contains no task IDs, arguments or output.
+- `ordinaryTasks`, `longTurnTasks` and `backgroundProcesses` count active managed tasks, including tasks awaiting renewal or still stopping. Retained results don't count. The snapshot contains no task IDs, arguments or output.
 
 `ctx.onSessionActivityChange(listener)` returns an unsubscribe function. Subscribe first, then read the initial snapshot. Changes arrive synchronously in order, including when a task ends without a new agent turn. Keep listeners brief. The supplied value describes that transition; read again before acting if you need the latest state. Reload and session replacement remove the old subscription. Neither method requests a turn or changes how Pi delivers task notices.
 

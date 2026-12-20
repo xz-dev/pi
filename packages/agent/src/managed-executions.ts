@@ -4,6 +4,8 @@ import type { AgentToolResult } from "./types.ts";
 const MAX_WAIT_SECONDS = 1800;
 const DEFAULT_LEASE_SECONDS = 600;
 const MAX_LEASE_SECONDS = 3600;
+const BACKGROUND_PROCESS_LEASE_SECONDS = 1800;
+export const MAX_RENEWAL_SECONDS = 21_600;
 const LEASE_RENEWAL_TURNS = 10;
 
 const managedExecutionReplays = new WeakMap<object, boolean>();
@@ -111,7 +113,7 @@ export interface ManagedExecutionLeaseExpiration {
 	leaseSequence: number;
 }
 
-type ManagedExecutionKind = "ordinary" | "long_turn";
+type ManagedExecutionKind = "ordinary" | "long_turn" | "background_process";
 
 type ManagedExecutionLease = {
 	sequence: number;
@@ -130,9 +132,9 @@ type ManagedExecutionRecord = Omit<ManagedExecutionInfo, "kind" | "remainingSeco
 	renewalWaiters?: Set<() => void>;
 };
 
-function validateLeaseSeconds(seconds: number): void {
-	if (!Number.isInteger(seconds) || seconds < 1 || seconds > MAX_LEASE_SECONDS) {
-		throw new Error(`running_time_sec must be an integer between 1 and ${MAX_LEASE_SECONDS}`);
+function validateLeaseSeconds(seconds: number, maximum: number): void {
+	if (!Number.isInteger(seconds) || seconds < 1 || seconds > maximum) {
+		throw new Error(`running_time_sec must be an integer between 1 and ${maximum}`);
 	}
 }
 
@@ -161,15 +163,17 @@ export class ManagedExecutionRegistry {
 	}
 
 	/** Count active work without copying retained task details into the session or TUI. */
-	getActiveTaskCounts(): { ordinaryTasks: number; longTurnTasks: number } {
+	getActiveTaskCounts(): { ordinaryTasks: number; longTurnTasks: number; backgroundProcesses: number } {
 		let ordinaryTasks = 0;
 		let longTurnTasks = 0;
+		let backgroundProcesses = 0;
 		for (const task of this.records.values()) {
 			if (!isManagedExecutionActive(task)) continue;
 			if (task.kind === "ordinary") ordinaryTasks++;
-			else longTurnTasks++;
+			else if (task.kind === "long_turn") longTurnTasks++;
+			else backgroundProcesses++;
 		}
-		return { ordinaryTasks, longTurnTasks };
+		return { ordinaryTasks, longTurnTasks, backgroundProcesses };
 	}
 
 	/** Observe additions and removals from the active set, independently of model notices. */
@@ -184,14 +188,41 @@ export class ManagedExecutionRegistry {
 
 	/** Register a session-owned execution with a renewable running budget. */
 	registerLongTurn(registration: ManagedExecutionRegistration, seconds = DEFAULT_LEASE_SECONDS): string {
-		validateLeaseSeconds(seconds);
+		validateLeaseSeconds(seconds, MAX_LEASE_SECONDS);
 		if (this.disposed) throw new Error("Managed tool execution registry is disposed");
 		return this.addRecord(registration, "long_turn", seconds);
 	}
 
+	/** Adopt one running process, not the tool call that returned its launch receipt. */
+	registerBackgroundProcess(
+		origin: { toolName: string; toolCallId: string },
+		child: { completion: Promise<ManagedExecutionCleanup>; cancel(): Promise<ManagedExecutionCleanup> },
+	): string | undefined {
+		if (this.disposed) return undefined;
+		const controller = new AbortController();
+		const cancel = () => void child.cancel();
+		controller.signal.addEventListener("abort", cancel, { once: true });
+		registerManagedExecutionCleanup(controller.signal, origin.toolCallId, child.completion);
+		const completion = child.completion.then((cleanup) => {
+			controller.signal.removeEventListener("abort", cancel);
+			const text = cleanup.unconfirmed
+				? "Background process cleanup unconfirmed."
+				: `Background process exited with code ${cleanup.exitCode}.`;
+			return createManagedExecutionOutcome(
+				{ content: [{ type: "text", text }], details: { cleanup } },
+				cleanup.unconfirmed || cleanup.exitCode !== 0,
+			);
+		});
+		return this.addRecord(
+			{ ...origin, arguments: undefined, startedAt: Date.now(), controller, completion },
+			"background_process",
+			BACKGROUND_PROCESS_LEASE_SECONDS,
+		);
+	}
+
 	/** Replace the budget of a running managed execution without restarting it. */
 	renew(id: string, seconds: number): ManagedExecutionInfo {
-		validateLeaseSeconds(seconds);
+		validateLeaseSeconds(seconds, MAX_RENEWAL_SECONDS);
 		const record = this.require(id);
 		if (record.status !== "running" && record.status !== "awaiting_renewal") {
 			throw new Error(`Managed tool execution ${id} is not a renewable task`);
@@ -238,7 +269,14 @@ export class ManagedExecutionRegistry {
 				});
 			}
 			for (const listener of this.activeTaskListeners) listener();
-			if (this.disposed || record.cancelReason === "lease_expired" || !this.onCompletion) return;
+			// The plugin owns its result and wake-up. A process exit is not a second tool result.
+			if (
+				record.kind === "background_process" ||
+				this.disposed ||
+				record.cancelReason === "lease_expired" ||
+				!this.onCompletion
+			)
+				return;
 			void Promise.resolve(
 				this.onCompletion({
 					id,
