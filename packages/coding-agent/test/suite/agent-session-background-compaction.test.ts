@@ -106,6 +106,39 @@ describe("AgentSession background compaction", () => {
 		while (harnesses.length) harnesses.pop()?.cleanup();
 	});
 
+	it("discards an unclaimed summary when the user increases the window", async () => {
+		const release = deferred();
+		const scenario = await createScenario({
+			turns: 9,
+			summary: async () => {
+				await release.promise;
+				return fauxAssistantMessage("old window");
+			},
+		});
+		harnesses.push(scenario.harness);
+		const { session } = scenario.harness;
+		await session.prompt("go");
+		release.resolve();
+		await vi.waitFor(() => expect(session.isBackgroundCompacting).toBe(false));
+		expect(scenario.summaryCalls()).toBe(1);
+		session.setContextWindow(100000);
+		await session.prompt("next");
+		expect(scenario.compactions()).toHaveLength(0);
+		expect(scenario.summaryCalls()).toBe(1);
+	});
+
+	it("uses the reduced window for the next foreground compaction check", async () => {
+		const scenario = await createScenario({ turns: 9, compaction: { background: false } });
+		harnesses.push(scenario.harness);
+		const { session } = scenario.harness;
+		await session.prompt("go");
+		expect(() => session.setContextWindow(2000)).toThrow(RangeError);
+		session.setContextWindow(6000);
+		expect(scenario.compactions()).toHaveLength(0);
+		await session.prompt("next");
+		expect(scenario.compactions()).toHaveLength(1);
+	});
+
 	it("summarizes while the agent keeps working and commits at the next turn", async () => {
 		const release = deferred();
 		const scenario = await createScenario({
