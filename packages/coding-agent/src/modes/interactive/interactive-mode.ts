@@ -1023,6 +1023,8 @@ export class InteractiveMode {
 		const thinkingCommand = slashCommands.find((command) => command.name === "thinking");
 		if (thinkingCommand) {
 			thinkingCommand.getArgumentCompletions = (prefix: string): AutocompleteItem[] | null => {
+				// A complete typed level must reach the command on Enter, not just close its suggestion.
+				if (THINKING_LEVEL_OPTIONS.some((level) => level === prefix.trim().toLowerCase())) return null;
 				return createFuzzyAutocompleteItems(
 					this.session.getAvailableThinkingLevels(),
 					prefix,
@@ -3822,6 +3824,11 @@ export class InteractiveMode {
 				await this.handleModelCommand(searchTerm);
 				return;
 			}
+			if (text === "/context-window" || text.startsWith("/context-window ")) {
+				this.editor.setText("");
+				this.handleContextWindowCommand(text.slice("/context-window".length).trim());
+				return;
+			}
 			if (text === "/thinking" || text.startsWith("/thinking ")) {
 				const searchTerm = text.startsWith("/thinking ") ? text.slice(10).trim() : undefined;
 				this.editor.setText("");
@@ -6269,27 +6276,55 @@ export class InteractiveMode {
 		});
 	}
 
+	private handleContextWindowCommand(argument: string): void {
+		try {
+			const model = this.session.model;
+			if (!model) throw new Error("Select a model first");
+			if (argument) {
+				const match = /^(\d+)([km]?)$/i.exec(argument);
+				if (argument !== "reset" && !match) {
+					this.showError("Usage: /context-window [tokens|128k|1m|reset]");
+					return;
+				}
+				const suffix = match?.[2]?.toLowerCase();
+				const scale = suffix === "m" ? 1_000_000 : suffix === "k" ? 1_000 : 1;
+				this.session.setContextWindow(match ? Number(match[1]) * scale : undefined);
+				this.footer.invalidate();
+			}
+			const window = this.session.contextWindow;
+			const settings = this.settingsManager.getCompactionSettings(model);
+			const threshold = window - settings.reserveTokens;
+			const start = this.session.backgroundCompactionStart(threshold);
+			const background = start === undefined ? "" : `; background starts at ${start}`;
+			const status = settings.enabled ? `compaction above ${threshold}${background}` : "auto-compaction off";
+			this.showStatus(`Context window: ${window} tokens (${status})`);
+		} catch (error) {
+			this.showError(error instanceof Error ? error.message : String(error));
+		}
+	}
+
 	private handleThinkingCommand(searchTerm?: string): void {
-		const availableLevels = this.session.getAvailableThinkingLevels();
 		if (!searchTerm) {
 			this.showThinkingSelector();
 			return;
 		}
 
 		const normalized = searchTerm.trim().toLowerCase();
-		const level = availableLevels.find((candidate) => candidate.toLowerCase() === normalized);
+		const level = THINKING_LEVEL_OPTIONS.find((candidate) => candidate === normalized);
 		if (!level) {
-			this.showError(`Unknown thinking level "${searchTerm}". Available levels: ${availableLevels.join(", ")}.`);
+			this.showError(
+				`Unknown thinking level "${searchTerm}". Available levels: ${THINKING_LEVEL_OPTIONS.join(", ")}.`,
+			);
 			return;
 		}
 
-		this.selectThinkingLevel(level, false);
+		this.selectThinkingLevel(level, false, true);
 	}
 
-	private selectThinkingLevel(level: ThinkingLevel, persist: boolean): void {
+	private selectThinkingLevel(level: ThinkingLevel, persist: boolean, force = false): void {
 		try {
 			const previous = this.selectionSnapshot();
-			this.session.setThinkingLevel(level, { persist });
+			this.session.setThinkingLevel(level, { persist, force });
 			this.footer.invalidate();
 			this.updateEditorBorderColor();
 			this.noteUserSwitch(previous);

@@ -48,7 +48,8 @@ Type `/` to search the available commands. When several commands match, use `Tab
 The commands you will use most often are:
 
 - `/model` selects a model. Press `Ctrl+L` to open the same selector.
-- `/thinking` selects how much reasoning the current model uses. Press `Shift+Tab` to cycle through supported levels.
+- `/context-window` shows the local context window and automatic compaction thresholds. Use `/context-window 128k`, `/context-window 1m`, or a whole token count. `k` and `m` mean 1,000 and 1,000,000. The window must exceed the reserved tokens. The next compaction check uses the new window; no request is sent by the command. `/context-window reset` or selecting another model restores the catalog window. A larger local budget does not increase the server's limit.
+- `/thinking` and `Shift+Tab` use the model's advertised levels. Type `/thinking max` to request a specific level even if the catalog reports no reasoning or maps that level incorrectly. Valid levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`. A new model selection or a normal thinking selection clears the override. The provider can reject an unsupported value.
 
 Switching the model or thinking level adds one notice to the transcript. While Pi is working, that notice stays on the last line until the next request uses the new selection, then it stays where it is. While Pi is idle, the notice freezes immediately because the footer already shows the new selection. Changing both before that happens is one line, `Model: old_model:old_think -> new_model:new_think`. The notice is not saved in the session.
 - `/login` and `/logout` manage provider access.
