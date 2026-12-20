@@ -402,6 +402,7 @@ export interface SessionActivity {
 	readonly backgroundCompaction: boolean;
 	readonly ordinaryTasks: number;
 	readonly longTurnTasks: number;
+	readonly backgroundProcesses: number;
 }
 
 export interface ExtensionContext {
