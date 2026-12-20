@@ -53,6 +53,17 @@ export class BackgroundExecutionCoordinator {
 		this.isEligible = isEligible;
 	}
 
+	/** A process may outlive its call only if the entire dispatch path permits background work. */
+	allowsBackgroundProcess(toolCallId: string, toolName: string): boolean {
+		if (!this.isEligible(toolName)) return false;
+		const call = this.nodes.get(toolCallId);
+		if (call && (!call.active || call.toolName !== toolName)) return false;
+		for (let parent = call?.parent; parent; parent = parent.parent) {
+			if (!parent.active || !this.isEligible(parent.toolName)) return false;
+		}
+		return true;
+	}
+
 	/** Register a root execution that starts in the foreground. */
 	startForeground(toolCallId: string, toolName: string): void {
 		this.addNode(toolCallId, toolName, undefined, false);
