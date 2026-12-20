@@ -48,6 +48,7 @@ const extensionContextActions: ExtensionContextActions = {
 		backgroundCompaction: false,
 		ordinaryTasks: 0,
 		longTurnTasks: 0,
+		backgroundProcesses: 0,
 	}),
 	isProjectTrusted: () => true,
 	getSignal: () => undefined,
