@@ -17,9 +17,7 @@ describe("incremental refresh", () => {
 	});
 
 	function texts(session: SessionManager): string[] {
-		return session
-			.getEntries()
-			.flatMap((entry) => (entry.type === "message" ? messageTexts(entry.message) : []));
+		return session.getEntries().flatMap((entry) => (entry.type === "message" ? messageTexts(entry.message) : []));
 	}
 
 	it("keeps both branches when two managers interleave A1, B1, B2, A2", () => {
