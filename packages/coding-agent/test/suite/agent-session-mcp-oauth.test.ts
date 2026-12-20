@@ -264,37 +264,6 @@ describe("AgentSession MCP OAuth", () => {
 		expect(stalled.output.at(-1)).toContain("was cancelled or not completed within");
 	});
 
-	it("gives up on pi mcp login after --timeout, also while the authorization server hangs", async () => {
-		const server = await startOAuthMcpServer();
-		cleanups.push(server.close);
-		const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-login-"));
-		cleanups.push(() => rmSync(agentDir, { recursive: true, force: true }));
-		writeFileSync(join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: { issues: { url: server.url } } }));
-		const login = async () => {
-			const output: string[] = [];
-			const exitCode = await runMcpCommand(["login", "issues", "--timeout", "0.5"], {
-				cwd: agentDir,
-				agentDir,
-				credentials: new McpOAuthCredentialStore(new InMemoryAuthStorageBackend()),
-				// The user never approves in the browser.
-				openUrl: () => {},
-				log: (line) => output.push(line),
-				error: (line) => output.push(line),
-			});
-			return { exitCode, output };
-		};
-
-		const unapproved = await login();
-		expect(unapproved.exitCode).toBe(1);
-		expect(unapproved.output.at(-1)).toContain("was cancelled or not completed within");
-
-		// #10565
-		server.stall.add("/.well-known/oauth-authorization-server");
-		const stalled = await login();
-		expect(stalled.exitCode).toBe(1);
-		expect(stalled.output.at(-1)).toContain("was cancelled or not completed within");
-	});
-
 	it("uses credentials from pi mcp login on the next turn", async () => {
 		const { harness, server, backend } = await setup("follow");
 		const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-login-"));
