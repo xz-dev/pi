@@ -21,7 +21,7 @@ cleanup() {
 	rm -rf "$work"
 }
 trap cleanup EXIT
-curl -fL --retry 3 "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/$bun_asset.zip" -o "$work/bun.zip"
+curl -fL --retry 3 "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/$bun_asset.zip" -o "$work/bun.zip"
 unzip -q "$work/bun.zip" -d "$work"
 export PATH="$work/$bun_asset:$PATH"
 # The process-owner daemon needs cargo; rustup installs the toolchain pinned by packages/env/daemon/rust-toolchain.toml.
