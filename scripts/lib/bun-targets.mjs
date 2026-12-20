@@ -74,8 +74,8 @@ const GITHUB_RUNNER_PLATFORMS = Object.freeze({
 export const GITHUB_HOSTED_RUNNERS = Object.freeze(Object.keys(GITHUB_RUNNER_PLATFORMS));
 
 const MUSL_IMAGES = Object.freeze({
-	x64: "docker.io/oven/bun@sha256:8aac45197595035f697ea6b11cd73ce2401d82503fcb2540b5fac606973b242b",
-	arm64: "docker.io/oven/bun@sha256:b707d91190be7e8d5dee8dd7dbe9e7dfecfd26a632266b69335d7a9082814f8b",
+	x64: "docker.io/oven/bun@sha256:fd2baacd337bbbb2be8ae279a1bf2e8117ac99ab8dbe1e75c2bf24c01e427f78",
+	arm64: "docker.io/oven/bun@sha256:f2c7aa5140ac20d7977b569dd618d8a63338b092164a6e7732d03cf626cfac29",
 });
 
 function target({ id, bunTarget, os, arch, libc, cpu, runner, buildRunner = runner, clipboardNativePackage, clipboardNativeFile, nativeHelperDir, nativeHelperFile }) {
