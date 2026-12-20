@@ -6297,7 +6297,7 @@ export class InteractiveMode {
 			const settings = this.settingsManager.getCompactionSettings(model);
 			const threshold = window - settings.reserveTokens;
 			const start = this.session.backgroundCompactionStart(threshold);
-			const background = start === undefined ? "" : `; background starts at ${start}`;
+			const background = start === undefined ? "" : `; background starts at ${Math.ceil(start)}`;
 			const status = settings.enabled ? `compaction above ${threshold}${background}` : "auto-compaction off";
 			this.showStatus(`Context window: ${window} tokens (${status})`);
 		} catch (error) {
