@@ -105,6 +105,7 @@ jobs:
             +refs/heads/patch/retry-error-presentation:refs/remotes/origin/patch/retry-error-presentation \
             +refs/heads/patch/message-origin:refs/remotes/origin/patch/message-origin \
             +refs/heads/patch/request-switch-notices:refs/remotes/origin/patch/request-switch-notices \
+            +refs/heads/patch/session-model-overrides:refs/remotes/origin/patch/session-model-overrides \
             +refs/heads/patch/model-thinking-sort:refs/remotes/origin/patch/model-thinking-sort \
             +refs/heads/patch/zai-pricing-test-fixture:refs/remotes/origin/patch/zai-pricing-test-fixture \
             +refs/heads/patch/env-native-test-fixtures:refs/remotes/origin/patch/env-native-test-fixtures \
@@ -193,6 +194,7 @@ jobs:
             retry-error-presentation \
             message-origin \
             request-switch-notices \
+            session-model-overrides \
             model-thinking-sort \
             zai-pricing-test-fixture \
             env-native-test-fixtures \
