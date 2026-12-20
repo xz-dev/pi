@@ -33,6 +33,7 @@ export interface OwnedSpawn {
 	readonly ready: Promise<OwnedTask | undefined>;
 	/** Direct-runtime command result, independently of later C + EOF; completion keeps full native X. */
 	readonly primaryExit: Promise<number | undefined>;
+	readonly canAdopt: boolean;
 	/** Attach the spawned child's duplex control endpoint at `controlFd`. */
 	finalize(child: ChildProcess): void;
 	readonly controlFd: number;
@@ -137,6 +138,9 @@ export function prepareOwnedSpawn(options: OwnedExecOptions, command: string, ar
 	};
 
 	const owned: OwnedSpawn = {
+		get canAdopt() {
+			return !primaryReported && !cancellationRequested && !childClosed && !invalid && !settled;
+		},
 		command: options.procwardBinary,
 		// Default primary-exit cleanup starts at X. --quiet suppresses only the routine
 		// Linux cgroup-fallback notice; user stderr and fatal diagnostics pass through.

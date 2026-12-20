@@ -26,7 +26,7 @@ export function wrapRegisteredTool(registeredTool: RegisteredTool, runner: Exten
 		execute: (toolCallId, params, signal, onUpdate) =>
 			runWithToolProcessScope(
 				runner.processRegistry(),
-				{ provenance: { toolName: tool.name, toolCallId }, signal },
+				{ provenance: { toolName: tool.name, toolCallId }, signal, allowBackground: (result) => !result.isError },
 				() => tool.execute(toolCallId, params, signal, onUpdate),
 			),
 	};

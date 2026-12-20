@@ -34,6 +34,7 @@ interface ToolProcessScope {
 	spawnNote: SpawnNote | undefined;
 	readonly tasks: Set<OwnedSpawn>;
 	readonly groupPids: Set<number>;
+	readonly candidates?: Map<OwnedSpawn, { child: ChildProcess; independent: boolean; unreferenced: boolean }>;
 }
 
 interface NormalizedSpawnOptions {
@@ -83,7 +84,13 @@ export function ownedSpawnOf(child: ChildProcess): OwnedSpawn | undefined {
  */
 export async function runWithToolProcessScope<T>(
 	registry: OwnedSession | undefined,
-	meta: { provenance?: OwnedTaskProvenance; signal?: AbortSignal; procwardBinary?: string; purpose?: string },
+	meta: {
+		provenance?: OwnedTaskProvenance;
+		signal?: AbortSignal;
+		procwardBinary?: string;
+		purpose?: string;
+		allowBackground?: (result: T) => boolean;
+	},
 	fn: () => Promise<T>,
 ): Promise<T> {
 	if (!registry) return fn();
@@ -98,6 +105,7 @@ export async function runWithToolProcessScope<T>(
 		spawnNote: undefined,
 		tasks: new Set(),
 		groupPids: new Set(),
+		candidates: meta.allowBackground ? new Map() : undefined,
 	};
 	const onAbort = () => {
 		void cancelScope(scope);
@@ -105,8 +113,18 @@ export async function runWithToolProcessScope<T>(
 	if (meta.signal?.aborted) void cancelScope(scope);
 	else meta.signal?.addEventListener("abort", onAbort, { once: true });
 	try {
-		return await scopes.run(scope, fn);
+		const result = await scopes.run(scope, fn);
+		if (!scope.closed && scope.candidates && scope.provenance && meta.allowBackground?.(result)) {
+			// Session tracking already started before spawn. Release only this call's cleanup claim.
+			for (const [owned, { child, independent, unreferenced }] of scope.candidates) {
+				if (scope.closed || !(independent || unreferenced) || !owned.canAdopt) continue;
+				if (child.exitCode !== null || child.signalCode !== null || child.killed) continue;
+				if (registry.adoptBackgroundProcess(scope.provenance, owned)) scope.tasks.delete(owned);
+			}
+		}
+		return result;
 	} finally {
+		scope.candidates?.clear();
 		scope.closed = true;
 		meta.signal?.removeEventListener("abort", onAbort);
 		await cancelScope(scope);
@@ -158,6 +176,19 @@ function installHook(): void {
 			Object.defineProperty(this, ownedSpawnKey, { value: owned, enumerable: false });
 			owned.finalize(this);
 			if (decision.scope.closed) void owned.cancel();
+			else if (decision.scope.candidates) {
+				const candidate = { child: this, independent: decision.independent, unreferenced: false };
+				decision.scope.candidates.set(owned, candidate);
+				const { ref, unref } = this;
+				this.unref = function () {
+					unref.call(this);
+					candidate.unreferenced = true;
+				};
+				this.ref = function () {
+					ref.call(this);
+					candidate.unreferenced = false;
+				};
+			}
 			return result;
 		} catch (error) {
 			owned.finalize(this);
@@ -184,7 +215,11 @@ function installHook(): void {
 type AsyncDecision =
 	| { kind: "passthrough" }
 	| { kind: "group"; scope: ToolProcessScope }
-	| { kind: "owned"; scope: ToolProcessScope; owned: OwnedSpawn };
+	| { kind: "owned"; scope: ToolProcessScope; owned: OwnedSpawn; independent: boolean };
+
+function independentStream(entry: unknown): boolean {
+	return entry === "ignore" || (typeof entry === "number" && entry > 2);
+}
 
 function adoptAsync(options: unknown): AsyncDecision {
 	const scope = scopes.getStore();
@@ -192,10 +227,16 @@ function adoptAsync(options: unknown): AsyncDecision {
 	const stdio = stdioList(options.stdio);
 	if (!stdio) return { kind: "passthrough" };
 	if (hasIpc(stdio)) return { kind: "group", scope };
+	// wrapCommand changes detached and appends the host's control pipe.
+	const independent =
+		options.detached === true &&
+		independentStream(stdio[0]) &&
+		independentStream(stdio[1]) &&
+		independentStream(stdio[2]);
 	const owned = wrapCommand(scope, options, stdio, true);
 	if (!owned) return { kind: "passthrough" };
 	scope.tasks.add(owned);
-	return { kind: "owned", scope, owned };
+	return { kind: "owned", scope, owned, independent };
 }
 
 function adoptSync(options: unknown): void {
