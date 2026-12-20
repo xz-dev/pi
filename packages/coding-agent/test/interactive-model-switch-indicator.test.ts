@@ -14,11 +14,11 @@ describe("Interactive request switch indicators", () => {
 		for (const harness of harnesses.splice(0)) harness.cleanup();
 	});
 
-	async function createView(extensionFactories?: HarnessOptions["extensionFactories"]) {
+	async function createView(extensionFactories?: HarnessOptions["extensionFactories"], reasoning = true) {
 		const harness = await createHarness({
 			extensionFactories,
 			settings: { retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 } },
-			models: ["model-a", "model-b", "model-c"].map((id) => ({ id, reasoning: true })),
+			models: ["model-a", "model-b", "model-c"].map((id) => ({ id, reasoning })),
 		});
 		harnesses.push(harness);
 		const { session, settingsManager, models } = harness;
@@ -48,6 +48,7 @@ describe("Interactive request switch indicators", () => {
 			handleEvent: InteractiveMode["handleEvent"];
 			cycleThinkingLevel: InteractiveMode["cycleThinkingLevel"];
 			showThinkingSelector: InteractiveMode["showThinkingSelector"];
+			handleContextWindowCommand: InteractiveMode["handleContextWindowCommand"];
 			handleThinkingCommand: InteractiveMode["handleThinkingCommand"];
 			selectThinkingLevel: InteractiveMode["selectThinkingLevel"];
 			cycleModel: InteractiveMode["cycleModel"];
@@ -67,6 +68,28 @@ describe("Interactive request switch indicators", () => {
 		});
 		return { harness, session, view, mode, chat, beforeReply };
 	}
+
+	it("changes the current context window without writing model metadata or defaults", async () => {
+		const { mode, session, view, chat } = await createView();
+		const original = session.model!.contextWindow;
+		mode.handleContextWindowCommand("128k");
+		expect(session.getContextUsage()?.contextWindow).toBe(128000);
+		expect(session.modelRuntime.getModel(session.model!.provider, session.model!.id)?.contextWindow).toBe(original);
+		expect(view.footer.invalidate).toHaveBeenCalled();
+		mode.handleContextWindowCommand("");
+		expect(chat().join(" ")).toContain("128000");
+		for (const bad of ["0", "-1", "1.5k", "10foo", "9007199254740992", "12 34"]) {
+			mode.handleContextWindowCommand(bad);
+			expect(session.getContextUsage()?.contextWindow).toBe(128000);
+		}
+		expect(view.showError).toHaveBeenCalledTimes(6);
+		mode.handleContextWindowCommand("reset");
+		expect(session.getContextUsage()?.contextWindow).toBe(original);
+		mode.handleContextWindowCommand("1M");
+		expect(session.getContextUsage()?.contextWindow).toBe(1000000);
+		await mode.handleModelCommand("model-b");
+		expect(session.getContextUsage()?.contextWindow).toBe(session.model!.contextWindow);
+	});
 
 	it("shows the applied level while cycling and leaves no history for a round trip", async () => {
 		const { session, mode, view, chat } = await createView();
@@ -101,6 +124,28 @@ describe("Interactive request switch indicators", () => {
 		expect(chat()).toEqual(["Thinking level: low", "Default thinking level: low"]);
 		await session.prompt("go");
 		expect(chat()).toEqual(["Thinking level: low", "Default thinking level: low"]);
+	});
+
+	it("forces a typed level on the outgoing request without changing the provider catalog or selector", async () => {
+		const { mode, session, view } = await createView(undefined, false);
+		const restricted = { ...session.model!, thinkingLevelMap: { max: null } };
+		await session.setModel(restricted);
+		const stream = vi.fn(session.agent.streamFunction);
+		session.agent.streamFunction = stream;
+		mode.handleThinkingCommand("max");
+		expect(session.thinkingLevel).toBe("max");
+		expect(session.getAvailableThinkingLevels()).toEqual(["off"]);
+		mode.handleThinkingCommand("unknown");
+		expect(view.showError).toHaveBeenCalledTimes(1);
+		await session.prompt("think");
+		expect(stream.mock.calls[0]?.[0]).toMatchObject({ reasoning: true, thinkingLevelMap: { max: "max" } });
+		expect(stream.mock.calls[0]?.[2]?.reasoning).toBe("max");
+		expect(restricted.reasoning).toBe(false);
+		expect(restricted.thinkingLevelMap.max).toBeNull();
+		mode.selectThinkingLevel("off", false);
+		await session.prompt("stop");
+		expect(stream.mock.calls[1]?.[0].reasoning).toBe(false);
+		expect(stream.mock.calls[1]?.[2]?.reasoning).toBeUndefined();
 	});
 
 	it("shows both changes only once, using the effective level", async () => {
