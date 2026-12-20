@@ -2,6 +2,7 @@ import {
 	type AgentTool,
 	createManagedExecutionReplay,
 	isManagedExecutionActive,
+	MAX_RENEWAL_SECONDS,
 	type ManagedExecutionCancelResult,
 	type ManagedExecutionInfo,
 	type ManagedExecutionOutcome,
@@ -22,7 +23,7 @@ const toolTaskSchema = Type.Object({
 	id: Type.Optional(Type.String()),
 	status: Type.Optional(Type.Literal("running")),
 	timeoutSeconds: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: 1800 })),
-	running_time_sec: Type.Optional(Type.Integer({ minimum: 1, maximum: 3600 })),
+	running_time_sec: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_RENEWAL_SECONDS })),
 });
 
 type ToolTaskInput = Static<typeof toolTaskSchema>;
@@ -55,8 +56,7 @@ export function createToolTaskTool(managedExecutions: {
 	return {
 		name: "tool_task",
 		label: "tool_task",
-		description:
-			"List, inspect, wait for, renew, or cancel managed background tool executions. list optionally accepts status: running, including tasks awaiting renewal or still stopping. info/cancel require id; cancel waits for cleanup if the task has a native owner, otherwise only requests cancellation. wait also requires timeoutSeconds; renew also requires running_time_sec (1–3600 seconds).",
+		description: `List, inspect, wait for, renew, or cancel managed background tool executions. A background_process is a plugin's child process with a 30-minute initial budget. Its result reports process exit, not the plugin's output. list optionally accepts status: running, including tasks awaiting renewal or still stopping. info/cancel require id; cancel waits for cleanup if the task has a native owner, otherwise only requests cancellation. wait also requires timeoutSeconds; renew also requires running_time_sec (1–${MAX_RENEWAL_SECONDS} seconds, up to 6 hours).`,
 		parameters: toolTaskSchema,
 		executionMode: "sequential",
 		async execute(_toolCallId, input: Static<typeof toolTaskSchema>) {
@@ -93,7 +93,9 @@ export function createToolTaskTool(managedExecutions: {
 				case "renew": {
 					const id = requireId(input);
 					if (input.running_time_sec === undefined) {
-						throw new Error('action "renew" requires argument "running_time_sec" (integer between 1 and 3600).');
+						throw new Error(
+							`action "renew" requires argument "running_time_sec" (integer between 1 and ${MAX_RENEWAL_SECONDS}).`,
+						);
 					}
 					const task = managedExecutions.renew(id, input.running_time_sec);
 					return {
