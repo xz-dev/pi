@@ -346,7 +346,7 @@ export class ModelRuntime implements Models {
 			all,
 			available: all.filter((model) => this.snapshot.configuredProviders.has(model.provider)),
 		};
-		for (const listener of this.modelListeners) listener();
+		this.notifyModelsChanged();
 	}
 
 	private async runAvailabilityRefresh(seq: number, errorSeq: number, signal: AbortSignal): Promise<void> {
@@ -473,6 +473,10 @@ export class ModelRuntime implements Models {
 	}
 
 	private readonly modelListeners = new Set<() => void>();
+
+	private notifyModelsChanged(): void {
+		for (const listener of this.modelListeners) listener();
+	}
 
 	onModelsChanged(listener: () => void): () => void {
 		this.modelListeners.add(listener);
@@ -643,6 +647,7 @@ export class ModelRuntime implements Models {
 			const refreshError = result.errors.get(providerId);
 			if (refreshError) throw refreshError;
 			await this.refreshProviderAvailability(providerId, signal);
+			this.notifyModelsChanged();
 		} catch (cause) {
 			throw new CredentialSynchronizationError(providerId, operation, credential, { cause });
 		}
@@ -956,6 +961,8 @@ export class ModelRuntime implements Models {
 		const errors = new Map(result.errors);
 		if (options.providers) {
 			this.snapshot = { ...this.snapshot, ...this.filteredCatalog(this.snapshot.available) };
+			// Scoped refresh publishes the catalog even if a later availability check is cancelled.
+			this.notifyModelsChanged();
 			await Promise.all(
 				[...new Set(options.providers)].map(async (providerId) => {
 					try {
