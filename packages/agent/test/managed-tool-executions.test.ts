@@ -4,9 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	Agent,
 	type AgentEvent,
-	BackgroundExecutionCoordinator,
 	type AgentTool,
 	type AgentToolResult,
+	BackgroundExecutionCoordinator,
 	type ManagedExecutionCancelResult,
 	type ManagedExecutionInfo,
 	type ManagedExecutionOutcome,
@@ -199,6 +199,47 @@ describe("managed execution leases", () => {
 		vi.useRealTimers();
 	});
 
+	it("keeps a background process for 30 minutes and renews it up to six hours without duplicate notices", async () => {
+		vi.useFakeTimers();
+		const registry = new ManagedExecutionRegistry();
+		const notice = vi.fn();
+		const completed = vi.fn();
+		registry.setLeaseExpirationHandler(notice);
+		registry.setCompletionHandler(completed);
+		const cleanup = { exitCode: 143, scope: "kernel" as const, unconfirmed: false };
+		const exit = Promise.withResolvers<typeof cleanup>();
+		const cancel = vi.fn(() => {
+			exit.resolve(cleanup);
+			return exit.promise;
+		});
+		const id = registry.registerBackgroundProcess(
+			{ toolName: "plugin", toolCallId: "launch" },
+			{ completion: exit.promise, cancel },
+		)!;
+		expect(registry.info(id)).toMatchObject({ kind: "background_process", remainingSeconds: 1800 });
+		await vi.advanceTimersByTimeAsync(1_799_000);
+		expect(notice).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(notice).toHaveBeenCalledOnce();
+		expect(registry.renew(id, 21_600)).toMatchObject({ id, remainingSeconds: 21_600 });
+		expect(() => registry.renew(id, 21_601)).toThrow("21600");
+		const [first, second] = await Promise.all([registry.cancelAndWait(id), registry.cancelAndWait(id)]);
+		expect(first.cleanup).toBe(cleanup);
+		expect(second.cleanup).toBe(cleanup);
+		expect(cancel).toHaveBeenCalledOnce();
+		expect(completed).not.toHaveBeenCalled();
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("does not let a nested process bypass a foreground-only ancestor", () => {
+		const coordinator = new BackgroundExecutionCoordinator();
+		coordinator.setToolEligibility((name) => name !== "foreground");
+		coordinator.startForeground("root", "foreground");
+		coordinator.startNested("child", "plugin", "root");
+		expect(coordinator.allowsBackgroundProcess("child", "plugin")).toBe(false);
+		expect(coordinator.allowsBackgroundProcess("root", "foreground")).toBe(false);
+	});
+
 	it("renews the same execution and retains its original completion", async () => {
 		const registry = new ManagedExecutionRegistry();
 		const input = registerExecutionInput();
@@ -248,7 +289,7 @@ describe("managed execution leases", () => {
 			status: "awaiting_renewal",
 			remainingSeconds: 0,
 		});
-		expect(registry.getActiveTaskCounts()).toEqual({ ordinaryTasks: 1, longTurnTasks: 0 });
+		expect(registry.getActiveTaskCounts()).toEqual({ ordinaryTasks: 1, longTurnTasks: 0, backgroundProcesses: 0 });
 		expect(input.controller.signal.aborted).toBe(false);
 		input.finish.resolve({ content: [], details: {}, isError: false });
 		await input.finish.promise;
@@ -266,7 +307,7 @@ describe("managed execution leases", () => {
 		expect(registry.info(ordinaryId)).toMatchObject({ kind: "ordinary" });
 		expect(registry.info(longId)).toMatchObject({ kind: "long_turn" });
 		expect(() => registry.renew("missing", 60)).toThrow("Unknown managed tool execution");
-		for (const seconds of [0, 3601, 1.5, Infinity, NaN]) {
+		for (const seconds of [0, 21_601, 1.5, Infinity, NaN]) {
 			expect(() => registry.renew(ordinaryId, seconds)).toThrow("integer");
 			expect(() => registry.renew(longId, seconds)).toThrow("integer");
 		}
@@ -436,7 +477,8 @@ describe("managed execution leases", () => {
 		vi.useFakeTimers();
 		const registry = new ManagedExecutionRegistry();
 		const id = registry.registerLongTurn(registerExecutionInput().registration, 1);
-		for (const seconds of [0, 3601, 1.5, Infinity, NaN]) {
+		expect(() => registry.registerLongTurn(registerExecutionInput().registration, 3601)).toThrow("integer");
+		for (const seconds of [0, 21_601, 1.5, Infinity, NaN]) {
 			expect(() => registry.registerLongTurn(registerExecutionInput().registration, seconds)).toThrow("integer");
 			expect(() => registry.renew(id, seconds)).toThrow("integer");
 		}
