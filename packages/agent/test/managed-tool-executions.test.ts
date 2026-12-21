@@ -231,13 +231,17 @@ describe("managed execution leases", () => {
 		expect(vi.getTimerCount()).toBe(0);
 	});
 
-	it("does not let a nested process bypass a foreground-only ancestor", () => {
+	it("adopts independent processes without detaching foreground-only tool calls", () => {
 		const coordinator = new BackgroundExecutionCoordinator();
-		coordinator.setToolEligibility((name) => name !== "foreground");
-		coordinator.startForeground("root", "foreground");
-		coordinator.startNested("child", "plugin", "root");
+		coordinator.setToolEligibility((name) => name === "ctx_execute");
+		coordinator.startForeground("root", "subagent");
+		expect(coordinator.allowsBackgroundProcess("root", "subagent")).toBe(true);
+		expect(coordinator.allowsBackgroundProcess("root", "other")).toBe(false);
+		expect(coordinator.startNested("child", "plugin", "root").allowed).toBe(true);
+		expect(coordinator.allowsBackgroundProcess("child", "plugin")).toBe(true);
+		expect(coordinator.requestDetach("root").detached).toBe(false);
+		coordinator.finish("root");
 		expect(coordinator.allowsBackgroundProcess("child", "plugin")).toBe(false);
-		expect(coordinator.allowsBackgroundProcess("root", "foreground")).toBe(false);
 	});
 
 	it("renews the same execution and retains its original completion", async () => {
