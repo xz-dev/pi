@@ -53,13 +53,12 @@ export class BackgroundExecutionCoordinator {
 		this.isEligible = isEligible;
 	}
 
-	/** A process may outlive its call only if the entire dispatch path permits background work. */
+	/** Adopting a process does not detach its tool call. Check identity and lifetime, not tool eligibility. */
 	allowsBackgroundProcess(toolCallId: string, toolName: string): boolean {
-		if (!this.isEligible(toolName)) return false;
 		const call = this.nodes.get(toolCallId);
 		if (call && (!call.active || call.toolName !== toolName)) return false;
 		for (let parent = call?.parent; parent; parent = parent.parent) {
-			if (!parent.active || !this.isEligible(parent.toolName)) return false;
+			if (!parent.active) return false;
 		}
 		return true;
 	}
