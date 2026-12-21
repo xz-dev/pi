@@ -48,8 +48,8 @@ export async function prewarmExtensionJiti(entry: string): Promise<{ files: numb
 		} catch {
 			continue;
 		}
-		// transform writes the cache entry. It does not execute the module.
-		jiti.transform({ filename, source, async: true });
+		// Match jiti.import: without TS parsing, fn<string | true>(x) becomes a comparison in the shared cache.
+		jiti.transform({ filename, source, async: true, ts: /\.[cm]?tsx?$/.test(filename) });
 		files += 1;
 		for (const specifier of extensionSourceSpecifiers(source)) {
 			if (specifier.startsWith("node:") || isHostExtensionSpecifier(specifier)) continue;

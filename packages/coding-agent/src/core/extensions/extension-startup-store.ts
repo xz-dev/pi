@@ -18,7 +18,7 @@ import { canonicalizePath } from "../../utils/paths.ts";
 import { countDirectoryEnumeration, countVerifyRead } from "./extension-startup-diagnostics.ts";
 
 /** Rewrite and plan format. Bump when a decision made by older code must not be reused. */
-export const EXTENSION_COMPAT_RULE_VERSION = 1;
+export const EXTENSION_COMPAT_RULE_VERSION = 2;
 export const EXTENSION_STARTUP_FORMAT = 2;
 
 export interface StartupFileInput {

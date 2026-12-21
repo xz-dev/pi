@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createJiti } from "jiti/static";
 import { afterEach, describe, expect, it } from "vitest";
+import { extensionJitiFsCacheDir, prewarmExtensionJiti } from "../src/core/extensions/extension-jiti-prewarm.ts";
 import {
 	extensionBundleBlock,
 	prepareInstalledExtension,
@@ -13,8 +15,7 @@ import { clearExtensionCache, loadExtensions } from "../src/core/extensions/load
 import { isNativeAddonProbe } from "../src/core/extensions/node-fallback-bun-plugin.ts";
 
 const bunBinary = join(process.env.HOME ?? "", ".bun", "bin", "bun");
-const bunAvailable =
-	existsSync(bunBinary) || spawnSync("bun", ["--version"], { encoding: "utf8" }).status === 0;
+const bunAvailable = existsSync(bunBinary) || spawnSync("bun", ["--version"], { encoding: "utf8" }).status === 0;
 const directories: string[] = [];
 const previousLoader = process.env.PI_EXTENSION_LOADER;
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -88,6 +89,16 @@ process.stdout.write(String(load()));
 });
 
 describe("extension load plan", () => {
+	it("preserves generic calls when importing prewarmed TypeScript", async () => {
+		const root = tempDir();
+		process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+		const entry = join(root, "index.ts");
+		writeFileSync(entry, `const identity = (value) => value; export default identity<string | true>("ok");`);
+		await prewarmExtensionJiti(entry);
+		const jiti = createJiti(entry, { fsCache: extensionJitiFsCacheDir(), tryNative: false, moduleCache: false });
+		expect(await jiti.import(entry, { default: true })).toBe("ok");
+	});
+
 	it("bundles an extension and rewrites import.meta.url to the source file", async () => {
 		const root = tempDir();
 		process.env.PI_CODING_AGENT_DIR = join(root, "agent");
