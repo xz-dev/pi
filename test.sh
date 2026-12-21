@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# The full suite needs rg (ripgrep) and fd on PATH. The isolated home has no tools and coding-agent tests run offline.
 set -euo pipefail
 
-# A command supplied instead of the full suite (e.g. CI's Chord tests) has its own prerequisites.
-if [[ $# -eq 0 ]] && ! (type -P rg && type -P fd) >/dev/null; then
-	echo "./test.sh needs rg (ripgrep) and fd on PATH. Install both or add their directory to PATH." >&2
-	exit 1
+# Compile the session lock for this machine before any suite. The addon is not
+# committed; macOS and Linux CI both need a binary that matches the host.
+if [[ -f packages/coding-agent/native/session-lock/build.mjs ]]; then
+	node packages/coding-agent/native/session-lock/build.mjs
 fi
 
 # Isolate user resources, credentials, temporary files, and tool configuration.
@@ -87,17 +86,6 @@ value="${NODE_EXTRA_CA_CERTS-}"
 
 # The pi-env tests build their daemon with cargo, whose toolchains live under the real home.
 test_env+=("RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}")
-# Their daemon build reuses a build of the same sources from the real home's cache (packages/env/scripts/build-daemon.mjs).
-test_env+=("PI_ENV_DAEMON_CACHE=${PI_ENV_DAEMON_CACHE:-$HOME/.cache/pi-env-daemon}")
-
-# Node's compile cache for this run, removed with it: the hundreds of processes the suites start (test workers, the
-# servers and workers tests fork) load the same thousands of source files, compiled again by each without it. A cache
-# kept across runs would also keep every run's temporary worker bundles. NODE_DISABLE_COMPILE_CACHE=1 turns it off.
-if [[ "${NODE_DISABLE_COMPILE_CACHE-}" == 1 ]]; then
-	test_env+=("NODE_DISABLE_COMPILE_CACHE=1")
-else
-	test_env+=("NODE_COMPILE_CACHE=$test_root/cache/node-compile")
-fi
 
 # Preserve CI detection only for runner behavior and test reporting.
 for name in CI GITHUB_ACTIONS; do
@@ -105,7 +93,55 @@ for name in CI GITHUB_ACTIONS; do
 	[[ -z "$value" ]] || test_env+=("$name=$value")
 done
 
-# Arguments replace the command run in the isolated environment (CI runs one suite: scripts/test-suite.sh <suite>).
-[[ $# -gt 0 ]] || set -- npm test
+# Combined ownership integration entry: mandatory in combined trees. The product
+# test directory owns the entry and its Vitest configuration; this runner must
+# fail when the script, configuration or entry is missing, undiscovered or failing.
+run_ownership_integration() {
+	env -i "${test_env[@]}" npm run test:ownership-integration --workspace packages/coding-agent
+}
+
+# Downstream: vitest skips names in scripts/catalog-drift-test-skips.txt.
+# CI passes `scripts/test-suite.sh <suite>` (upstream's entry). That command is run here so the
+# skip applies on Linux and macOS. PI_TEST_WORKSPACE_GROUP is the upstream-sync grouping.
+skip_pattern="$(node scripts/catalog-drift-test-pattern.mjs)"
 echo "Running tests without API keys in isolated home: $test_root/home"
-env -i "${test_env[@]}" "$@"
+if [[ "${1-}" == scripts/test-suite.sh && $# -eq 2 ]]; then
+	suite="$2"
+	if [[ "$suite" != other ]]; then
+		env -i "${test_env[@]}" npm run test --workspace "packages/$suite" -- --testNamePattern="$skip_pattern"
+		if [[ "$suite" == coding-agent ]]; then
+			run_ownership_integration
+		fi
+		exit 0
+	fi
+	args=()
+	for dir in packages/*/; do
+		case "$dir" in packages/coding-agent/ | packages/durable/ | packages/chord/) continue ;; esac
+		args+=(--workspace "${dir%/}")
+	done
+	env -i "${test_env[@]}" npm run test:scripts
+	exec env -i "${test_env[@]}" npm run test --if-present "${args[@]}" -- --testNamePattern="$skip_pattern"
+fi
+if [[ $# -gt 0 ]]; then
+	exec env -i "${test_env[@]}" "$@"
+fi
+workspace_args=(--workspaces)
+case "${PI_TEST_WORKSPACE_GROUP-}" in
+	"") ;;
+	coding-agent|durable|chord) workspace_args=(--workspace "packages/$PI_TEST_WORKSPACE_GROUP") ;;
+	other)
+		workspace_args=()
+		for dir in packages/*/; do
+			case "$dir" in packages/coding-agent/|packages/durable/|packages/chord/) continue ;; esac
+			workspace_args+=(--workspace "${dir%/}")
+		done
+		;;
+	*) echo "Unknown test workspace group: $PI_TEST_WORKSPACE_GROUP" >&2; exit 1 ;;
+esac
+if [[ -z "${PI_TEST_WORKSPACE_GROUP-}" || "$PI_TEST_WORKSPACE_GROUP" == other ]]; then
+	env -i "${test_env[@]}" npm run test:scripts
+fi
+env -i "${test_env[@]}" npm run test "${workspace_args[@]}" --if-present -- --testNamePattern="$skip_pattern"
+if [[ -z "${PI_TEST_WORKSPACE_GROUP-}" || "$PI_TEST_WORKSPACE_GROUP" == coding-agent ]]; then
+	run_ownership_integration
+fi

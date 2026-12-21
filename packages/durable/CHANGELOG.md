@@ -2,48 +2,6 @@
 
 ## [Unreleased]
 
-## [1.8.0] - 2026-12-03
-
-### Breaking Changes
-
-- `FileSystem` has a required `flushDir(path, context)`: it flushes one directory's list of names to disk, so a file created or renamed in it (the rename of a temporary file into place, a new sidecar) survives a power loss or an OS crash; `flushFile` flushes a file's content only. Migration: implement `flushDir` on every `FileSystem`. On POSIX, open the directory read-only with `O_DIRECTORY` and fsync it; on Windows, open it with write access and flush it (CI showed this succeeds; whether a rename then survives a power loss cannot be tested there). Fail a path that is no directory with `not_directory`. A `JsonlStorage` with `fsync: true` over a pi-env `RemoteExecutionEnv` needs a daemon with `flushDir`: with an older one its open fails with `not_supported` ([#12683](https://github.com/earendil-works/pi/issues/12683)).
-- Indexed strings (task kinds, submission request IDs, document kinds and keys) are stored as plain text instead of JSON string literals, so hand-written queries say `kind = 'pi.tool'`. `SqliteStorage` migrates existing rows with schema version 3. `StoreStorage` migrates its `tasks` and `submissions` tables to version 2, and at every open rewrites the document addresses older versions encoded in `chord_documents`, without a commit, so every copy (an import, a restored backup, a synced copy) rewrites its own. A migration refuses a stored value with a lone surrogate or NUL instead of changing it. Where they come in: `defineTask`, `defineDoc` and `defineDocFamily` refuse a kind with a lone surrogate or NUL; a document key's lone surrogates become U+FFFD, as in Chord's store, and an empty key or one with NUL is refused; a request ID that is empty or has a lone surrogate or NUL is refused by `Tx.createSubmission()` and `Tx.submissionByRequest()`. The Session's direct reads (`findDocument`, `scanDocuments`, `scanTasks`, `submissionByRequest`) refuse such values with a `StorageRequestError`, which fails only that read.
-
-### Added
-
-- A second image processor beside Photon, on `@earendil-works/pi-images` (a small WebAssembly library): `createPiImages(module)` from `@earendil-works/pi-durable/images/pi-images`, `createNodePiImages({ worker, idleMs, onDropped })` from `/images/pi-images/node`, `createCloudflarePiImages()` from `/images/pi-images/cloudflare`. It streams PNG rows and decodes JPEG at a reduced size into an area filter, so a 12-megapixel JPEG fits into 2000x2000 in about 0.2 s with an 18 MiB peak (Photon: 1.4 s, 229 MiB). Its memory goes with its instance, which is kept for a burst of images and dropped `idleMs` after the last (in a worker thread, when the thread exits); `onDropped` (on the calling thread) is called once per dropped instance, so a host can collect its memory at once instead of at the engine's next garbage collection, which an idle process may not run for a while. Both processors share one policy (`src/images/encode.ts`) and one Node thread host; Photon's entries are unchanged, and its behaviour changes only as the Fixed entries below say ([ERNDL-1340](https://linear.app/earendil/issue/ERNDL-1340)).
-
-### Fixed
-
-- The Photon image processor returned an image unchanged under its declared type even when its bytes were another format: a BMP declared as `image/webp` went to the model as WebP. An image goes back unchanged only when its bytes are the declared inline type; otherwise it is re-encoded, with `convertedFrom` naming the declared type. An animated PNG declared `image/png`, which went back unchanged before, now reaches the model as a static PNG of its first frame, without a note: its bytes are no type providers take inline. A JPEG-LS file declared `image/jpeg` is never returned as it is either; neither decoder reads it, so it is left out, as it was ([ERNDL-1340](https://linear.app/earendil/issue/ERNDL-1340)).
-- `createNodePhotonImages()` detached a caller's `Buffer` (a view of a pooled `ArrayBuffer`) when it handed the image to its worker thread; the thread now gets a copy of its own. An idle worker's exit no longer forgets the worker that replaced it, a new worker whose first image cannot be sent still exits after its idle time, and images waiting for a worker that cannot start share one processor on the calling thread ([ERNDL-1340](https://linear.app/earendil/issue/ERNDL-1340)).
-- `JsonlStorage` with `fsync: true` puts the names of its files on disk before a marker confirms them. A power loss could keep a marker and lose the name of a new sidecar, and the next open failed as corrupt. A commit that creates a sidecar flushes the directory before its marker. So does the first commit that appends to a sidecar after a reclamation renamed or removed it. A writable open creates `main.jsonl` if missing, flushes the directory once, and flushes the parent of each directory it made ([#12683](https://github.com/earendil-works/pi/issues/12683)).
-- `SqliteStorage`'s scans (conversations, entries, tasks, submissions, documents) bind their limit as Chord's `BOUND_LIMIT`, so SQLite no longer compiles them at every call ([ERNDL-1297](https://linear.app/earendil/issue/ERNDL-1297)).
-- Fixed `Harness.observeConversation()` and `Harness.observeTaskGraph()` keeping each observer's first revision for the observer's life: `observe()` held it in a local, and the closures made there (the guard's error report, and the release's scope chain) kept that scope. The first revision is handed back by the attachment, and the release no longer keeps the attachment's context. A reader that reused a conversation mount while its window was read no longer puts the mount back stale after its last observer let it go ([ERNDL-1289 Each re-admission of a hold retains ~3.7 KiB per holder (leak on regrant and rename)](https://linear.app/earendil/issue/ERNDL-1289))
-- Fixed `codemode` silently returning results based on truncated text from schema-less tools. The model now sees a warning without changing the script's return value ([#12594](https://github.com/earendil-works/pi/issues/12594))
-- Fixed `NodeExecutionEnv` shell commands running only partly, with exit code 0, under Git Bash on Windows when longer than about 8 KB or made of newline-separated words without spaces; commands now reach bash in an environment variable ([#12340](https://github.com/earendil-works/pi/issues/12340))
-
-## [1.7.0] - 2026-11-27
-
-## [1.6.1] - 2026-11-25
-
-### Breaking Changes
-
-- Tool parks are tagged: `{ kind: "sleep", checkpoint?, until?, signals? }` and `{ kind: "wait", checkpoint?, on, policy }`, flat, in place of `{ sleep: { ... } }` and `{ wait: { ... } }`; a result has no `kind`. An object with another `kind` is an invalid park. Migration: return `{ kind: "sleep", ...sleep }` or `{ kind: "wait", ...wait }`, and tell a park from a result by `returned.kind`.
-- `Wrap` is tagged: `{ kind: "tool", tool, wrap }` or `{ kind: "section", section, wrap }`. Migration: build wraps with `wrapTool()` and `wrapSection()`, or add the `kind`; read the target after checking `wrap.kind`.
-- `onYield` hook results are tagged: `{ kind: "continue", continue }` or `{ kind: "tasks", tasks }`. Migration: add the `kind`. A task's `YieldDecision` (`{ continue? }`) is unchanged.
-- `beforeCompact` hook results are tagged: `{ kind: "decline" }` or `{ kind: "summary", summary }`, in place of `{ decline: true }` and `{ summary }`. Migration: return the tagged forms.
-- `Conversation.submit(tx, draft)` and `ConversationHandle.submit(tx, draft)` are `admit(tx, draft)`; `submit(draft, context)` is unchanged. Migration: rename the transaction form's calls to `admit`.
-- `SignalState` is tagged: `{ kind: "value", value }` or `{ kind: "expired" }`, in place of `{ value }` and `{ expired: true }`. Migration: test `state?.kind === "value"` or `state.kind === "expired"` instead of `"value" in state`. Stored signal memos keep their shape.
-- `CommitResult` (`Storage.commit()`) is tagged: `{ kind: "stored", stored }` or `{ kind: "refused", stored, refused }`. Migration: a custom Storage returns the tagged forms; a caller reads `refused` after checking `result.kind === "refused"`.
-
-### Fixed
-
-- Fixed `NodeExecutionEnv` on Windows not finding Git for Windows installed outside Program Files and running commands through the WSL launcher `System32\bash.exe` instead. It now asks the `git.exe` on `PATH` for its installation (`git var GIT_SHELL_PATH`, Git 2.47+) and uses its Git Bash before other `bash.exe` on `PATH` ([#12408](https://github.com/earendil-works/pi/issues/12408))
-- Fixed the Node environment's text line reader rescanning an incomplete line after every read, which made long lines take time quadratic in their length ([#12224](https://github.com/earendil-works/pi/issues/12224))
-
-## [1.6.0] - 2026-11-20
-
 ### Breaking Changes
 
 - `Conversation.abort()` and `ConversationHandle.abort()` resolve with `ConversationAbortResult`, `{ withdrawn }` (they resolved with nothing): the queued inputs the abort withdrew (`WithdrawnInput`, each its `pi.inbox` item with its conversation), decided in the commit that marks the run, so a host hands them back to their senders without missing one that arrived while it prepared the abort (inputs kept with `onAbort: "keep"` are not among them). A type that declares a conversation's `abort` structurally as `Promise<void>` no longer matches. Only the abort copies the withdrawn items out of its commit; a failed run's withdrawal and an abort cascade copy nothing.
@@ -385,10 +343,6 @@
 - Fixed the Code Mode extension loading pi-codemode's WASM QuickJS runtime (`quickjs-wasi`) although it only runs scripts in the sandbox the host passes: it imports `toCodemodeIdentifier` from `@earendil-works/pi-codemode/declarations` instead of `/portable` ([#11254](https://github.com/earendil-works/pi/issues/11254))
 - Fixed `tool_search` and Code Mode's `searchTools()` ranking a tool below tools that only mention its name, as the coding agent did before [#11440](https://github.com/earendil-works/pi/pull/11440) and [#11625](https://github.com/earendil-works/pi/pull/11625): `thread_read` with `limit: 1` returned `queue_read`, and `peekaboo app` missed `mcp__peekaboo__app`. Both now rank like the coding agent: a query that is exactly a tool's name ranks it first, a tool matching more of the query's words ranks above one matching fewer, a query word in the name outweighs any number of mentions in the description, and a tool whose whole name is in the query gets a large bonus. `searchTools()` also searches namespace instructions, as a low-weight field that does not lower a tool's score ([#11331](https://github.com/earendil-works/pi/issues/11331))
 - Fixed `tool_search` and Code Mode's `searchTools()` finding nothing for Chinese, Japanese, Thai, and other non-ASCII queries, because the tokenizer kept only ASCII letters and digits. Words in any script now match, text without spaces between words such as `搜索记录` is split into words, and canonically equivalent text such as `café` and `cafe\u0301` matches ([#10816](https://github.com/earendil-works/pi/issues/10816), [#11037](https://github.com/earendil-works/pi/pull/11037) by [@haoqixu](https://github.com/haoqixu))
-
-### Changed
-
-- Document, conversation view, task graph, and event watches use Chord's `Watch` implementation; behaviour is unchanged.
 
 ## [1.4.0] - 2026-10-21
 
