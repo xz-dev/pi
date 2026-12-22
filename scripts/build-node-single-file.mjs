@@ -30,6 +30,7 @@ import {
 } from "./lib/node-runtimes.mjs";
 import { assembleFreebsdRuntime } from "./lib/freebsd-pkg-runtime.mjs";
 import { makeMuslRuntimePortable } from "./lib/musl-portable-runtime.mjs";
+import { writeSystemNodeVariant } from "./lib/system-node-variant.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MAGIC = Buffer.from("PINODE01", "ascii");
@@ -373,6 +374,9 @@ async function main() {
 		}
 		writeFileSync(outFile, combined);
 		if (!isWindows) chmodSync(outFile, 0o755);
+		// Same staged app tree, same packaging run: emit the system-node variant (no bundled Node.js).
+		const systemNodeArchive = writeSystemNodeVariant(appDir, target, dirname(outFile));
+		console.log("Built " + systemNodeArchive + " (system-node variant)");
 		console.log(
 			`Built ${outFile}: ${(combined.length / (1024 * 1024)).toFixed(2)} MiB (stub=${(stubBytes.length / 1024).toFixed(0)} KiB, runtime=${(runtimeTarGz.length / (1024 * 1024)).toFixed(2)} MiB, app=${(appTarGz.length / (1024 * 1024)).toFixed(2)} MiB)`,
 		);
