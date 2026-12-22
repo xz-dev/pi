@@ -436,8 +436,19 @@ impl Inventory {
 }
 
 pub fn children() -> io::Result<Vec<Pid>> {
-    fs::read_to_string("/proc/thread-self/children")?
-        .split_whitespace()
+    match fs::read_to_string("/proc/thread-self/children") {
+        Ok(text) => parse_children(&text),
+        // Kernels built without CONFIG_PROC_CHILDREN (Android) have no children files;
+        // scan /proc for processes whose parent is this process instead.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            scan_children(Pid::from_raw(std::process::id() as i32))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn parse_children(text: &str) -> io::Result<Vec<Pid>> {
+    text.split_whitespace()
         .map(|raw| {
             raw.parse()
                 .ok()
@@ -458,6 +469,58 @@ fn vanished(error: &io::Error) -> bool {
         || error.raw_os_error() == Some(Errno::SRCH.raw_os_error())
 }
 
+fn stat_parent_birth(stat: &str) -> io::Result<(Option<Pid>, u64)> {
+    let parent = stat
+        .rsplit_once(')')
+        .and_then(|(_, fields)| fields.split_whitespace().nth(1))
+        .and_then(|v| v.parse::<i32>().ok())
+        .and_then(Pid::from_raw);
+    Ok((parent, parse_birth(stat)?))
+}
+
+// Fallback inventory for kernels without CONFIG_PROC_CHILDREN.
+fn proc_parent_scan() -> io::Result<Vec<(Pid, Pid, u64)>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir("/proc")? {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) if vanished(&error) => continue,
+            Err(error) => return Err(error),
+        };
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<i32>().ok())
+            .and_then(Pid::from_raw)
+        else {
+            continue;
+        };
+        let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(text) => text,
+            Err(error) if vanished(&error) || error.kind() == io::ErrorKind::PermissionDenied => {
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let (parent, born) = stat_parent_birth(&stat)?;
+        if let Some(parent) = parent {
+            found.push((pid, parent, born));
+        }
+    }
+    Ok(found)
+}
+
+fn scan_children(parent: Option<Pid>) -> io::Result<Vec<Pid>> {
+    let Some(parent) = parent else {
+        return Ok(Vec::new());
+    };
+    Ok(proc_parent_scan()?
+        .into_iter()
+        .filter(|(_, p, _)| *p == parent)
+        .map(|(pid, _, _)| pid)
+        .collect())
+}
+
 // Children of `parent` whose own stat still names it, with their birth; no handles are held.
 fn edges(parent: Pid) -> io::Result<Vec<(Pid, u64)>> {
     let tasks = match fs::read_dir(format!("/proc/{parent}/task")) {
@@ -474,7 +537,16 @@ fn edges(parent: Pid) -> io::Result<Vec<(Pid, u64)>> {
         };
         let text = match fs::read_to_string(task.path().join("children")) {
             Ok(text) => text,
-            Err(error) if vanished(&error) => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !task.path().exists() => {
+                continue;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(proc_parent_scan()?
+                    .into_iter()
+                    .filter(|(_, p, _)| *p == parent)
+                    .map(|(pid, _, born)| (pid, born))
+                    .collect());
+            }
             Err(error) => return Err(error),
         };
         for raw in text.split_whitespace() {
