@@ -1,0 +1,54 @@
+name: Probe Node on ARM64 Alpine
+
+on:
+  push:
+    branches: [probe/node-runtime-musl-arm64]
+
+permissions:
+  contents: read
+
+jobs:
+  build-runtime:
+    if: github.repository == 'xz-dev/pi'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 355
+    env:
+      ALPINE: docker.io/library/alpine@sha256:5dda816445facf5f7282dc7689a333278834c74265ba25db2e2eb90509e3a9dd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Fetch the original Node.js source archive
+        run: |
+          test "$(uname -m)" = aarch64
+          mkdir runtime-probe
+          cp scripts/build-node-runtime.sh scripts/verify-node-runtime.mjs runtime-probe/
+          curl --fail --location --retry 3 https://nodejs.org/dist/v26.15.1/node-v26.15.1.tar.xz -o runtime-probe/source.tar.xz
+          df -h .
+      - name: Build Node on ARM64 Alpine 3.23 with Clang 21
+        run: |
+          docker run --rm -v "$PWD/runtime-probe:/build" -w /build "$ALPINE" sh -ec '
+            apk add --no-cache bash build-base cargo clang21 git libatomic linux-headers lld21 perl python3 rust tar xz
+            export PATH=/usr/lib/llvm21/bin:$PATH
+            NODE_BUILD_JOBS=3 bash build-node-runtime.sh linux-arm64-musl source.tar.xz result
+          '
+      - name: Check the extracted runtime offline without the build toolchain
+        working-directory: runtime-probe
+        run: |
+          (cd result && sha256sum -c SHA256SUMS && sha256sum recipe.txt)
+          mkdir check
+          tar -xJf result/node-v26.15.1-linux-arm64-musl.tar.xz -C check --strip-components=1
+          docker build -t runtime-check - <<EOF
+          FROM $ALPINE
+          RUN apk add --no-cache libstdc++ libatomic
+          EOF
+          docker run --rm --network=none -v "$PWD/check:/runtime:ro" -v "$PWD/verify-node-runtime.mjs:/verify.mjs:ro" \
+            runtime-check /runtime/bin/node /verify.mjs linux-arm64-musl
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: node-source-probe-linux-arm64-musl-${{ github.run_attempt }}
+          path: runtime-probe/result/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
