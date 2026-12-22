@@ -1,9 +1,9 @@
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, readdirSync } from "node:fs";
 import { delimiter, join, win32 } from "node:path";
 import { spawn, spawnSync } from "child_process";
 import { getBinDir } from "../config.ts";
 import { extensionNodeToolchainDirectory } from "../core/extension-node-fallback-env.ts";
-import { restoreShellNodeEnv } from "../core/private-node-env.ts";
+import { getPrivateNodeRuntimeDir, restoreShellNodeEnv } from "../core/private-node-env.ts";
 import { pathsEqual } from "./paths.ts";
 
 export interface ShellConfig {
@@ -256,7 +256,26 @@ export function getShellEnv(): NodeJS.ProcessEnv {
 
 	const env = { ...process.env, [pathKey]: pathEntries.join(delimiter) };
 	restoreShellNodeEnv(env);
+	applyBundledIcuData(env);
 	return env;
+}
+
+/**
+ * FreeBSD Node packages load ICU data from an external icudt file. The launcher points the Pi
+ * process at the copy bundled in the private runtime, but restoring the shell's own Node settings
+ * drops that value. When the shell did not set NODE_ICU_DATA itself, give shell commands that run
+ * the bundled Node the same bundled ICU data. An explicit shell NODE_ICU_DATA is kept.
+ */
+function applyBundledIcuData(env: NodeJS.ProcessEnv): void {
+	if (env.NODE_ICU_DATA) return;
+	const runtimeDir = getPrivateNodeRuntimeDir();
+	if (!runtimeDir) return;
+	const libDir = join(runtimeDir, "lib");
+	try {
+		if (readdirSync(libDir).some((name) => /^icudt\d+l\.dat$/.test(name))) env.NODE_ICU_DATA = libDir;
+	} catch {
+		// No bundled ICU data directory: leave the shell environment unchanged.
+	}
 }
 
 /**
