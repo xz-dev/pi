@@ -17,6 +17,7 @@ export const COREPACK_SHA512_BASE64 =
 	"UUwGVbTx7z3torUdJiXulXyhbU5T1KCpXamE5ol0COoO17+brpf26jy5ehZvG0Lo4tj2KRI1/c7oQkhYGWrTiw==";
 
 const OFFICIAL_BASE = `https://nodejs.org/dist/v${NODE_RUNTIME_VERSION}`;
+const UNOFFICIAL_BASE = `https://unofficial-builds.nodejs.org/download/release/v${NODE_RUNTIME_VERSION}`;
 const SOURCE_RELEASE_BASE = `https://github.com/xz-dev/pi/releases/download/${NODE_RUNTIME_RELEASE_TAG}`;
 
 const OFFICIAL_RUNTIMES = Object.freeze({
@@ -71,10 +72,10 @@ const OFFICIAL_RUNTIMES = Object.freeze({
 	},
 	"linux-arm64-musl": {
 		file: `node-v${NODE_RUNTIME_VERSION}-linux-arm64-musl.tar.xz`,
-		url: `${SOURCE_RELEASE_BASE}/node-v${NODE_RUNTIME_VERSION}-linux-arm64-musl.tar.xz`,
-		sha256: "ef1ab17b2bab24a7bda08e6484026ea73264ab68203e18727320bf2070abefe8",
+		url: `${UNOFFICIAL_BASE}/node-v${NODE_RUNTIME_VERSION}-linux-arm64-musl.tar.xz`,
+		sha256: "8c2b01a7788b44b3eeaa064af4aecfde1462ef5ce527eb4837ffc2ec45dcb712",
 		format: "tar.xz",
-		source: "xz-dev-official-source",
+		source: "unofficial-builds.nodejs.org",
 	},
 	"freebsd-x64": {
 		file: `node-v${NODE_RUNTIME_VERSION}-freebsd-x64.tar.xz`,
