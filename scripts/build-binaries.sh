@@ -190,13 +190,20 @@ for target in "${PLATFORMS_REQUESTED[@]}"; do
 	# Do not load project .env files into the standalone process (upstream #10473). Enable
 	# package.json autoload so extension dependencies resolve through their package.json
 	# main/exports entries instead of only a root index.* (upstream #12012).
-	printf '%s\n' 'import "./src/bun/cli-portable.ts";' > "$compile_entry"
-	bun build --compile "${bun_build_flags[@]}" --define="PI_PROCWARD_INCLUDED=$PROCWARD_INCLUDED" --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json --target="$bun_target" "${asset_args[@]}" "./$compile_entry" ./src/utils/image-resize-worker.ts ./src/extensions/codemode/worker.ts --outfile "$target_dir/$executable"
-	rm -rf "$build_dir"
-	# The release artifact is the raw executable, not a ZIP: publish
-	# `pi-<target>`/`pi-<target>.exe` directly.
 	release_path="$OUTPUT_DIR/pi-$target"
 	if [[ "$target" == windows-* ]]; then release_path="$release_path.exe"; fi
-	mv "$target_dir/$executable" "$release_path"
+	if [[ "${PI_BUILD_RUNTIME:-node}" == "bun" ]]; then
+		printf '%s\n' 'import "./src/bun/cli-portable.ts";' > "$compile_entry"
+		bun build --compile "${bun_build_flags[@]}" --define="PI_PROCWARD_INCLUDED=$PROCWARD_INCLUDED" --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json --target="$bun_target" "${asset_args[@]}" "./$compile_entry" ./src/utils/image-resize-worker.ts ./src/extensions/codemode/worker.ts --outfile "$target_dir/$executable"
+		mv "$target_dir/$executable" "$release_path"
+	else
+		node_args=(--target "$target" --out "$release_path")
+		if [[ -n "$DISTRIBUTION_VERSION" ]]; then node_args+=(--distribution-version "$DISTRIBUTION_VERSION"); fi
+		if [[ -n "$CLIPBOARD_MUSL_DIR" ]]; then node_args+=(--musl-clipboard-dir "$CLIPBOARD_MUSL_DIR"); fi
+		if [[ "$WITHOUT_X11" == true ]]; then node_args+=(--without-x11); fi
+		if [[ "$PROCWARD_INCLUDED" == true ]]; then node_args+=(--procward-dir "$build_dir/process-owner"); fi
+		node ../../scripts/build-node-single-file.mjs "${node_args[@]}"
+	fi
+	rm -rf "$build_dir"
 	rmdir "$target_dir"
 done
