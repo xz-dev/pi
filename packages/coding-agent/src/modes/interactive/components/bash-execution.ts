@@ -14,7 +14,7 @@ import { stripAnsi } from "../../../utils/ansi.ts";
 import { theme } from "../theme/theme.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
 import { keyHint, keyText } from "./keybinding-hints.ts";
-import { truncateToVisualLines } from "./visual-truncate.ts";
+import { previewVisualLines } from "./visual-truncate.ts";
 
 // Preview line limit when not expanded (matches tool execution behavior)
 const PREVIEW_LINES = 20;
@@ -131,12 +131,8 @@ export class BashExecutionComponent extends Container {
 			maxBytes: DEFAULT_MAX_BYTES,
 		});
 
-		// Get the lines to potentially display (after context truncation)
-		const availableLines = contextTruncation.content ? contextTruncation.content.split("\n") : [];
-
-		// Apply preview truncation based on expanded state
-		const previewLogicalLines = availableLines.slice(-PREVIEW_LINES);
-		const hiddenLineCount = availableLines.length - previewLogicalLines.length;
+		// A trailing newline finishes the last row, it does not hide another line of output.
+		const output = contextTruncation.content.replace(/\n$/, "");
 
 		// Rebuild content container
 		this.contentContainer.clear();
@@ -146,32 +142,39 @@ export class BashExecutionComponent extends Container {
 		this.contentContainer.addChild(header);
 
 		// Output
-		if (availableLines.length > 0) {
-			if (this.expanded) {
-				// Show all lines
-				const displayText = availableLines.map((line) => theme.fg("muted", line)).join("\n");
-				this.contentContainer.addChild(new Text(`\n${displayText}`, this.outputPad, 0));
-			} else {
-				// Use shared visual truncation utility with width-aware caching
-				const styledOutput = previewLogicalLines.map((line) => theme.fg("muted", line)).join("\n");
-				const styledInput = `\n${styledOutput}`;
-				let cachedWidth: number | undefined;
-				let cachedLines: readonly string[] | undefined;
-				this.contentContainer.addChild({
-					render: (width: number) => {
-						if (cachedLines === undefined || cachedWidth !== width) {
-							const result = truncateToVisualLines(styledInput, PREVIEW_LINES, width, this.outputPad);
-							cachedLines = result.visualLines;
-							cachedWidth = width;
-						}
-						return cachedLines ?? [];
-					},
-					invalidate: () => {
-						cachedWidth = undefined;
-						cachedLines = undefined;
-					},
-				});
-			}
+		if (output) {
+			const styled = output
+				.split("\n")
+				.map((line) => theme.fg("muted", line))
+				.join("\n");
+			const full = new Text(styled, this.outputPad, 0);
+			let cachedWidth: number | undefined;
+			let cachedLines: readonly string[] = [];
+			this.contentContainer.addChild(new Spacer(1));
+			this.contentContainer.addChild({
+				render: (width) => {
+					if (cachedWidth === width) return cachedLines;
+					const rows = full.render(width);
+					const { visualLines, skippedCount } = previewVisualLines(rows, PREVIEW_LINES, "end");
+					cachedLines = this.expanded ? rows : visualLines;
+					if (skippedCount && this.status !== "running") {
+						const prefix = this.expanded ? "(" : `... ${skippedCount} more lines (`;
+						const hint = keyHint("app.tools.expand", this.expanded ? "to collapse" : "to expand");
+						const footer = new Text(
+							`${theme.fg("muted", prefix)}${hint}${theme.fg("muted", ")")}`,
+							this.outputPad,
+							0,
+						);
+						cachedLines = [...cachedLines, ...footer.render(width)];
+					}
+					cachedWidth = width;
+					return cachedLines;
+				},
+				invalidate: () => {
+					cachedWidth = undefined;
+					full.invalidate();
+				},
+			});
 		}
 
 		// Loader or status
@@ -179,19 +182,6 @@ export class BashExecutionComponent extends Container {
 			this.contentContainer.addChild(this.loader);
 		} else {
 			const statusParts: string[] = [];
-
-			// Show how many lines are hidden (collapsed preview)
-			if (hiddenLineCount > 0) {
-				if (this.expanded) {
-					statusParts.push(
-						`${theme.fg("muted", "(")}${keyHint("app.tools.expand", "to collapse")}${theme.fg("muted", ")")}`,
-					);
-				} else {
-					statusParts.push(
-						`${theme.fg("muted", `... ${hiddenLineCount} more lines (`)}${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
-					);
-				}
-			}
 
 			if (this.status === "cancelled") {
 				statusParts.push(theme.fg("warning", "(cancelled)"));
