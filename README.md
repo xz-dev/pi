@@ -2,6 +2,9 @@
 
 This is a downstream distribution fork of [earendil-works/pi](https://github.com/earendil-works/pi).
 
+> [!IMPORTANT]
+> An agent runtime must be built by people who genuinely understand operating systems. Otherwise, it can end up damaging your computer.
+
 > [!NOTE]
 > 🌟 Star this fork to show your support for its direction and encourage change in upstream Pi.
 >
@@ -30,7 +33,7 @@ Highlights only; full details with use cases, limits, and patch branches: [docs/
 
 Features:
 
-- Single executable, no Node.js needed (Bun JIT + precompiled bytecode)
+- Single executable, no system Node.js needed (official private Node.js runtime + V8 compile cache, long-term runtime reuse, strict environment isolation)
 - [Nix installation](#nix) from fixed, authenticated Release archives
 - FreeBSD support
 - Resume interrupted work (`/retry`, eligible sessions also recover on startup). A later model selection or extension `custom` state does not block a safe continuation
@@ -223,3 +226,7 @@ When a hosted runner is lost or never acquired, or a job dies on a network, down
 ## Friends
 
 - [LINUX DO](https://linux.do/)
+
+## License
+
+This downstream distribution fork is licensed under [AGPL-3.0-only](LICENSE), retaining upstream MIT/BSD copyright and license notices.
