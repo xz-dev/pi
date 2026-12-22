@@ -2,7 +2,7 @@
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { getPackageDir, isBundledNode } from "../config.ts";
 import { pathsEqual } from "../utils/paths.ts";
-import { privateNodeOptions } from "./private-node-env.ts";
+import { getPrivateNodeRuntimeDir, privateNodeOptions } from "./private-node-env.ts";
 
 const TOOLCHAIN_MODE_ENV = "PI_EXTENSION_NODE_TOOLCHAIN";
 
@@ -106,7 +106,7 @@ function getExtensionNodeToolchainLocation(): ToolchainLocation | undefined {
 	const executablePath = process.execPath;
 	if (!executablePath || !isBundledNode) return undefined;
 	// Only the private distribution owns its Node directory. Never inject a system or npm installation.
-	const privateRuntime = join(getPackageDir(), "../runtime");
+	const privateRuntime = getPrivateNodeRuntimeDir() ?? join(getPackageDir(), "../runtime");
 	const expectedNode = join(privateRuntime, process.platform === "win32" ? "node.exe" : "bin/node");
 	if (!pathsEqual(executablePath, expectedNode)) return undefined;
 	return { directory: dirname(executablePath), executablePath };
