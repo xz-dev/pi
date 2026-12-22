@@ -143,4 +143,29 @@ describe("extensionNodeChildEnv (Node.js distribution)", () => {
 			loaded.restoreExecPath();
 		}
 	});
+
+	it("prefers getPrivateNodeRuntimeDir() over ../runtime when launcher sets it", async () => {
+		vi.resetModules();
+		const packageDir = mkdtempSync(join(tmpdir(), "pi-node-pkg-"));
+		const customRuntime = mkdtempSync(join(tmpdir(), "pi-node-rt-"));
+		tempDirs.push(packageDir, customRuntime);
+		const expectedNode = join(customRuntime, process.platform === "win32" ? "node.exe" : "bin/node");
+		vi.doMock("../src/config.ts", () => ({
+			getPackageDir: () => packageDir,
+			isBundledNode: true,
+		}));
+		vi.doMock("../src/core/private-node-env.ts", () => ({
+			getPrivateNodeRuntimeDir: () => customRuntime,
+			privateNodeOptions: "--no-global-search-paths",
+		}));
+		const originalExecPath = process.execPath;
+		Object.defineProperty(process, "execPath", { value: expectedNode, configurable: true });
+		try {
+			const mod = await import("../src/core/extension-node-fallback-env.ts");
+			const expectedDir = process.platform === "win32" ? customRuntime : join(customRuntime, "bin");
+			expect(mod.extensionNodeToolchainDirectory()).toBe(expectedDir);
+		} finally {
+			Object.defineProperty(process, "execPath", { value: originalExecPath, configurable: true });
+		}
+	});
 });

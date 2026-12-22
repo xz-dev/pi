@@ -59,12 +59,12 @@ import {
 import { stripBom } from "../utils/text.ts";
 import { retryUpdateOperation, UPDATE_RETRY_DELAYS_MS } from "../utils/update-retry.ts";
 import { withBunGitIntegrityCompatibility } from "./bun-git-integrity.ts";
-import { extensionNodeToolchainDirectory } from "./extension-node-fallback-env.ts";
 import { isStdoutTakenOver } from "./output-guard.ts";
 import { type PiManifest, readPiManifest } from "./pi-manifest.ts";
 import type { PackageSource, SettingsManager } from "./settings-manager.ts";
 import { BUILTIN_PATH_PREFIX, getResourcePathKey } from "./source-info.ts";
 import { extensionInstallRevision } from "./extensions/extension-load-plan.ts";
+import { extensionNodeToolchainDirectory } from "./extension-node-fallback-env.ts";
 import { takeExtensionStartupDelta } from "./extensions/extension-startup-diagnostics.ts";
 
 const NETWORK_TIMEOUT_MS = 10000;
@@ -2227,7 +2227,7 @@ export class DefaultPackageManager implements PackageManager {
 					"--config.strict-dep-builds=false",
 				];
 			case "npm":
-				return ["install", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund"];
+				return ["install", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund", "--no-package-lock"];
 			default:
 				return ["install"];
 		}
