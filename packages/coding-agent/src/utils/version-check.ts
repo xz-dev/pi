@@ -1,5 +1,5 @@
 import { compare, valid } from "semver";
-import { DISTRIBUTION, detectInstallMethod, getAgentDir, PACKAGE_NAME } from "../config.ts";
+import { DISTRIBUTION, detectInstallMethod, isStandaloneBinaryInstallMethod, getAgentDir, PACKAGE_NAME } from "../config.ts";
 import { SettingsManager } from "../core/settings-manager.ts";
 import { fetchWithRetry } from "./management-http.ts";
 import { getPiUserAgent } from "./pi-user-agent.ts";
@@ -57,7 +57,7 @@ export async function getLatestPiRelease(
 ): Promise<LatestPiRelease | undefined> {
 	if (process.env.PI_OFFLINE) return undefined;
 	if (DISTRIBUTION === "xz-dev" && PACKAGE_NAME === "@earendil-works/pi-coding-agent") {
-		if (detectInstallMethod() !== "bun-binary") {
+		if (!isStandaloneBinaryInstallMethod(detectInstallMethod())) {
 			return undefined;
 		}
 		const mirrors = SettingsManager.create(process.cwd(), getAgentDir(), {
