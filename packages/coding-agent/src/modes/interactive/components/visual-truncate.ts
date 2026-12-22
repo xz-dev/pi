@@ -3,7 +3,9 @@
  * Used by tool renderers and bash-execution.ts for consistent behavior.
  */
 
-import { type Component, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import { type Component, Container, Spacer, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import type { Theme } from "../theme/theme.ts";
+import { keyHint } from "./keybinding-hints.ts";
 
 export interface VisualTruncateResult {
 	/** The visual lines to display */
@@ -36,10 +38,14 @@ export function truncateToVisualLines(
 		return { visualLines: [], skippedCount: 0 };
 	}
 
-	// Create a temporary Text component to render and get visual lines
-	const tempText = new Text(text, paddingX, 0);
-	const allVisualLines = tempText.render(width);
+	return sliceVisualLines(new Text(text, paddingX, 0).render(width), maxVisualLines, keep);
+}
 
+function sliceVisualLines(
+	allVisualLines: readonly string[],
+	maxVisualLines: number,
+	keep: "start" | "end",
+): VisualTruncateResult {
 	if (allVisualLines.length <= maxVisualLines) {
 		return { visualLines: allVisualLines, skippedCount: 0 };
 	}
@@ -51,6 +57,15 @@ export function truncateToVisualLines(
 	return { visualLines: truncatedLines, skippedCount };
 }
 
+/** A hint costs one row: show the extra row instead if folding would save no space. */
+export function previewVisualLines(
+	lines: readonly string[],
+	limit: number,
+	keep: "start" | "end",
+): VisualTruncateResult {
+	return sliceVisualLines(lines, lines.length === limit + 1 ? lines.length : limit, keep);
+}
+
 export interface VisualLinePreviewOptions {
 	/** Styled text; may contain newlines. */
 	text: string;
@@ -58,7 +73,7 @@ export interface VisualLinePreviewOptions {
 	/** Which visual lines to keep. The hint goes before kept end lines and after kept start lines. */
 	keep: "start" | "end";
 	/** Styled hint line for the given number of hidden visual lines. */
-	formatHint: (hidden: number) => string;
+	formatHint: (hidden: number, total: number) => string;
 }
 
 /**
@@ -78,10 +93,11 @@ export class VisualLinePreview implements Component {
 	render(width: number): readonly string[] {
 		if (this.cachedLines === undefined || this.cachedWidth !== width) {
 			const { text, maxVisualLines, keep, formatHint } = this.options;
-			const preview = truncateToVisualLines(text, maxVisualLines, width, 0, keep);
+			const all = new Text(text, 0, 0).render(width);
+			const preview = previewVisualLines(all, maxVisualLines, keep);
 			const lines = preview.visualLines;
 			if (preview.skippedCount > 0) {
-				const hint = truncateToWidth(formatHint(preview.skippedCount), width, "...");
+				const hint = truncateToWidth(formatHint(preview.skippedCount, all.length), width, "...");
 				this.cachedLines = keep === "start" ? [...lines, hint] : [hint, ...lines];
 			} else {
 				this.cachedLines = lines;
@@ -95,4 +111,37 @@ export class VisualLinePreview implements Component {
 		this.cachedWidth = undefined;
 		this.cachedLines = undefined;
 	}
+}
+
+/** Keep leading rows of styled output. The caller's header and warnings are outside the preview budget. */
+export function toolOutputPreview(text: string, limit: number, expanded: boolean, theme: Theme): Component {
+	if (expanded) return new Text(text, 0, 0);
+	return new VisualLinePreview({
+		text,
+		maxVisualLines: limit,
+		keep: "start",
+		formatHint: (hidden) =>
+			`${theme.fg("muted", `... (${hidden} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
+	});
+}
+
+/** Present a plain tool result with a spacer and an optional, always visible warning. */
+export function plainToolResult(
+	output: string,
+	limit: number,
+	expanded: boolean,
+	theme: Theme,
+	warning: string,
+): Container {
+	const result = new Container();
+	if (output || warning) result.addChild(new Spacer(1));
+	if (output) {
+		const text = output
+			.split("\n")
+			.map((line) => theme.fg("toolOutput", line))
+			.join("\n");
+		result.addChild(toolOutputPreview(text, limit, expanded, theme));
+	}
+	if (warning) result.addChild(new Text(warning, 0, 0));
+	return result;
 }

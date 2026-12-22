@@ -7,7 +7,7 @@
  */
 
 import { Text } from "@earendil-works/pi-tui";
-import { keyHint } from "../../../modes/interactive/components/keybinding-hints.ts";
+import { plainToolResult } from "../../../modes/interactive/components/visual-truncate.ts";
 import type { Theme } from "../../../modes/interactive/theme/theme.ts";
 import type { ToolDefinition, ToolRenderResultOptions } from "../../extensions/types.ts";
 import type { FindToolDetails } from "../find.ts";
@@ -38,19 +38,9 @@ function formatFindResult(
 	options: ToolRenderResultOptions,
 	theme: Theme,
 	showImages: boolean,
-): string {
+) {
 	const output = getTextOutput(result, showImages).trim();
-	let text = "";
-	if (output) {
-		const lines = output.split("\n");
-		const maxLines = options.expanded ? lines.length : 20;
-		const displayLines = lines.slice(0, maxLines);
-		const remaining = lines.length - maxLines;
-		text += `\n${displayLines.map((line) => theme.fg("toolOutput", line)).join("\n")}`;
-		if (remaining > 0) {
-			text += `${theme.fg("muted", `\n... (${remaining} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
-		}
-	}
+	let warning = "";
 
 	const resultLimit = result.details?.resultLimitReached;
 	const truncation = result.details?.truncation;
@@ -58,9 +48,9 @@ function formatFindResult(
 		const warnings: string[] = [];
 		if (resultLimit) warnings.push(`${resultLimit} results limit`);
 		if (truncation?.truncated) warnings.push(`${formatSize(truncation.maxBytes ?? DEFAULT_MAX_BYTES)} limit`);
-		text += `\n${theme.fg("warning", `[Truncated: ${warnings.join(", ")}]`)}`;
+		warning = theme.fg("warning", `[Truncated: ${warnings.join(", ")}]`);
 	}
-	return text;
+	return plainToolResult(output, 20, options.expanded, theme, warning);
 }
 
 export const findRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "renderResult"> = {
@@ -70,8 +60,6 @@ export const findRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rende
 		return text;
 	},
 	renderResult(result, options, theme, context) {
-		const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
-		text.setText(formatFindResult(result as any, options, theme, context.showImages));
-		return text;
+		return formatFindResult(result, options, theme, context.showImages);
 	},
 };
