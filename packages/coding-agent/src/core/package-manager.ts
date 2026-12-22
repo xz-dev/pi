@@ -15,6 +15,12 @@ import {
 import { homedir } from "node:os";
 
 function getEnv(): NodeJS.ProcessEnv {
+	// Startup installs and dependency repairs use this same environment, without changing the agent shell.
+	const bin = isBundledNode ? extensionNodeToolchainDirectory() : undefined;
+	if (bin) {
+		const path = process.env.PATH ? process.env.PATH.split(delimiter).filter((entry) => entry !== bin) : [];
+		return { ...process.env, PATH: [bin, ...path].join(delimiter) };
+	}
 	if (process.platform !== "linux" || Object.keys(process.env).length > 0) {
 		return process.env;
 	}
@@ -33,12 +39,12 @@ function getEnv(): NodeJS.ProcessEnv {
 	}
 }
 
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Readable } from "node:stream";
 import ignore from "ignore";
 import { minimatch } from "minimatch";
 import { gt, maxSatisfying, rcompare, satisfies, valid, validRange } from "semver";
-import { CONFIG_DIR_NAME, DISTRIBUTION, getBuiltinSkillsDir, isBunBinary } from "../config.ts";
+import { CONFIG_DIR_NAME, DISTRIBUTION, getBuiltinSkillsDir, isBunBinary, isBundledNode } from "../config.ts";
 import { spawnProcess, spawnProcessSync, waitForChildProcess } from "../utils/child-process.ts";
 import { type GitSource, parseGitUrl } from "../utils/git.ts";
 import {
@@ -53,11 +59,13 @@ import {
 import { stripBom } from "../utils/text.ts";
 import { retryUpdateOperation, UPDATE_RETRY_DELAYS_MS } from "../utils/update-retry.ts";
 import { withBunGitIntegrityCompatibility } from "./bun-git-integrity.ts";
+import { extensionNodeToolchainDirectory } from "./extension-node-fallback-env.ts";
 import { isStdoutTakenOver } from "./output-guard.ts";
 import { type PiManifest, readPiManifest } from "./pi-manifest.ts";
 import type { PackageSource, SettingsManager } from "./settings-manager.ts";
 import { BUILTIN_PATH_PREFIX, getResourcePathKey } from "./source-info.ts";
 import { extensionInstallRevision } from "./extensions/extension-load-plan.ts";
+import { takeExtensionStartupDelta } from "./extensions/extension-startup-diagnostics.ts";
 
 const NETWORK_TIMEOUT_MS = 10000;
 
@@ -1484,6 +1492,10 @@ export class DefaultPackageManager implements PackageManager {
 			try {
 				const { prepareInstalledExtension } = await import("./extensions/extension-load-plan.ts");
 				await prepareInstalledExtension(dir, { revision: this.installedPackageRevision(dir) });
+				if (isBundledNode && process.env.PI_EXTENSION_LOAD_DEBUG === "1") {
+					const { jitiTransforms } = takeExtensionStartupDelta();
+					process.stderr.write(`pi: extension-prepare ${dir} jitiTransforms=${jitiTransforms}\n`);
+				}
 				this.excludeExtensionLoadMetadata(dir);
 			} catch (error) {
 				if (process.env.PI_EXTENSION_LOAD_DEBUG === "1") {
