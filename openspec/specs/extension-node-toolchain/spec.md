@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change node-fallback-pi-fabric-compat. Update Purpose after archive.
+让扩展及其子进程在没有系统 Node 的环境中也能使用 `node`、`npm`、`npx` 与 `corepack`，并让 pi-fabric 等依赖 Node 的扩展正确识别运行时；`auto` 模式只在捆绑运行时出现已知不兼容时才改用系统工具链，回退前还原会改动项目树的写入。
 
 ## Requirements
 
