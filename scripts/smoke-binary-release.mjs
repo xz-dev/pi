@@ -124,21 +124,26 @@ try {
 		maxMs: SMOKE_LIMITS.versionMs,
 	});
 	if (bytecode.stdout.trim() !== expectedVersion) throw new Error(`bytecode version mismatch: ${bytecode.stdout.trim()}`);
-	const nodeCacheRoot = join(env.PI_CODING_AGENT_DIR, "cache", "node");
-	const hasV8CompileCache =
-		existsSync(nodeCacheRoot) &&
-		readdirSync(nodeCacheRoot, { withFileTypes: true }).some(
-			(e) => e.isDirectory() && existsSync(join(nodeCacheRoot, e.name, "ready")) && existsSync(join(nodeCacheRoot, e.name, "v8")),
-		);
-	if (!hasV8CompileCache && !bytecode.stderr.includes("[Disk Cache] Cache hit for sourceCode")) {
-		throw new Error("executable did not populate V8 compile cache or load embedded bytecode");
-	}
 	const version = run("version", executable, ["--version"], { env, maxMs: SMOKE_LIMITS.versionMs });
 	if (version.stdout.trim() !== expectedVersion) throw new Error(`version mismatch: ${version.stdout.trim()}`);
 	const help = run("help", executable, ["--help"], { env, maxMs: SMOKE_LIMITS.helpMs });
 	if (!help.stdout.includes("Usage") && !help.stdout.includes("pi")) throw new Error("help output was not recognized");
 	const listModels = run("list-models", executable, ["--list-models"], { env, maxMs: SMOKE_LIMITS.listModelsMs });
 	if (!listModels.stdout.trim()) throw new Error("list-models produced no output");
+	const nodeDistribution = readFileSync(executable).subarray(-104, -96).toString("latin1") === "PINODE01";
+	const nodeCacheRoot = join(env.PI_CODING_AGENT_DIR, "cache", "node");
+	const hasV8CompileCache =
+		existsSync(nodeCacheRoot) &&
+		readdirSync(nodeCacheRoot, { withFileTypes: true }).some(
+			(e) => e.isDirectory() && existsSync(join(nodeCacheRoot, e.name, "ready")) && existsSync(join(nodeCacheRoot, e.name, "v8")),
+		);
+	if (nodeDistribution ? !hasV8CompileCache : !bytecode.stderr.includes("[Disk Cache] Cache hit for sourceCode")) {
+		throw new Error(
+			nodeDistribution
+				? "Node distribution did not populate its V8 compile cache"
+				: "executable did not load its entrypoint from embedded bytecode",
+		);
+	}
 	const sdkFixture = join(work, "sdk-resolution");
 	cpSync(join(import.meta.dirname, "fixtures", "extension-sdk-resolution"), sdkFixture, { recursive: true });
 	const sdkFixtureDependency = join(sdkFixture, "node_modules", "pi-smoke-dependency");
@@ -146,7 +151,8 @@ try {
 	writeFileSync(join(sdkFixtureDependency, "index.js"), 'module.exports = "local dependency";\n');
 	const sdk = run("extension-sdk", executable, ["--no-extensions", "--no-mcp", "--no-session", "-e", "./control.ts", "-e", "./extension.js", "-p", "/smoke-sdk-reload"], { cwd: sdkFixture, env: { ...env, NODE_PATH: "" } });
 	for (const reason of ["startup", "reload"]) {
-		if (!sdk.stdout.includes(`pi-smoke: dynamic SDK loaded (${reason})`)) {
+		// Print mode reserves stdout for the response, so extension console output arrives on stderr.
+		if (!`${sdk.stdout}${sdk.stderr}`.includes(`pi-smoke: dynamic SDK loaded (${reason})`)) {
 			throw new Error(`extension-sdk smoke did not pass (${reason}): ${sdk.stdout}${sdk.stderr}`);
 		}
 	}

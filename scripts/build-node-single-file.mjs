@@ -100,11 +100,32 @@ function extractNodeRuntime(runtimeSpec, runtimeBytes, corepackBytes, runtimeDir
 			'@ECHO OFF\r\n"%~dp0node.exe" "%~dp0node_modules\\corepack\\dist\\corepack.js" %*\r\n',
 		);
 	} else {
-		execFileSync(
-			"tar",
-			["-xJ", "--strip-components=1", "-C", runtimeDir, "--exclude=*/include", "--exclude=*/share"],
-			{ input: runtimeBytes },
-		);
+		try {
+			execFileSync(
+				"tar",
+				["-xJ", "--strip-components=1", "-C", runtimeDir, "--exclude=*/include", "--exclude=*/share"],
+				{ input: runtimeBytes },
+			);
+		} catch (err) {
+			const stderr = err?.stderr?.toString?.() ?? "";
+			if (!stderr.includes("xz: Cannot exec") && err?.code !== "ENOENT") throw err;
+			const xzTmp = join(dirname(runtimeDir), "runtime.tar.xz");
+			writeFileSync(xzTmp, runtimeBytes);
+			try {
+				execFileSync(
+					"python3",
+					[
+						"-c",
+						"import os, sys, tarfile; src, dst = sys.argv[1], sys.argv[2]\nwith tarfile.open(src, 'r:xz') as tf:\n  for m in tf.getmembers():\n    parts = m.name.split('/', 1)\n    if len(parts) < 2 or not parts[1]: continue\n    rel = parts[1]\n    if rel == 'include' or rel.startswith('include/') or rel == 'share' or rel.startswith('share/'): continue\n    m.name = rel\n    tf.extract(m, dst, filter='tar')",
+						xzTmp,
+						runtimeDir,
+					],
+					{ stdio: "inherit" },
+				);
+			} finally {
+				rmSync(xzTmp, { force: true });
+			}
+		}
 		const corepackDir = join(runtimeDir, "lib/node_modules/corepack");
 		mkdirSync(corepackDir, { recursive: true });
 		execFileSync("tar", ["-xz", "--strip-components=1", "-C", corepackDir], { input: corepackBytes });
@@ -128,6 +149,11 @@ function stageAppTree(target, appDir, { muslClipboardDir, withoutX11, distributi
 		distribution: "xz-dev",
 		releaseTarget: target.id,
 		changelogVersion: manifest.piConfig?.changelogVersion ?? baseVersion,
+	};
+	manifest.main = "./dist/bundle/index.js";
+	manifest.exports = {
+		".": { import: "./dist/bundle/index.js" },
+		"./rpc-entry": { import: "./dist/bundle/rpc-entry.js" },
 	};
 	writeFileSync(join(appDir, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 
@@ -157,12 +183,56 @@ function stageAppTree(target, appDir, { muslClipboardDir, withoutX11, distributi
 	}
 
 	// External runtime packages required by the Node bundle.
-	for (const pkgName of ["jiti", "@silvia-odwyer/photon-node"]) {
+	for (const pkgName of ["jiti", "@silvia-odwyer/photon-node", "quickjs-wasi"]) {
 		cpSync(join(REPO_ROOT, "node_modules", pkgName), join(appDir, "node_modules", pkgName), {
 			recursive: true,
 			dereference: true,
 		});
 	}
+
+	// Expose host SDK packages under app/node_modules for extensions (e.g. pi-subagents) spawning Node child processes.
+	const sdkPackages = [
+		{ name: "@earendil-works/pi-coding-agent", depth: 3, subpaths: { ".": "@earendil-works/pi-coding-agent" } },
+		{ name: "@earendil-works/pi-agent-core", depth: 3, subpaths: { ".": "@earendil-works/pi-agent-core", "./node": "@earendil-works/pi-agent-core" } },
+		{ name: "@earendil-works/pi-tui", depth: 3, subpaths: { ".": "@earendil-works/pi-tui" } },
+		{
+			name: "@earendil-works/pi-ai",
+			depth: 3,
+			subpaths: {
+				".": "@earendil-works/pi-ai",
+				"./compat": "@earendil-works/pi-ai/compat",
+				"./models": "@earendil-works/pi-ai/models",
+				"./oauth": "@earendil-works/pi-ai/oauth",
+				"./providers/all": "@earendil-works/pi-ai/providers/all",
+			},
+		},
+		{
+			name: "typebox",
+			depth: 2,
+			subpaths: { ".": "typebox", "./compile": "typebox/compile", "./value": "typebox/value" },
+		},
+	];
+	for (const pkg of sdkPackages) {
+		const dir = join(appDir, "node_modules", pkg.name);
+		mkdirSync(dir, { recursive: true });
+		const relRoot = "../".repeat(pkg.depth);
+		const exportsMap = {};
+		for (const [subpath, key] of Object.entries(pkg.subpaths)) {
+			const fileName = subpath === "." ? "index.cjs" : `${subpath.slice(2).replaceAll("/", "-")}.cjs`;
+			writeFileSync(
+				join(dir, fileName),
+				`const { VIRTUAL_MODULES } = require(${JSON.stringify(`${relRoot}dist/bundle/virtual-modules.js`)});\nmodule.exports = VIRTUAL_MODULES[${JSON.stringify(key)}];\n`,
+			);
+			exportsMap[subpath] = `./${fileName}`;
+		}
+		writeFileSync(
+			join(dir, "package.json"),
+			`${JSON.stringify({ name: pkg.name, version: manifest.version, main: "./index.cjs", exports: exportsMap }, null, 2)}\n`,
+		);
+	}
+	// Copy @earendil-works/chord dist (tiny, needed if extensions resolve @earendil-works/chord/context)
+	cpSync(join(REPO_ROOT, "packages/chord/package.json"), join(appDir, "node_modules/@earendil-works/chord/package.json"));
+	cpSync(join(REPO_ROOT, "packages/chord/dist"), join(appDir, "node_modules/@earendil-works/chord/dist"), { recursive: true });
 
 	// Deterministic build-id for V8 compile cache keying.
 	const digest = createHash("sha256");
