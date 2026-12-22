@@ -10,7 +10,8 @@ import { basename, dirname, isAbsolute, relative, resolve as resolvePath, sep } 
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { Text } from "@earendil-works/pi-tui";
 import { getReadmePath } from "../../../config.ts";
-import { keyHint, keyText } from "../../../modes/interactive/components/keybinding-hints.ts";
+import { keyText } from "../../../modes/interactive/components/keybinding-hints.ts";
+import { plainToolResult } from "../../../modes/interactive/components/visual-truncate.ts";
 import { getLanguageFromPath, highlightCode, type Theme } from "../../../modes/interactive/theme/theme.ts";
 import { formatPathRelativeToCwdOrAbsolute } from "../../../utils/paths.ts";
 import type { ToolDefinition, ToolRenderResultOptions } from "../../extensions/types.ts";
@@ -114,13 +115,13 @@ function formatReadResult(
 	showImages: boolean,
 	_cwd: string,
 	isError: boolean,
-): string {
+) {
 	const unsupportedBy = result.details?.imageUnsupportedByModel;
 	const imageWarning = unsupportedBy
 		? `\n${theme.fg("warning", `[${unsupportedBy} does not support images; it saw a placeholder instead]`)}`
 		: "";
 	if (!options.expanded && !isError) {
-		return imageWarning;
+		return new Text(imageWarning, 0, 0);
 	}
 
 	const rawPath = str(args?.file_path ?? args?.path);
@@ -128,13 +129,7 @@ function formatReadResult(
 	const lang = !isError && rawPath ? getLanguageFromPath(rawPath) : undefined;
 	const renderedLines = lang ? highlightCode(replaceTabs(output), lang) : output.split("\n");
 	const lines = trimTrailingEmptyLines(renderedLines);
-	const maxLines = options.expanded ? lines.length : 10;
-	const displayLines = lines.slice(0, maxLines);
-	const remaining = lines.length - maxLines;
-	let text = `\n${displayLines.map((line) => (lang ? replaceTabs(line) : theme.fg("toolOutput", replaceTabs(line)))).join("\n")}`;
-	if (remaining > 0) {
-		text += `${theme.fg("muted", `\n... (${remaining} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
-	}
+	let text = "";
 
 	const truncation = result.details?.truncation;
 	if (truncation?.truncated) {
@@ -146,7 +141,10 @@ function formatReadResult(
 			text += `\n${theme.fg("warning", `[Truncated: ${truncation.outputLines} lines shown (${formatSize(truncation.maxBytes ?? DEFAULT_MAX_BYTES)} limit)]`)}`;
 		}
 	}
-	return text + imageWarning;
+	const body = replaceTabs(lines.join("\n"));
+	if (!options.expanded) return plainToolResult(body, 10, false, theme, (text + imageWarning).trimStart());
+	const styled = lang ? body : lines.map((line) => theme.fg("toolOutput", replaceTabs(line))).join("\n");
+	return new Text(`\n${styled}${text}${imageWarning}`, 0, 0);
 }
 
 export const readRenderers: Pick<ToolDefinition<any, ReadToolDetails | undefined>, "renderCall" | "renderResult"> = {
@@ -160,18 +158,14 @@ export const readRenderers: Pick<ToolDefinition<any, ReadToolDetails | undefined
 		return text;
 	},
 	renderResult(result, options, theme, context) {
-		const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
-		text.setText(
-			formatReadResult(
-				context.args as ReadRenderArgs | undefined,
-				result,
-				options,
-				theme,
-				context.showImages,
-				context.cwd,
-				context.isError,
-			),
+		return formatReadResult(
+			context.args as ReadRenderArgs | undefined,
+			result,
+			options,
+			theme,
+			context.showImages,
+			context.cwd,
+			context.isError,
 		);
-		return text;
 	},
 };
