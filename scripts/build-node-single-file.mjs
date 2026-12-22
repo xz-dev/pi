@@ -1,0 +1,298 @@
+#!/usr/bin/env node
+// Assemble a single-file Node.js distribution executable for one canonical xz-dev/pi target.
+// Format: [Rust pi-node-launcher stub] [runtime.tar.gz] [app.tar.gz] [104-byte PINODE01 footer]
+
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+	chmodSync,
+	cpSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { binaryArchiveName, bunTarget, SMOKE_LIMITS } from "./lib/bun-targets.mjs";
+import {
+	COREPACK_ARCHIVE,
+	COREPACK_SHA512_BASE64,
+	COREPACK_URL,
+	fetchVerifiedAsset,
+	nodeRuntimeForTarget,
+} from "./lib/node-runtimes.mjs";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const MAGIC = Buffer.from("PINODE01", "ascii");
+
+function parseArgs(argv) {
+	const args = { withoutX11: false };
+	for (let i = 0; i < argv.length; i++) {
+		const flag = argv[i];
+		if (flag === "--target") args.target = argv[++i];
+		else if (flag === "--out") args.out = argv[++i];
+		else if (flag === "--cache-dir") args.cacheDir = argv[++i];
+		else if (flag === "--musl-clipboard-dir") args.muslClipboardDir = argv[++i];
+		else if (flag === "--launcher") args.launcher = argv[++i];
+		else if (flag === "--without-x11") args.withoutX11 = true;
+		else if (flag === "--distribution-version") args.distributionVersion = argv[++i];
+		else if (flag === "--procward-dir") args.procwardDir = argv[++i];
+		else throw new Error(`Unknown argument: ${flag}`);
+	}
+	if (!args.target || !args.out) {
+		throw new Error("Usage: node scripts/build-node-single-file.mjs --target <id> --out <dir-or-file> [--cache-dir <dir>] [--musl-clipboard-dir <dir>] [--launcher <path>] [--without-x11]");
+	}
+	return args;
+}
+
+function buildLauncherStub(target) {
+	const manifestPath = join(REPO_ROOT, "native/node-launcher/Cargo.toml");
+	const env = { ...process.env };
+	const cargoArgs = ["build", "--release", "--locked", "--manifest-path", manifestPath, "--target", target.cargoTarget];
+	execFileSync("cargo", cargoArgs, { cwd: REPO_ROOT, env, stdio: "inherit" });
+	const ext = target.os === "windows" ? ".exe" : "";
+	const built = join(REPO_ROOT, "native/node-launcher/target", target.cargoTarget, "release", `pi-node-launcher${ext}`);
+	if (!existsSync(built)) throw new Error(`Built launcher stub not found: ${built}`);
+	return built;
+}
+
+function packTarGz(sourceDir, outFile) {
+	const entries = readdirSync(sourceDir).sort();
+	if (entries.length === 0) throw new Error(`Cannot pack empty directory: ${sourceDir}`);
+	// BSD tar (macOS/FreeBSD), GNU tar (Linux), and Windows bsdtar all support -czf with -C.
+	execFileSync("tar", ["-czf", outFile, "-C", sourceDir, ...entries], { stdio: "inherit" });
+	return readFileSync(outFile);
+}
+
+function extractNodeRuntime(runtimeSpec, runtimeBytes, corepackBytes, runtimeDir, isWindows) {
+	mkdirSync(runtimeDir, { recursive: true });
+	if (runtimeSpec.format === "zip") {
+		const zipStaging = mkdtempSync(join(dirname(runtimeDir), ".node-zip-"));
+		try {
+			const zipPath = join(zipStaging, "node.zip");
+			writeFileSync(zipPath, runtimeBytes);
+			if (process.platform === "win32") {
+				execFileSync("tar", ["-xf", zipPath, "-C", zipStaging], { stdio: "inherit" });
+			} else {
+				execFileSync("unzip", ["-q", zipPath, "-d", zipStaging], { stdio: "inherit" });
+			}
+			const topDirs = readdirSync(zipStaging).filter((name) => name !== "node.zip");
+			if (topDirs.length !== 1) throw new Error(`Expected one root directory in ${runtimeSpec.file}`);
+			const extractedRoot = join(zipStaging, topDirs[0]);
+			for (const entry of readdirSync(extractedRoot)) {
+				cpSync(join(extractedRoot, entry), join(runtimeDir, entry), { recursive: true });
+			}
+		} finally {
+			rmSync(zipStaging, { recursive: true, force: true });
+		}
+		const corepackDir = join(runtimeDir, "node_modules/corepack");
+		mkdirSync(corepackDir, { recursive: true });
+		execFileSync("tar", ["-xz", "--strip-components=1", "-C", corepackDir], { input: corepackBytes });
+		writeFileSync(
+			join(runtimeDir, "corepack.cmd"),
+			'@ECHO OFF\r\n"%~dp0node.exe" "%~dp0node_modules\\corepack\\dist\\corepack.js" %*\r\n',
+		);
+	} else {
+		execFileSync(
+			"tar",
+			["-xJ", "--strip-components=1", "-C", runtimeDir, "--exclude=*/include", "--exclude=*/share"],
+			{ input: runtimeBytes },
+		);
+		const corepackDir = join(runtimeDir, "lib/node_modules/corepack");
+		mkdirSync(corepackDir, { recursive: true });
+		execFileSync("tar", ["-xz", "--strip-components=1", "-C", corepackDir], { input: corepackBytes });
+		const corepackBin = join(runtimeDir, "bin/corepack");
+		rmSync(corepackBin, { force: true });
+		symlinkSync("../lib/node_modules/corepack/dist/corepack.js", corepackBin);
+	}
+	const nodeBin = join(runtimeDir, isWindows ? "node.exe" : "bin/node");
+	if (!existsSync(nodeBin)) throw new Error(`Extracted runtime missing node executable: ${nodeBin}`);
+}
+
+function stageAppTree(target, appDir, { muslClipboardDir, withoutX11, distributionVersion, procwardDir }) {
+	const source = join(REPO_ROOT, "packages/coding-agent");
+	mkdirSync(appDir, { recursive: true });
+
+	const manifest = JSON.parse(readFileSync(join(source, "package.json"), "utf8"));
+	const baseVersion = manifest.version;
+	if (distributionVersion) manifest.version = distributionVersion;
+	manifest.piConfig = {
+		...manifest.piConfig,
+		distribution: "xz-dev",
+		releaseTarget: target.id,
+		changelogVersion: manifest.piConfig?.changelogVersion ?? baseVersion,
+	};
+	writeFileSync(join(appDir, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+
+	for (const rel of [
+		"README.md",
+		"CHANGELOG.md",
+		"docs",
+		"examples",
+		"schemas",
+		"dist/bundle",
+		"dist/modes/interactive/theme",
+		"dist/skills",
+		"dist/modes/interactive/assets",
+		"dist/core/export-html",
+	]) {
+		const src = join(source, rel);
+		if (existsSync(src)) cpSync(src, join(appDir, rel), { recursive: true });
+	}
+	if (existsSync(join(source, ".pi/skills"))) {
+		cpSync(join(source, ".pi/skills"), join(appDir, ".pi/skills"), { recursive: true });
+	}
+
+	// Copy procward process-owner native binary for this target.
+	const procwardSrc = procwardDir ? resolve(procwardDir) : join(source, "native/procward/host");
+	if (existsSync(procwardSrc)) {
+		cpSync(procwardSrc, join(appDir, "native/procward/host"), { recursive: true });
+	}
+
+	// External runtime packages required by the Node bundle.
+	for (const pkgName of ["jiti", "@silvia-odwyer/photon-node"]) {
+		cpSync(join(REPO_ROOT, "node_modules", pkgName), join(appDir, "node_modules", pkgName), {
+			recursive: true,
+			dereference: true,
+		});
+	}
+
+	// Deterministic build-id for V8 compile cache keying.
+	const digest = createHash("sha256");
+	const bundleDir = join(appDir, "dist/bundle");
+	if (!existsSync(join(bundleDir, "node-runtime.js"))) {
+		throw new Error("Missing packages/coding-agent/dist/bundle/node-runtime.js — run npm run build:offline first");
+	}
+	for (const file of readdirSync(bundleDir, { recursive: true }).sort()) {
+		if (String(file).endsWith(".js")) {
+			digest.update(String(file)).update(readFileSync(join(bundleDir, String(file))));
+		}
+	}
+	writeFileSync(join(appDir, "build-id"), digest.digest("hex").slice(0, 16));
+
+	// Stage target's native clipboard helper (+ musl provenance).
+	if (target.nativeHelperDir && target.nativeHelperFile && (!withoutX11 || !target.nativeHelperFile.endsWith("-x11.node"))) {
+		if (target.os === "freebsd") {
+			execFileSync("bash", [join(REPO_ROOT, "packages/tui/native/freebsd/build.sh")], { cwd: REPO_ROOT, stdio: "inherit" });
+		}
+		let nativeSource = join(REPO_ROOT, "packages/tui", target.nativeHelperDir, target.nativeHelperFile);
+		if (target.libc === "musl") {
+			const muslDir = resolve(muslClipboardDir || process.env.PI_CLIPBOARD_MUSL_DIR || join(REPO_ROOT, ".artifacts/clipboard-musl"));
+			nativeSource = join(muslDir, target.nativeHelperDir, target.nativeHelperFile);
+			execFileSync(
+				process.execPath,
+				[join(REPO_ROOT, "scripts/verify-musl-provenance.mjs"), join(muslDir, "provenance.json"), nativeSource, target.id],
+				{ cwd: REPO_ROOT, stdio: "inherit" },
+			);
+			mkdirSync(join(appDir, "native"), { recursive: true });
+			cpSync(join(muslDir, "provenance.json"), join(appDir, "native/clipboard-native-provenance.json"));
+			const licenseSrc = join(muslDir, "native/LICENSE");
+			if (existsSync(licenseSrc)) cpSync(licenseSrc, join(appDir, "native/LICENSE"));
+		}
+		mkdirSync(join(appDir, target.nativeHelperDir), { recursive: true });
+		cpSync(nativeSource, join(appDir, target.nativeHelperDir, target.nativeHelperFile));
+	}
+
+	// Build and stage per-target session-lock native addon.
+	const platformArch = `${target.os === "windows" ? "win32" : target.os}-${target.arch}`;
+	const sessionLockOut = join(appDir, "native/session-lock/prebuilds", platformArch, "session-lock.node");
+	mkdirSync(dirname(sessionLockOut), { recursive: true });
+	execFileSync(
+		process.execPath,
+		[join(source, "native/session-lock/build.mjs"), "--target", target.id, "--out", sessionLockOut],
+		{ cwd: source, stdio: "inherit" },
+	);
+}
+
+function buildFooter({ runtimeOffset, runtimeLen, runtimeSha256, appOffset, appLen, appSha256 }) {
+	const footer = Buffer.alloc(104);
+	MAGIC.copy(footer, 0);
+	footer.writeBigUInt64LE(BigInt(runtimeOffset), 8);
+	footer.writeBigUInt64LE(BigInt(runtimeLen), 16);
+	runtimeSha256.copy(footer, 24);
+	footer.writeBigUInt64LE(BigInt(appOffset), 56);
+	footer.writeBigUInt64LE(BigInt(appLen), 64);
+	appSha256.copy(footer, 72);
+	return footer;
+}
+
+async function main() {
+	const args = parseArgs(process.argv.slice(2));
+	const target = bunTarget(args.target);
+	const runtimeSpec = nodeRuntimeForTarget(target.id);
+	const isWindows = target.os === "windows";
+
+	const [runtimeAsset, corepackAsset] = await Promise.all([
+		fetchVerifiedAsset({
+			file: runtimeSpec.file,
+			url: runtimeSpec.url,
+			sha256: runtimeSpec.sha256,
+			cacheDir: args.cacheDir,
+		}),
+		fetchVerifiedAsset({
+			file: COREPACK_ARCHIVE,
+			url: COREPACK_URL,
+			sha512Base64: COREPACK_SHA512_BASE64,
+			cacheDir: args.cacheDir,
+		}),
+	]);
+
+	const stubPath = args.launcher ? resolve(args.launcher) : buildLauncherStub(target);
+	const stubBytes = readFileSync(stubPath);
+
+	const work = mkdtempSync(join(tmpdir(), `pi-node-sf-${target.id}-`));
+	try {
+		const runtimeDir = join(work, "runtime");
+		const appDir = join(work, "app");
+		extractNodeRuntime(runtimeSpec, runtimeAsset.bytes, corepackAsset.bytes, runtimeDir, isWindows);
+		stageAppTree(target, appDir, {
+			muslClipboardDir: args.muslClipboardDir,
+			withoutX11: args.withoutX11,
+			distributionVersion: args.distributionVersion,
+			procwardDir: args.procwardDir,
+		});
+
+		const runtimeTarGz = packTarGz(runtimeDir, join(work, "runtime.tar.gz"));
+		const appTarGz = packTarGz(appDir, join(work, "app.tar.gz"));
+		const runtimeSha256 = createHash("sha256").update(runtimeTarGz).digest();
+		const appSha256 = createHash("sha256").update(appTarGz).digest();
+
+		const runtimeOffset = stubBytes.length;
+		const appOffset = runtimeOffset + runtimeTarGz.length;
+		const footer = buildFooter({
+			runtimeOffset,
+			runtimeLen: runtimeTarGz.length,
+			runtimeSha256,
+			appOffset,
+			appLen: appTarGz.length,
+			appSha256,
+		});
+
+		const outResolved = resolve(args.out);
+		const outFile =
+			existsSync(outResolved) && statSync(outResolved).isDirectory()
+				? join(outResolved, binaryArchiveName(target.id))
+				: outResolved;
+		mkdirSync(dirname(outFile), { recursive: true });
+		const combined = Buffer.concat([stubBytes, runtimeTarGz, appTarGz, footer]);
+		if (combined.length > SMOKE_LIMITS.assetBytes) {
+			throw new Error(`Single-file executable ${combined.length} exceeds limit ${SMOKE_LIMITS.assetBytes}`);
+		}
+		writeFileSync(outFile, combined);
+		if (!isWindows) chmodSync(outFile, 0o755);
+		console.log(
+			`Built ${outFile}: ${(combined.length / (1024 * 1024)).toFixed(2)} MiB (stub=${(stubBytes.length / 1024).toFixed(0)} KiB, runtime=${(runtimeTarGz.length / (1024 * 1024)).toFixed(2)} MiB, app=${(appTarGz.length / (1024 * 1024)).toFixed(2)} MiB)`,
+		);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+}
+
+await main();
