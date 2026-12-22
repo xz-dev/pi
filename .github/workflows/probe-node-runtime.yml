@@ -1,0 +1,65 @@
+name: Probe Node source runtime
+
+# These targets have no nodejs.org binaries. Build one runtime per request, never on a Pi push.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Runtime to build (FreeBSD ARM64 uses slow QEMU emulation)
+        required: true
+        type: choice
+        options: [linux-arm64-musl, freebsd-x64, freebsd-arm64]
+
+permissions:
+  contents: read
+
+jobs:
+  build-runtime:
+    if: github.repository == 'xz-dev/pi' && contains(fromJSON('["linux-arm64-musl","freebsd-x64","freebsd-arm64"]'), inputs.target)
+    runs-on: ${{ inputs.target == 'linux-arm64-musl' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 355
+    env:
+      TARGET: ${{ inputs.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Fetch the original source archive for the offline build
+        run: |
+          mkdir runtime-probe
+          cp scripts/build-node-runtime.sh scripts/verify-node-runtime.mjs runtime-probe/
+          curl --fail --location --retry 3 https://nodejs.org/dist/v26.15.1/node-v26.15.1.tar.xz -o runtime-probe/source.tar.xz
+      - name: Build on ARM64 Alpine 3.23 with Clang 21
+        if: inputs.target == 'linux-arm64-musl'
+        run: |
+          docker run --rm -v "$PWD/runtime-probe:/build" -w /build \
+            docker.io/library/alpine@sha256:5dda816445facf5f7282dc7689a333278834c74265ba25db2e2eb90509e3a9dd \
+            sh -ec 'apk add --no-cache bash build-base cargo clang21 git libatomic linux-headers perl python3 rust tar xz
+                    export PATH=/usr/lib/llvm21/bin:$PATH
+                    NODE_BUILD_JOBS=3 bash build-node-runtime.sh linux-arm64-musl source.tar.xz result'
+      - name: Build in the matching FreeBSD guest
+        if: startsWith(inputs.target, 'freebsd-')
+        uses: vmactions/freebsd-vm@a2f9a41fa97f6848b8c3b791087dfcdaa5b473ff # v1.5.8
+        with:
+          release: "14.3"
+          arch: ${{ inputs.target == 'freebsd-arm64' && 'aarch64' || 'x86_64' }}
+          mem: 8192
+          cpu: 3
+          sync: rsync
+          envs: TARGET
+          prepare: pkg install -y bash git-lite gmake perl5 python3 rust
+          run: cd runtime-probe && bash build-node-runtime.sh "$TARGET" source.tar.xz result
+      - name: Verify the returned archive after transfer
+        working-directory: runtime-probe/result
+        run: |
+          test -s "node-v26.15.1-$TARGET.tar.xz"
+          sha256sum -c SHA256SUMS
+          sha256sum recipe.txt
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: node-source-probe-${{ inputs.target }}-${{ github.run_attempt }}
+          path: runtime-probe/result/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
