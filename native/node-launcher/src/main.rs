@@ -423,6 +423,92 @@ fn prune_old_apps(apps_dir: &Path, active_name: &str) {
     }
 }
 
+/// Directory holding bundled ICU data (`icudt*.dat`) when the runtime ships external ICU data,
+/// as the FreeBSD package builds do. Official builds embed ICU data and ship no such file.
+fn bundled_icu_data_dir(runtime_dir: &Path) -> Option<PathBuf> {
+    let lib = runtime_dir.join("lib");
+    let entries = fs::read_dir(&lib).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("icudt") && name.ends_with(".dat") && entry.path().is_file() {
+            return Some(lib);
+        }
+    }
+    None
+}
+
+/// Bundled musl dynamic loader for Linux musl runtimes, if the runtime carries one.
+#[cfg(all(unix, not(target_os = "freebsd")))]
+fn bundled_musl_loader(runtime_dir: &Path) -> Option<PathBuf> {
+    for name in ["ld-musl-x86_64.so.1", "ld-musl-aarch64.so.1"] {
+        let candidate = runtime_dir.join("lib").join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Point the bundled musl Node at the bundled musl loader by absolute path.
+///
+/// The official musl builds request `/lib/ld-musl-<arch>.so.1`, which does not exist on glibc
+/// systems. Starting Node through the loader as an executable would make `process.execPath` the
+/// loader, breaking child processes, npm and updates. The kernel loads the interpreter itself, so
+/// rewriting PT_INTERP keeps `process.execPath` equal to the Node binary. The build reserves
+/// space in PT_INTERP (NUL padded) so the extracted path fits. Runs on every start and is
+/// idempotent, including runtimes extracted by an earlier launch.
+#[cfg(all(unix, not(target_os = "freebsd")))]
+fn relocate_musl_interpreter(runtime_dir: &Path) -> io::Result<()> {
+    let Some(loader) = bundled_musl_loader(runtime_dir) else {
+        return Ok(());
+    };
+    let node = node_binary_path(runtime_dir);
+    let mut loader_bytes = loader.as_os_str().as_encoded_bytes().to_vec();
+    if loader_bytes.contains(&0) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bundled musl loader path contains NUL"));
+    }
+    loader_bytes.push(0);
+    let mut file = OpenOptions::new().read(true).write(true).open(&node)?;
+    let mut ident = [0u8; 64];
+    file.read_exact(&mut ident)?;
+    if &ident[..4] != b"\x7fELF" || ident[4] != 2 || ident[5] != 1 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bundled musl node is not a little-endian ELF64 file"));
+    }
+    let phoff = u64::from_le_bytes(ident[32..40].try_into().unwrap());
+    let phentsize = u16::from_le_bytes(ident[54..56].try_into().unwrap()) as u64;
+    let phnum = u16::from_le_bytes(ident[56..58].try_into().unwrap()) as u64;
+    for i in 0..phnum {
+        let mut ph = [0u8; 56];
+        file.seek(SeekFrom::Start(phoff + i * phentsize))?;
+        file.read_exact(&mut ph)?;
+        let p_type = u32::from_le_bytes(ph[0..4].try_into().unwrap());
+        if p_type != 3 {
+            continue;
+        }
+        let p_offset = u64::from_le_bytes(ph[8..16].try_into().unwrap());
+        let p_filesz = u64::from_le_bytes(ph[32..40].try_into().unwrap()) as usize;
+        if loader_bytes.len() > p_filesz {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "bundled musl loader path does not fit the reserved ELF interpreter space",
+            ));
+        }
+        let mut current = vec![0u8; p_filesz];
+        file.seek(SeekFrom::Start(p_offset))?;
+        file.read_exact(&mut current)?;
+        let mut updated = vec![0u8; p_filesz];
+        updated[..loader_bytes.len()].copy_from_slice(&loader_bytes);
+        if current != updated {
+            file.seek(SeekFrom::Start(p_offset))?;
+            file.write_all(&updated)?;
+            file.sync_all()?;
+        }
+        return Ok(());
+    }
+    Err(io::Error::new(io::ErrorKind::InvalidData, "bundled musl node has no ELF interpreter header"))
+}
+
 fn build_isolated_command(
     node_path: &Path,
     entry_path: &Path,
@@ -444,6 +530,10 @@ fn build_isolated_command(
     cmd.env("NODE_OPTIONS", "--no-global-search-paths");
     cmd.env("PI_LAUNCHER_EXECUTABLE", OsString::from(launcher_exe.as_os_str()));
     cmd.env("PI_PRIVATE_NODE_RUNTIME_DIR", OsString::from(runtime_dir.as_os_str()));
+    // Host NODE_ICU_DATA was moved aside above; point Node at ICU data bundled with the runtime.
+    if let Some(icu_dir) = bundled_icu_data_dir(runtime_dir) {
+        cmd.env("NODE_ICU_DATA", icu_dir);
+    }
     cmd
 }
 
@@ -480,6 +570,8 @@ fn run() -> io::Result<i32> {
     let app_hex = hex_encode(&footer.app_sha256);
     prune_old_apps(&app_parent, &app_hex);
 
+    #[cfg(all(unix, not(target_os = "freebsd")))]
+    relocate_musl_interpreter(&runtime_dir)?;
     let node_path = node_binary_path(&runtime_dir);
     let entry_path = app_dir.join("dist").join("bundle").join("node-runtime.js");
     let mut cmd = build_isolated_command(&node_path, &entry_path, &current_exe, &runtime_dir);
