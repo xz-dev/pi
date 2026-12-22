@@ -42,12 +42,23 @@ mkdir "$work/output" "$work/check"
 cp "$source_archive" "$work/source.tar.xz"
 [[ $(hash "$work/source.tar.xz") == "$source_hash" ]] || fail "Source archive changed during staging"
 tar -xJf "$work/source.tar.xz" -C "$work"
+# Downstream build patches applied to the verified official source; hashed into recipe.txt.
+patches=()
+if [[ $target == freebsd-arm64 ]]; then
+	patches=("$script_dir/node-runtime-patches/freebsd-arm64-zlib-cpu-features.patch")
+fi
+for patch_file in "${patches[@]}"; do
+	patch -s -p1 -d "$work/node-v$version" < "$patch_file" || fail "Failed to apply $patch_file"
+done
 (
 	cd "$work/node-v$version"
 	# The official binary target installs npm and packages a Release build with full ICU. The source tarball includes ICU data.
 	build=("$make" binary "VARIATION=$variation" "CONFIG_FLAGS=$flags" BUILD_DOWNLOAD_FLAGS=--download=none RELEASE_URLBASE=https://nodejs.org/download/release/)
 	{
 		printf '%s\n' "$target" "$source_hash" "${build[@]}" "$(hash "$script_dir/build-node-runtime.sh")" "$(hash "$script_dir/verify-node-runtime.mjs")"
+		for patch_file in "${patches[@]}"; do
+			printf 'patch %s %s\n' "$(basename "$patch_file")" "$(hash "$patch_file")"
+		done
 		uname -srm
 		if [[ -f /etc/alpine-release ]]; then head -1 /etc/alpine-release; fi
 		clang --version

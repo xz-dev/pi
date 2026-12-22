@@ -1,0 +1,19 @@
+--- a/deps/zlib/cpu_features.c
++++ b/deps/zlib/cpu_features.c
+@@ -100,6 +100,15 @@
+                         NULL, NULL);
+ }
+ #endif
+ 
++#if defined(__FreeBSD__) && defined(__aarch64__) && !defined(CPU_NO_SIMD)
++/* FreeBSD/arm64 is not covered by the ARMV8_OS_* cases above, so zlib's callers
++ * would reference an undefined cpu_check_features. Leave the CRC32/PMULL flags at
++ * their default 0 so zlib keeps its portable C implementations. */
++void ZLIB_INTERNAL cpu_check_features(void)
++{
++}
++#endif
++
+ #if (defined(__ARM_NEON__) || defined(__ARM_NEON))
+ #if !defined(ARMV8_OS_MACOS)
+ /*
