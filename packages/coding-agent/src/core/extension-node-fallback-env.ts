@@ -15,7 +15,7 @@ import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { getAgentDir, getBinDir, getPackageDir, isBunBinary, isBundledNode } from "../config.ts";
 import { pathsEqual } from "../utils/paths.ts";
 import { autoSupervisorSource } from "./extension-node-toolchain-auto.ts";
-import { privateNodeOptions } from "./private-node-env.ts";
+import { getPrivateNodeRuntimeDir, privateNodeOptions } from "./private-node-env.ts";
 
 const LAUNCHER_FORMAT_VERSION = 2;
 // Hide Bun from programs that re-exec `node` whenever process.versions.bun is set
@@ -150,7 +150,9 @@ function getExtensionNodeFallbackLauncherLocation(): LauncherLocation | undefine
 	if (!executablePath) return undefined;
 	if (!isBunBinary) {
 		// Only the private distribution owns its Node directory. Never inject a system or npm installation.
-		if (!isBundledNode || executablePath !== join(getPackageDir(), "../runtime/bin/node")) return undefined;
+		const privateRuntime = getPrivateNodeRuntimeDir() ?? join(getPackageDir(), "../runtime");
+		const expectedNode = join(privateRuntime, process.platform === "win32" ? "node.exe" : "bin/node");
+		if (!isBundledNode || !pathsEqual(executablePath, expectedNode)) return undefined;
 		return { directory: dirname(executablePath), executablePath, key: executablePath, prepared: true };
 	}
 

@@ -20,6 +20,7 @@ import { fileURLToPath } from "url";
 import { spawnProcessSync } from "./utils/child-process.ts";
 import { normalizePath, pathsEqual } from "./utils/paths.ts";
 import { procwardIncluded } from "./utils/procward-build.ts";
+import { getLauncherExecutablePath } from "./core/private-node-env.ts";
 import { stripBom } from "./utils/text.ts";
 
 // =============================================================================
@@ -240,7 +241,15 @@ export const isBundledNode = typeof PI_BUNDLED_NODE !== "undefined" && PI_BUNDLE
 // Install Method Detection
 // =============================================================================
 
-export type InstallMethod = "bun-binary" | "npm" | "pnpm" | "yarn" | "bun" | "unknown";
+export type InstallMethod = "bun-binary" | "node-binary" | "npm" | "pnpm" | "yarn" | "bun" | "unknown";
+
+export function isStandaloneBinaryInstallMethod(method: InstallMethod): boolean {
+	return method === "bun-binary" || method === "node-binary";
+}
+
+export function getReleaseExecutablePath(): string {
+	return (isBundledNode ? getLauncherExecutablePath() : undefined) ?? process.execPath;
+}
 
 interface SelfUpdateCommandStep {
 	command: string;
@@ -287,6 +296,9 @@ function makeSelfUpdateCommandStep(command: string, args: string[]): SelfUpdateC
 export function detectInstallMethod(): InstallMethod {
 	if (isBunBinary) {
 		return "bun-binary";
+	}
+	if (isBundledNode && getLauncherExecutablePath()) {
+		return "node-binary";
 	}
 
 	const resolvedPath = `${__dirname}\0${process.execPath || ""}`.toLowerCase().replace(/\\/g, "/");
@@ -335,6 +347,7 @@ function getSelfUpdateCommandForMethod(
 	const target = normalizeSelfUpdatePackageTarget(updatePackageTarget);
 	switch (method) {
 		case "bun-binary":
+		case "node-binary":
 			return undefined;
 		case "pnpm": {
 			const match = readCommandOutput("pnpm", ["root", "-g"])
@@ -460,6 +473,7 @@ function getGlobalPackageRoots(method: InstallMethod, _packageName: string, npmC
 			return roots;
 		}
 		case "bun-binary":
+		case "node-binary":
 		case "unknown":
 			return [];
 	}
@@ -575,7 +589,7 @@ export function getSelfUpdateUnavailableInstruction(
 ): string {
 	const method = detectInstallMethod();
 	const target = normalizeSelfUpdatePackageTarget(updatePackageTarget);
-	if (method === "bun-binary") {
+	if (isStandaloneBinaryInstallMethod(method)) {
 		return DISTRIBUTION === "xz-dev"
 			? `Download from: https://github.com/xz-dev/pi/releases/latest`
 			: `Download from: https://github.com/earendil-works/pi/releases/latest`;
@@ -666,6 +680,10 @@ export function getInstallDir(): string {
 	}
 	if (isBunBinary) {
 		return dirname(process.execPath);
+	}
+	if (isBundledNode) {
+		const launcher = getLauncherExecutablePath();
+		if (launcher) return dirname(launcher);
 	}
 	return findNodePackageDir(__dirname);
 }
