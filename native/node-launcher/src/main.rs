@@ -534,6 +534,17 @@ fn build_isolated_command(
     if let Some(icu_dir) = bundled_icu_data_dir(runtime_dir) {
         cmd.env("NODE_ICU_DATA", icu_dir);
     }
+    // Termux Node builds read OpenSSL config and CA roots from the Termux prefix, which other
+    // Android users (adb shell, native apps) cannot read. Point them at the runtime's own copies.
+    let tls = runtime_dir.join("etc").join("tls");
+    let openssl_conf = tls.join("openssl.cnf");
+    if openssl_conf.is_file() {
+        cmd.env("OPENSSL_CONF", openssl_conf);
+    }
+    let cert = tls.join("cert.pem");
+    if cert.is_file() {
+        cmd.env("SSL_CERT_FILE", cert);
+    }
     cmd
 }
 
