@@ -32,6 +32,8 @@ import { assembleFreebsdRuntime } from "./lib/freebsd-pkg-runtime.mjs";
 import { makeMuslRuntimePortable } from "./lib/musl-portable-runtime.mjs";
 import { writeSystemNodeVariant } from "./lib/system-node-variant.mjs";
 import { buildFreebsdClipboard } from "./lib/freebsd-clipboard.mjs";
+import { assembleAndroidRuntime } from "./lib/android-termux-runtime.mjs";
+import { androidTarget } from "./lib/android-targets.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MAGIC = Buffer.from("PINODE01", "ascii");
@@ -56,7 +58,25 @@ function parseArgs(argv) {
 	return args;
 }
 
+// Android launchers are linked with the Android NDK clang (ANDROID_NDK_HOME or PI_ANDROID_NDK_HOME).
+function buildAndroidLauncherStub(target) {
+	const ndk = process.env.PI_ANDROID_NDK_HOME || process.env.ANDROID_NDK_HOME;
+	if (!ndk) throw new Error("Android launcher build requires PI_ANDROID_NDK_HOME or ANDROID_NDK_HOME");
+	const clang = join(ndk, "toolchains/llvm/prebuilt/linux-x86_64/bin", target.ndkClang);
+	const manifestPath = join(REPO_ROOT, "native/node-launcher/Cargo.toml");
+	const envKey = `CARGO_TARGET_${target.cargoTarget.toUpperCase().replaceAll("-", "_")}_LINKER`;
+	execFileSync("cargo", ["build", "--release", "--locked", "--manifest-path", manifestPath, "--target", target.cargoTarget], {
+		cwd: REPO_ROOT,
+		env: { ...process.env, [envKey]: clang },
+		stdio: "inherit",
+	});
+	const built = join(REPO_ROOT, "native/node-launcher/target", target.cargoTarget, "release", "pi-node-launcher");
+	if (!existsSync(built)) throw new Error(`Built launcher stub not found: ${built}`);
+	return built;
+}
+
 function buildLauncherStub(target) {
+	if (target.os === "android") return buildAndroidLauncherStub(target);
 	const manifestPath = join(REPO_ROOT, "native/node-launcher/Cargo.toml");
 	const env = { ...process.env };
 	const cargoArgs = ["build", "--release", "--locked", "--manifest-path", manifestPath, "--target", target.cargoTarget];
@@ -141,6 +161,16 @@ function extractNodeRuntime(runtimeSpec, runtimeBytes, corepackBytes, runtimeDir
 	if (!existsSync(nodeBin)) throw new Error(`Extracted runtime missing node executable: ${nodeBin}`);
 }
 
+function buildAndroidSessionLock(target, out) {
+	const ndk = process.env.PI_ANDROID_NDK_HOME || process.env.ANDROID_NDK_HOME;
+	if (!ndk) throw new Error("Android session-lock build requires PI_ANDROID_NDK_HOME or ANDROID_NDK_HOME");
+	const clang = join(ndk, "toolchains/llvm/prebuilt/linux-x86_64/bin", target.ndkClang);
+	const dir = join(REPO_ROOT, "packages/coding-agent/native/session-lock/src");
+	execFileSync(clang, ["-shared", "-fPIC", "-I", dir, "-o", out, join(dir, "session-lock.c")], { stdio: "inherit" });
+	execFileSync(join(ndk, "toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"), ["--strip-all", out]);
+	console.log(`built ${out}`);
+}
+
 async function stageAppTree(target, appDir, { muslClipboardDir, withoutX11, distributionVersion, procwardDir }) {
 	const source = join(REPO_ROOT, "packages/coding-agent");
 	mkdirSync(appDir, { recursive: true });
@@ -181,8 +211,30 @@ async function stageAppTree(target, appDir, { muslClipboardDir, withoutX11, dist
 	}
 
 	// Copy procward process-owner native binary for this target.
-	const procwardSrc = procwardDir ? resolve(procwardDir) : join(source, "native/procward/host");
-	if (existsSync(procwardSrc)) {
+	// The host procward is a Linux binary; Android builds ship it only when an Android build is passed explicitly.
+	const procwardSrc = procwardDir ? resolve(procwardDir) : target.os === "android" ? undefined : join(source, "native/procward/host");
+	if (target.os === "android") {
+		// Process ownership is required on Android too: refuse to package without a matching helper.
+		if (!procwardSrc || !existsSync(join(procwardSrc, "procward"))) {
+			throw new Error(`Android target ${target.id} requires --procward-dir <dir containing the Android procward helper>`);
+		}
+		const elf = readFileSync(join(procwardSrc, "procward"));
+		const machine = elf.readUInt16LE(18);
+		const expected = { arm64: 183, arm: 40, x64: 62, x86: 3 }[target.arch];
+		if (elf.subarray(0, 4).toString("latin1") !== "\x7fELF" || machine !== expected) {
+			throw new Error(`procward helper in ${procwardSrc} is not an ELF for ${target.id} (e_machine=${machine})`);
+		}
+		const elf64 = elf[4] === 2;
+		const phoff = elf64 ? Number(elf.readBigUInt64LE(32)) : elf.readUInt32LE(28);
+		const phentsize = elf.readUInt16LE(elf64 ? 54 : 42);
+		const phnum = elf.readUInt16LE(elf64 ? 56 : 44);
+		for (let i = 0; i < phnum; i++) {
+			if (elf.readUInt32LE(phoff + i * phentsize) === 3) {
+				throw new Error(`procward helper in ${procwardSrc} is dynamically linked; Android needs a static helper`);
+			}
+		}
+	}
+	if (procwardSrc && existsSync(procwardSrc)) {
 		cpSync(procwardSrc, join(appDir, "native/procward/host"), { recursive: true });
 	}
 
@@ -289,6 +341,9 @@ async function stageAppTree(target, appDir, { muslClipboardDir, withoutX11, dist
 	const platformArch = `${target.os === "windows" ? "win32" : target.os}-${target.arch}`;
 	const sessionLockOut = join(appDir, "native/session-lock/prebuilds", platformArch, "session-lock.node");
 	mkdirSync(dirname(sessionLockOut), { recursive: true });
+	if (target.os === "android") {
+		buildAndroidSessionLock(target, sessionLockOut);
+	} else
 	execFileSync(
 		process.execPath,
 		[join(source, "native/session-lock/build.mjs"), "--target", target.id, "--out", sessionLockOut],
@@ -320,13 +375,15 @@ async function fetchbsdSkip(skip, runtimeSpec, cacheDir) {
 
 async function main() {
 	const args = parseArgs(process.argv.slice(2));
-	const target = bunTarget(args.target);
-	const runtimeSpec = nodeRuntimeForTarget(target.id);
+	const target = androidTarget(args.target) ?? bunTarget(args.target);
+	const android = target.os === "android";
+	const runtimeSpec = android ? undefined : nodeRuntimeForTarget(target.id);
 	const isWindows = target.os === "windows";
 
 	const freebsdPkg = target.os === "freebsd";
+	const assembledRuntime = freebsdPkg || android;
 	const [runtimeAsset, corepackAsset] = await Promise.all([
-		fetchbsdSkip(freebsdPkg, runtimeSpec, args.cacheDir),
+		fetchbsdSkip(assembledRuntime, runtimeSpec, args.cacheDir),
 		fetchVerifiedAsset({
 			file: COREPACK_ARCHIVE,
 			url: COREPACK_URL,
@@ -345,6 +402,13 @@ async function main() {
 		if (freebsdPkg) {
 			const assembled = await assembleFreebsdRuntime(target.id, runtimeDir, args.cacheDir);
 			console.log(`Assembled FreeBSD ${target.id} runtime from pkg node26 ${assembled.nodeVersion} with ${assembled.libraries.length} bundled libraries`);
+		} else if (android) {
+			// Termux ships no corepack package; use the same pinned registry corepack as other targets.
+			const corepackDir = join(work, "corepack");
+			mkdirSync(corepackDir, { recursive: true });
+			execFileSync("tar", ["-xz", "--strip-components=1", "-C", corepackDir], { input: corepackAsset.bytes });
+			const assembled = await assembleAndroidRuntime(target.id, runtimeDir, args.cacheDir, corepackDir);
+			console.log(`Assembled Android ${target.id} runtime from Termux nodejs ${assembled.nodeVersion} with ${assembled.libraries.length} bundled libraries`);
 		} else {
 			extractNodeRuntime(runtimeSpec, runtimeAsset.bytes, corepackAsset.bytes, runtimeDir, isWindows);
 		}
@@ -377,7 +441,7 @@ async function main() {
 		const outResolved = resolve(args.out);
 		const outFile =
 			existsSync(outResolved) && statSync(outResolved).isDirectory()
-				? join(outResolved, binaryArchiveName(target.id))
+				? join(outResolved, android ? `pi-${target.id}` : binaryArchiveName(target.id))
 				: outResolved;
 		mkdirSync(dirname(outFile), { recursive: true });
 		const combined = Buffer.concat([stubBytes, runtimeTarGz, appTarGz, footer]);
