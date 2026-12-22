@@ -18,7 +18,7 @@
  * (see owner-loss handling in the interactive/rpc modes).
  */
 
-import { closeSync, fstatSync, readSync } from "node:fs";
+import { closeSync, fstatSync, readFileSync, readSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import { loadWindowsOwnershipHelper, type WindowsOwnershipHelper } from "./windows-process-ownership.ts";
 
@@ -255,16 +255,78 @@ export function consumeAndObserveWindowsManagedContract(
 	}
 }
 
+const READY_STARTUP_DEADLINE_MS = 2000;
+
+/**
+ * Read a READY record that procward has already queued on the non-blocking Unix
+ * lifecycle pipe, without waiting for the observer worker to start. Worker startup
+ * can take far longer than the READY deadline on slow devices (Android emulators,
+ * loaded hosts); the deadline bounds READY arrival, not observer startup.
+ *
+ * Returns undefined when nothing is queued yet, so the caller falls back to the
+ * worker reader and its original deadline.
+ *
+ * The synchronous reader is only safe on a non-blocking endpoint: a blocking read
+ * could wait forever for READY. procward creates the Unix lifecycle pipe with
+ * O_NONBLOCK; Linux and Android expose the flag in /proc/self/fdinfo. Elsewhere
+ * (or when unknown) keep the worker reader.
+ */
+function lifecycleFdIsNonBlocking(fd: number): boolean {
+	if (process.platform !== "linux" && process.platform !== "android") return false;
+	try {
+		const flags = /^flags:\s+([0-7]+)/m.exec(readFileSync(`/proc/self/fdinfo/${fd}`, "utf8"))?.[1];
+		return flags !== undefined && (Number.parseInt(flags, 8) & 0o4000) !== 0;
+	} catch {
+		return false;
+	}
+}
+
+function readQueuedReadyRecord(fd: number): { record: string | null | undefined } | undefined {
+	const record = Buffer.alloc(MAX_RECORD_BYTES);
+	let offset = 0;
+	const deadline = Date.now() + READY_STARTUP_DEADLINE_MS;
+	const pause = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+	for (;;) {
+		let count: number;
+		try {
+			count = readSync(fd, record, offset, 1, null);
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code !== "EAGAIN" && code !== "EWOULDBLOCK") return { record: null };
+			// Nothing queued: let the deadline-bounded worker reader wait for READY.
+			if (offset === 0) return undefined;
+			// A partial record is already consumed; finish it within the same deadline.
+			if (Date.now() >= deadline) return { record: null };
+			Atomics.wait(pause, 0, 0, 5);
+			continue;
+		}
+		if (count === 0) return { record: offset === 0 ? undefined : null };
+		if (record[offset] === 10) return { record: record.subarray(0, offset).toString("ascii") };
+		if (record[offset] < 32 || record[offset] > 126) return { record: null };
+		offset++;
+		if (offset === record.length) return { record: null };
+	}
+}
+
 function waitForManagedReady(
 	contract: ManagedContract | WindowsManagedContract,
 	onLoss: (reason: string, observedAt: number) => void,
 	windows?: WindowsObserverSupport,
 ) {
+	if ("lifecycleFd" in contract && !windows && lifecycleFdIsNonBlocking(contract.lifecycleFd)) {
+		const queued = readQueuedReadyRecord(contract.lifecycleFd);
+		if (queued) {
+			// READY is consumed; the worker now observes only owner loss on the same endpoint.
+			const observer = startLifecycleObserver(contract, onLoss);
+			return { observer, record: queued.record };
+		}
+	}
 	const shared = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT + MAX_RECORD_BYTES);
 	const state = new Int32Array(shared, 0, 1);
 	const observer = startLifecycleObserver(contract, onLoss, shared, windows);
 	try {
-		if (Atomics.wait(state, 0, 0, 2000) === "timed-out") throw new Error("procward: READY startup deadline exceeded");
+		if (Atomics.wait(state, 0, 0, READY_STARTUP_DEADLINE_MS) === "timed-out")
+			throw new Error("procward: READY startup deadline exceeded");
 		const length = Atomics.load(state, 0);
 		return {
 			observer,
