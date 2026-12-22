@@ -2,9 +2,9 @@
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { getPackageDir, isBundledNode } from "../config.ts";
 import { pathsEqual } from "../utils/paths.ts";
+import { privateNodeOptions } from "./private-node-env.ts";
 
 const TOOLCHAIN_MODE_ENV = "PI_EXTENSION_NODE_TOOLCHAIN";
-const PRIVATE_NODE_OPTIONS = "--no-global-search-paths";
 
 export type ExtensionNodeToolchainMode = "auto" | "bundled" | "system" | "off";
 
@@ -47,7 +47,7 @@ export function extensionNodeChildEnv(env: NodeJS.ProcessEnv, allowed: boolean):
 	);
 	const mode = extensionNodeToolchainMode();
 	const inject = allowed && mode !== "off";
-	if ((!inject || mode === "system") && env.NODE_OPTIONS === PRIVATE_NODE_OPTIONS) {
+	if ((!inject || mode === "system") && env.NODE_OPTIONS === privateNodeOptions) {
 		env = { ...env };
 		delete env.NODE_OPTIONS;
 	}
@@ -62,7 +62,7 @@ export function extensionNodeChildEnv(env: NodeJS.ProcessEnv, allowed: boolean):
 			? [...withoutToolchain, location.directory].join(delimiter)
 			: [location.directory, ...withoutToolchain].join(delimiter);
 	if (mode === "system") return { ...env, [pathKey]: nextPath };
-	return { NODE_OPTIONS: PRIVATE_NODE_OPTIONS, ...env, [pathKey]: nextPath };
+	return { NODE_OPTIONS: privateNodeOptions, ...env, [pathKey]: nextPath };
 }
 
 /** Directory of the bundled private Node.js toolchain, when this process runs inside the private distribution. */
