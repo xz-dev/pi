@@ -58,6 +58,7 @@ import {
 	attributeExtensionNodeFallbackEntry,
 	installExtensionNodeFallbackBunPlugin,
 } from "./node-fallback-bun-plugin.ts";
+import { installExtensionNodeFallbackNodeHooks } from "./node-fallback-node-hooks.ts";
 import type { ToolRenderers } from "./types.ts";
 import {
 	bindExtensionNodeFallbackCallback,
@@ -763,6 +764,7 @@ async function loadWithJiti(
 		await installExtensionNodeFallbackBunPlugin({ createJiti: staticCreateJiti, virtualModules: getVirtualModules });
 	}
 	if (owner) attributeExtensionNodeFallbackEntry(extensionPath);
+	if (isBundledNode) await installExtensionNodeFallbackNodeHooks();
 	const createJitiImpl = emulateReleaseBunLoader ? await staticCreateJiti() : await getCreateJiti();
 	const fallbackLoader = extensionNodeFallbackLoaderOptions();
 	const mergeVirtualModules = (base: Record<string, unknown> | undefined) => ({
