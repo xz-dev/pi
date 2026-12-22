@@ -9,6 +9,7 @@ import {
 	cpSync,
 	existsSync,
 	lstatSync,
+	readlinkSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -18,7 +19,7 @@ import {
 	symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 
 const PKG_BASE = "https://pkg.freebsd.org";
 
@@ -86,6 +87,20 @@ function stripAndRpath(path, rpath) {
 	chmodSync(path, 0o755);
 	execFileSync("llvm-strip", ["--strip-all", path]);
 	execFileSync("patchelf", ["--set-rpath", rpath, path]);
+}
+
+/** FreeBSD npm packages can carry absolute symlinks into the extraction directory; make them relative. */
+function relativizeSymlinks(root, mappings) {
+	walk(root, (p) => {
+		if (!lstatSync(p).isSymbolicLink()) return;
+		const target = readlinkSync(p);
+		if (!target.startsWith("/")) return;
+		const mapping = mappings.find(([from]) => target.startsWith(`${from}/`));
+		if (!mapping) throw new Error(`Unexpected absolute symlink ${p} -> ${target}`);
+		const mapped = join(mapping[1], relative(mapping[0], target));
+		rmSync(p);
+		symlinkSync(relative(dirname(p), mapped), p);
+	});
 }
 
 /** Assemble the FreeBSD runtime tree for `targetId` into `runtimeDir`. */
@@ -158,6 +173,10 @@ export async function assembleFreebsdRuntime(targetId, runtimeDir, cacheDir) {
 			rmSync(join(runtimeDir, "bin", name), { force: true });
 			symlinkSync(target, join(runtimeDir, "bin", name));
 		}
+		relativizeSymlinks(runtimeDir, [
+			[join(roots["npm-node26"], "usr/local/lib/node_modules/npm"), join(runtimeDir, "lib/node_modules/npm")],
+			[join(roots.corepack, "usr/local/lib/node_modules/corepack"), join(runtimeDir, "lib/node_modules/corepack")],
+		]);
 		return { nodeVersion: spec.nodeVersion, libraries: [...bundled.keys()].sort() };
 	} finally {
 		rmSync(work, { recursive: true, force: true });
