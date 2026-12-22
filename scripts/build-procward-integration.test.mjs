@@ -57,7 +57,7 @@ console.log("(NEEDED) [libc.so.7]\\n(NEEDED) [libthr.so.3]"+(process.env.BAD_NEE
 	for (const command of ["cargo", "rustc", "rustup", "procward"]) put(join(bin, command), `#!${process.execPath}\nrequire("node:fs").appendFileSync(process.env.CALL_LOG,"UNEXPECTED EXECUTION\\n");process.exit(99);\n`);
 	for (const command of ["bun", "readelf", "cargo", "rustc", "rustup", "procward"]) chmodSync(join(bin, command), 0o755);
 	symlinkSync(process.execPath, join(bin, "node"));
-	return { root, log, env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, CALL_LOG: log, PROCWARD: included ? "1" : "0" } };
+	return { root, log, env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, CALL_LOG: log, PROCWARD: included ? "1" : "0", PI_BUILD_RUNTIME: "bun" } };
 }
 function run(f, platform = "linux-x64-gnu-baseline", env = f.env) {
 	return spawnSync("bash", ["scripts/build-binaries.sh", "--skip-install", "--skip-build", "--without-x11", "--platform", platform, "--out", join(f.root, "out")], { cwd: f.root, env, encoding: "utf8" });

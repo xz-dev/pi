@@ -21,6 +21,7 @@ import {
 } from "node:fs";
 import { delimiter, join, resolve, sep, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
+import { NODE_RUNTIME_VERSION as NODE_RUNTIME_VERSION_PINNED } from "./lib/node-runtimes.mjs";
 import { assertPluginTreeUnchanged } from "./lib/extension-node-fallback-tree.mjs";
 
 const usage = `Usage: node scripts/e2e-extension-node-fallback.mjs <standalone-pi> <fresh-receipt-dir> [--case positive|mcp-excluded|plugin-excluded|real-node|compat|cjs-cycle|toolchain|auto|fabric|git-extension|intercom|all]
@@ -62,6 +63,26 @@ if (!entryArg || !receiptArg || !["positive", "mcp-excluded", "plugin-excluded",
 }
 const entry = realpathSync(entryArg);
 const root = resolve(receiptArg);
+
+// The Node single-file distribution ends in a PINODE01 footer. Its extension toolchain is the
+// private official Node runtime itself, so the Bun shim markers (shim "1", execPath == Pi binary,
+// npm 12.2.3, auto-supervisor reruns) do not apply; the private runtime is asserted instead.
+const nodeDistribution = (() => {
+	const bytes = readFileSync(entry);
+	return bytes.length >= 104 && bytes.subarray(bytes.length - 104, bytes.length - 96).toString("latin1") === "PINODE01";
+})();
+const privateRuntimeNode = /[\\/]node-distribution[\\/]runtime[\\/][0-9a-f]{64}[\\/](?:bin[\\/]node|node\.exe)$/;
+function assertToolchainRuntime(runtime, label) {
+	assert.equal(runtime.bunVersion, null, label + " exposed process.versions.bun");
+	if (nodeDistribution) {
+		assert.equal(runtime.shim, null, label + " unexpectedly ran on a Bun shim: " + JSON.stringify(runtime));
+		assert.equal(runtime.nodeVersion, "v" + NODE_RUNTIME_VERSION_PINNED, label + " did not run on the bundled Node: " + JSON.stringify(runtime));
+		assert.match(realpathSync(runtime.execPath), privateRuntimeNode, label + " execPath is not the private Node runtime: " + runtime.execPath);
+		return;
+	}
+	assert.equal(runtime.shim, "1", label + " did not run on the toolchain shim");
+	assert.equal(realpathSync(runtime.execPath), entry, label + " execPath is not the Pi binary: " + runtime.execPath);
+}
 assert.ok(!existsSync(root), "receipt directory must be fresh");
 
 const requiredCommands = isWindows
@@ -114,7 +135,12 @@ save();
 function pathHasLauncherDir(pathValue) {
 	// The evidence directory is named extension-node-fallback-evidence and is on PATH on purpose.
 	// Only an actual launcher path component counts as a leak.
-	return pathValue.split(delimiter).some((entry) => entry.split(/[/\\]/).includes("extension-node-fallback"));
+	return pathValue.split(delimiter).some((entry) => {
+		const parts = entry.split(/[/\\]/);
+		if (parts.includes("extension-node-fallback")) return true;
+		// Node distribution toolchain: <...>node-distribution/runtime/<sha256>/bin (or the runtime dir on Windows).
+		return nodeDistribution && parts.includes("node-distribution") && parts.includes("runtime");
+	});
 }
 
 function runPi(label, args, options = {}) {
@@ -275,8 +301,7 @@ function assertExitCleanup(outDir) {
 	// The server is a process-ownership child: when Pi exits, ownership kills the tree, so the
 	// wrapper's graceful stdin-close receipt is never written. The load-bearing outcome is that
 	// the server ran on the embedded Bun and left no survivor.
-	assert.equal(pid.shim, "1", "mcp server did not run on the toolchain shim");
-	assert.equal(pid.bunVersion, null, "mcp server still exposed process.versions.bun");
+	assertToolchainRuntime(pid, "mcp server");
 	let alive = true;
 	try {
 		process.kill(pid.pid, 0);
@@ -308,14 +333,10 @@ async function positiveCase() {
 	const probeLines = probe.result.stdout.trim().split("\n");
 	assert.equal(probeLines[0], probe.token);
 	const probeRuntime = JSON.parse(probeLines[1]);
-	assert.equal(probeRuntime.bunVersion, null, "shim still exposed process.versions.bun");
-	assert.equal(probeRuntime.shim, "1", "plugin node probe did not run on the toolchain shim");
+	assertToolchainRuntime(probeRuntime, "plugin node probe");
 	assert.ok(Number.parseInt(String(probeRuntime.nodeVersion).replace(/^v/, ""), 10) >= 24, probeRuntime.nodeVersion);
-	assert.equal(realpathSync(probeRuntime.execPath), entry, `probe execPath is not the Pi binary: ${probeRuntime.execPath}`);
 	const server = assertExitCleanup(outDir);
-	assert.equal(server.bunVersion, null, "mcp shim still exposed process.versions.bun");
-	assert.equal(server.shim, "1", "mcp server did not run on the toolchain shim");
-	assert.equal(realpathSync(server.execPath), entry, `mcp execPath is not the Pi binary: ${server.execPath}`);
+	assertToolchainRuntime(server, "mcp server");
 	const observed = readJson(join(outDir, "model-observed.json"));
 	const toolText = JSON.stringify(observed.toolResult);
 	assert.ok(toolText.includes(observed.token), "model did not observe the echoed token");
@@ -363,8 +384,7 @@ async function mcpExcludedCase() {
 	const probe = readJson(join(outDir, "plugin-probe.json"));
 	assert.equal(probe.result.status, "exited", "plugin probe must still fall back when only the MCP server is excluded");
 	const probeRuntime = JSON.parse(probe.result.stdout.trim().split("\n")[1]);
-	assert.equal(probeRuntime.shim, "1", "plugin probe lost the toolchain shim");
-	assert.equal(probeRuntime.bunVersion, null, "plugin probe still exposed process.versions.bun");
+	assertToolchainRuntime(probeRuntime, "plugin probe");
 	assert.equal(existsSync(join(outDir, "mcp-server.pid.json")), false, "excluded MCP server started anyway");
 	assert.equal(result.code === 0 || result.code === null, true);
 }
@@ -399,6 +419,7 @@ async function realNodeCase() {
 	const probeRuntime = JSON.parse(probe.result.stdout.trim().split("\n")[1]);
 	assert.equal(probeRuntime.shim, null, `toolchain shadowed the real Node.js: ${JSON.stringify(probeRuntime)}`);
 	assert.notEqual(realpathSync(probeRuntime.execPath), entry, "real-node probe executed the Pi binary");
+	if (nodeDistribution) assert.doesNotMatch(realpathSync(probeRuntime.execPath), privateRuntimeNode, "system toolchain still used the private Node runtime");
 	const serverPid = readJson(join(outDir, "mcp-server.pid.json"));
 	assert.equal(serverPid.shim, null, `MCP server ignored the real Node.js: ${JSON.stringify(serverPid)}`);
 }
@@ -536,7 +557,7 @@ async function intercomCase() {
 	assert.equal(brokerAlive, false, `broker pid ${brokerPid} survived pi shutdown`);
 }
 
-const expectedProbe = '{"sync":"NODE_OK","spawn":"NODE_OK","cjs":"NODE_OK","esm":"NODE_OK","dyn":"NODE_OK"}';
+const expectedProbe = nodeDistribution ? '{"sync":"NODE_NO","spawn":"NODE_NO","cjs":"NODE_NO","esm":"NODE_NO","dyn":"NODE_NO"}' : '{"sync":"NODE_OK","spawn":"NODE_OK","cjs":"NODE_OK","esm":"NODE_OK","dyn":"NODE_OK"}';
 
 async function compatCase() {
 	const compatDir = join(root, "plugins", "compat");
@@ -605,7 +626,8 @@ export default function () {
 	assert.match(result.stderr, /TOOL node status=0 out="v?(\d+)\./, result.stderr);
 	const nodeMajor = Number(result.stderr.match(/TOOL node status=0 out="v?(\d+)\./)?.[1]);
 	assert.ok(nodeMajor >= 24, result.stderr);
-	assert.match(result.stderr, /TOOL npm status=0 out="12\.2\.3"/, result.stderr);
+	assert.match(result.stderr, nodeDistribution ? /TOOL npm status=0 out="\d+\.\d+\.\d+"/ : /TOOL npm status=0 out="12\.2\.3"/, result.stderr);
+	if (nodeDistribution) assert.match(result.stderr, /TOOL node status=0 out="v?26\.15\.1"/, result.stderr);
 	assert.match(result.stderr, /TOOL npx status=0 out="1\.2\.3"/, result.stderr);
 }
 
@@ -659,7 +681,8 @@ export default async function () {
 	assert.match(output, /FABRIC "/, result.stderr);
 	const autoLogPath = join(env.PI_CODING_AGENT_DIR, "extension-node-toolchain", "auto.log");
 	const autoLog = existsSync(autoLogPath) ? readFileSync(autoLogPath, "utf8") : "";
-	if (/^fallback node /m.test(autoLog)) assert.doesNotMatch(output, /pi-fabric daemon failed/, autoLog);
+	// The Node distribution runs the daemon on the private official Node, so it keeps running like a managed Node.
+	if (nodeDistribution || /^fallback node /m.test(autoLog)) assert.doesNotMatch(output, /pi-fabric daemon failed/, autoLog);
 	else assert.match(output, /pi-fabric daemon failed/, `${result.stderr}\n${autoLog}`);
 	assert.doesNotMatch(output, /requires Node\.js 24\+/, result.stderr);
 	assert.doesNotMatch(output, /PI_FABRIC_NODE_BINARY is unset/, result.stderr);
@@ -708,7 +731,7 @@ import { delimiter, join } from "node:path";
 const work = process.env.PI_AUTO_WORK;
 const nodeDir = process.env.PI_AUTO_NODE_DIR;
 const fakeBun = process.env.PI_AUTO_FAKE_BUN;
-const shim = (process.env.PATH || "").split(delimiter).find((entry) => entry.split(/[/\\\\]/).includes("extension-node-fallback"));
+const shim = (process.env.PATH || "").split(delimiter).find((entry) => { const parts = entry.split(/[/\\\\]/); return parts.includes("extension-node-fallback") || (parts.includes("node-distribution") && parts.includes("runtime")); });
 if (!shim) throw new Error("toolchain shim is not on PATH");
 mkdirSync(work, { recursive: true });
 
@@ -811,40 +834,62 @@ console.error("AUTO_JSON " + JSON.stringify({ signature, plain, noNode, npmFallb
 	const matched = result.stderr.match(/AUTO_JSON (\{.*\})/);
 	assert.ok(matched, `auto report missing\n${result.stderr}`);
 	const report = JSON.parse(matched[1]);
-	assert.equal(report.signature.status, 0, JSON.stringify(report.signature));
-	assert.equal(report.signature.stdout.trim(), "from-node");
-	assert.equal(report.signature.stderr.includes("is unsupported"), false, report.signature.stderr);
-	assert.equal(report.signature.runs, "bun\nsystem\n");
-	assert.equal(report.plain.status, 1, JSON.stringify(report.plain));
-	assert.equal(report.plain.runs, "bun\n");
-	assert.match(report.plain.stderr, /plain failure/);
-	assert.equal(report.noNode.status, 1, JSON.stringify(report.noNode));
-	assert.equal(report.noNode.runs, "bun\n");
-	assert.match(report.noNode.stderr, /is unsupported/);
-	assert.equal(report.noNode.stdout.includes("from-node"), false);
-	assert.equal(report.npmFallback.status, 0, JSON.stringify(report.npmFallback));
-	assert.equal(report.npmFallback.stdout.trim(), "system-npm");
-	assert.equal(report.npmFallback.stderr.includes("is unsupported"), false);
-	assert.equal(report.npmKeep.status, 1, JSON.stringify(report.npmKeep));
-	assert.equal(report.npmKeep.stdout.includes("system-npm"), false);
-	assert.match(report.npmKeep.stderr, /plain failure/);
-	assert.equal(report.npmKeep.tree.fromBun.replace(/\r\n/g, "\n"), "bun-kept\n");
-	assert.equal(report.npmKeep.tree.manual, null);
-	assert.deepEqual(report.leftovers, []);
-	assert.match(report.log, /fallback npm/);
-	assert.equal(report.npmFallback.stdout.includes("fallback npm"), false);
-	const clean = join(root, "npm-clean");
-	mkdirSync(join(clean, "node_modules", "pkg"), { recursive: true });
-	writeFileSync(join(clean, "package.json"), "{\"name\":\"app\"}\n");
-	writeFileSync(join(clean, "node_modules", "pkg", "manual.txt"), "edited by hand\n");
-	// Node refuses to spawn a .cmd file without a shell on Windows (EINVAL).
-	const cleanRun = spawnSync(fakeNpm, ["install"], { cwd: clean, encoding: "utf8", shell: isWindows });
-	assert.equal(cleanRun.status, 0, cleanRun.stderr);
-	assert.equal(cleanRun.stdout.trim(), report.npmFallback.stdout.trim());
-	const cleanManual = readFileSync(join(clean, "node_modules", "pkg", "manual.txt"), "utf8");
-	assert.equal(report.npmFallback.tree.manual, cleanManual);
-	assert.equal(report.npmFallback.tree.fromBun, null);
-	assert.equal(existsSync(join(clean, "node_modules", "from-bun.txt")), false);
+	if (nodeDistribution) {
+		// No Bun shim exists here: every command runs once on the private official Node and its npm,
+		// so there is no supervisor rerun, no fake-Bun execution, and no auto-supervisor log.
+		assert.equal(report.signature.status, 0, JSON.stringify(report.signature));
+		assert.equal(report.signature.stdout.trim(), "from-node");
+		assert.equal(report.signature.runs, "system\n");
+		assert.equal(report.plain.status, 1, JSON.stringify(report.plain));
+		assert.equal(report.plain.runs, "system\n");
+		assert.match(report.plain.stderr, /plain failure/);
+		assert.equal(report.noNode.status, 0, JSON.stringify(report.noNode));
+		assert.equal(report.noNode.stdout.trim(), "from-node");
+		assert.equal(report.noNode.runs, "system\n");
+		for (const npmRun of [report.npmFallback, report.npmKeep]) {
+			assert.equal(npmRun.status, 0, JSON.stringify(npmRun));
+			assert.match(npmRun.stdout, /audited/, JSON.stringify(npmRun));
+			assert.equal(npmRun.stdout.includes("system-npm"), false, "fake system npm ran");
+			assert.equal(npmRun.tree.fromBun, null, "fake Bun npm ran");
+		}
+		assert.deepEqual(report.leftovers, []);
+		assert.equal(report.log, "", "Node distribution wrote a Bun auto-supervisor log");
+	} else {
+		assert.equal(report.signature.status, 0, JSON.stringify(report.signature));
+		assert.equal(report.signature.stdout.trim(), "from-node");
+		assert.equal(report.signature.stderr.includes("is unsupported"), false, report.signature.stderr);
+		assert.equal(report.signature.runs, "bun\nsystem\n");
+		assert.equal(report.plain.status, 1, JSON.stringify(report.plain));
+		assert.equal(report.plain.runs, "bun\n");
+		assert.match(report.plain.stderr, /plain failure/);
+		assert.equal(report.noNode.status, 1, JSON.stringify(report.noNode));
+		assert.equal(report.noNode.runs, "bun\n");
+		assert.match(report.noNode.stderr, /is unsupported/);
+		assert.equal(report.noNode.stdout.includes("from-node"), false);
+		assert.equal(report.npmFallback.status, 0, JSON.stringify(report.npmFallback));
+		assert.equal(report.npmFallback.stdout.trim(), "system-npm");
+		assert.equal(report.npmFallback.stderr.includes("is unsupported"), false);
+		assert.equal(report.npmKeep.status, 1, JSON.stringify(report.npmKeep));
+		assert.equal(report.npmKeep.stdout.includes("system-npm"), false);
+		assert.match(report.npmKeep.stderr, /plain failure/);
+		assert.equal(report.npmKeep.tree.fromBun.replace(/\r\n/g, "\n"), "bun-kept\n");
+		assert.equal(report.npmKeep.tree.manual, null);
+		assert.deepEqual(report.leftovers, []);
+		assert.match(report.log, /fallback npm/);
+		assert.equal(report.npmFallback.stdout.includes("fallback npm"), false);
+		const clean = join(root, "npm-clean");
+		mkdirSync(join(clean, "node_modules", "pkg"), { recursive: true });
+		writeFileSync(join(clean, "package.json"), "{\"name\":\"app\"}\n");
+		writeFileSync(join(clean, "node_modules", "pkg", "manual.txt"), "edited by hand\n");
+		// Node refuses to spawn a .cmd file without a shell on Windows (EINVAL).
+		const cleanRun = spawnSync(fakeNpm, ["install"], { cwd: clean, encoding: "utf8", shell: isWindows });
+		assert.equal(cleanRun.status, 0, cleanRun.stderr);
+		assert.equal(cleanRun.stdout.trim(), report.npmFallback.stdout.trim());
+		const cleanManual = readFileSync(join(clean, "node_modules", "pkg", "manual.txt"), "utf8");
+		assert.equal(report.npmFallback.tree.manual, cleanManual);
+		assert.equal(report.npmFallback.tree.fromBun, null);
+		assert.equal(existsSync(join(clean, "node_modules", "from-bun.txt")), false);
+	}
 }
 
 // semver's layout: classes/comparator.js and classes/range.js require each other, and a module
