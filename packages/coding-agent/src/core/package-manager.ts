@@ -1559,11 +1559,16 @@ export class DefaultPackageManager implements PackageManager {
 			);
 			return { shouldUpdate: gt(targetVersion, installedVersion), installedVersion, targetVersion };
 		} catch (cause) {
-			if (this.getNpmCommand().embeddedBun) {
+			const npmCommand = this.getNpmCommand();
+			if (
+				npmCommand.embeddedBun ||
+				(DISTRIBUTION === "xz-dev" && !this.settingsManager.getNpmCommand() && extensionNodeToolchainDirectory() !== undefined)
+			) {
+				const managerLabel = npmCommand.embeddedBun ? "Bun" : "npm";
 				const reason = cause instanceof Error ? cause.message : String(cause);
 				console.warn(
 					`Warning: Cannot verify update for ${source.spec}: ${reason}\n` +
-						`Continuing with Bun; installed version ${installedVersion} may be downgraded.`,
+						`Continuing with ${managerLabel}; installed version ${installedVersion} may be downgraded.`,
 				);
 			}
 			// Preserve the existing lookup-error policy for explicitly configured managers and other installations.
@@ -1647,6 +1652,9 @@ export class DefaultPackageManager implements PackageManager {
 				);
 			} else {
 				await this.withUpdateRetry(sourceLabel, () => this.installNpmBatch(specs, scope));
+				if (this.getPackageManagerName() === "npm") {
+					this.recordUnpinnedNpmUpdatesAsLatest(sources, this.getNpmInstallRoot(scope, false));
+				}
 			}
 		});
 
@@ -1654,6 +1662,26 @@ export class DefaultPackageManager implements PackageManager {
 			await this.prepareInstalledPackage(this.getNpmInstallPath(entry.parsed, scope));
 		}
 		this.reportUnchangedNpmUpdates(sources, scope);
+	}
+
+	/**
+	 * npm records name@latest as the resolved ^version in package.json, while embedded Bun keeps
+	 * the latest tag that pi update uses for unpinned sources. Restore latest for unpinned
+	 * sources so the managed manifest keeps the same declaration under both package managers.
+	 */
+	private recordUnpinnedNpmUpdatesAsLatest(sources: NpmUpdateTarget[], installRoot: string): void {
+		const packageJsonPath = join(installRoot, "package.json");
+		if (!existsSync(packageJsonPath)) return;
+		const manifest = JSON.parse(readFileSync(packageJsonPath, "utf-8")) as { dependencies?: Record<string, string> };
+		if (!manifest.dependencies) return;
+		let changed = false;
+		for (const { parsed } of sources) {
+			if (parsed.version || manifest.dependencies[parsed.name] === undefined) continue;
+			if (manifest.dependencies[parsed.name] === "latest") continue;
+			manifest.dependencies[parsed.name] = "latest";
+			changed = true;
+		}
+		if (changed) writeFileSync(packageJsonPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf-8");
 	}
 
 	/**
