@@ -38,6 +38,22 @@ function writePackage(dir, manifest, files) {
 
 export async function runStartupScenarios(ctx) {
 	const { run, startup, root, receipt, save, bundleLine, assertFastBundle } = ctx;
+	const nodeDistribution = ctx.nodeDistribution === true;
+	ctx.nodeDistribution = ctx.nodeDistribution;
+	// Node distribution: extensions load through jiti with a prewarmed on-disk transform cache.
+	ctx.preparedLine = (lines) => ctx.nodeDistribution
+		? lines.find((line) => line.choice === "jiti" && line.builds === 0 && line.fallbacks === 0)
+		: lines.find((line) => line.choice === "bundle");
+	ctx.warmLine = (line) => ctx.nodeDistribution ? Boolean(line && line.choice === "jiti" && line.jitiTransforms === 0 && line.fallbacks === 0) : Boolean(line?.hit);
+	ctx.preparedArtifacts = (lines) => {
+		if (!ctx.nodeDistribution) return [lines.find((line) => line.choice === "bundle")?.actual];
+		const dir = join(ctx.env.PI_CODING_AGENT_DIR, "cache", "extensions");
+		const files = [];
+		const walk = (d) => { if (!existsSync(d)) return; for (const name of readdirSync(d)) { const f = join(d, name); if (statSync(f).isDirectory()) walk(f); else files.push(f); } };
+		walk(dir);
+		return files.sort();
+	};
+	ctx.artifactStamp = (files) => files.map((f) => f + ":" + statSync(f).mtimeMs).join("|");
 	const registry = await startRegistry(root);
 	const git = await startGit(root, registry.base);
 	try {
@@ -194,7 +210,7 @@ async function scenarioE1(ctx, registry, git) {
 	const firstLines = first.marker.split("\n");
 	if (!firstLines.includes("v1")) throw new Error(`e1 first marker ${JSON.stringify(first.marker)} ${first.result.stderr}`);
 	if (firstLines.includes("v2")) throw new Error("e1 first run saw v2");
-	const firstBundle = first.lines.find((line) => line.choice === "bundle");
+	const firstBundle = ctx.preparedLine(first.lines);
 	if (!firstBundle || firstBundle.builds !== 0) throw new Error(`e1 first start rebuilt ${JSON.stringify(firstBundle)}`);
 	registry.setLatestDep("1.1.0");
 	run("e1-npm-update", ["update", "--extensions"], online);
@@ -202,12 +218,13 @@ async function scenarioE1(ctx, registry, git) {
 	const secondLines = second.marker.split("\n");
 	if (!secondLines.includes("v2")) throw new Error(`e1 update marker ${JSON.stringify(second.marker)}`);
 	if (secondLines.includes("v1")) throw new Error("e1 update still ran v1");
-	const secondBundle = second.lines.find((line) => line.choice === "bundle");
+	const secondBundle = ctx.preparedLine(second.lines);
 	if (!secondBundle || secondBundle.builds !== 0) throw new Error(`e1 post-update rebuilt ${JSON.stringify(secondBundle)}`);
-	const artifact = secondBundle.actual;
-	const before = statSync(artifact).mtimeMs;
+	const artifact = ctx.nodeDistribution ? ctx.preparedArtifacts(second.lines) : secondBundle.actual;
+	if (ctx.nodeDistribution && artifact.length === 0) throw new Error("e1 Node distribution has no prewarmed jiti cache");
+	const before = ctx.nodeDistribution ? ctx.artifactStamp(artifact) : statSync(artifact).mtimeMs;
 	run("e1-npm-noop", ["update", "--extensions"], online);
-	if (statSync(artifact).mtimeMs !== before) throw new Error("unchanged update rebuilt the bundle");
+	if ((ctx.nodeDistribution ? ctx.artifactStamp(ctx.preparedArtifacts(second.lines)) : statSync(artifact).mtimeMs) !== before) throw new Error("unchanged update rebuilt the bundle");
 	const selfUpdateDir = join(root, "self-update");
 	mkdirSync(selfUpdateDir, { recursive: true });
 	const selfUpdateEntry = join(selfUpdateDir, basename(entry));
@@ -232,7 +249,7 @@ async function scenarioE1(ctx, registry, git) {
 		);
 	}
 	receipt.e1SelfUpdate = { entryHashBefore, entryHashAfter, selfHashBefore, selfHashAfter, updated };
-	if (statSync(artifact).mtimeMs !== before) throw new Error("bare pi update rebuilt an extension");
+	if ((ctx.nodeDistribution ? ctx.artifactStamp(ctx.preparedArtifacts(second.lines)) : statSync(artifact).mtimeMs) !== before) throw new Error("bare pi update rebuilt an extension");
 
 	run("e1-git-install", ["install", git.source], online);
 	const gitFirst = startup("e1-git-first", [], {}, { managed: true });
@@ -259,7 +276,7 @@ export default function () { return "tool"; }
 	const second = startup("e3-file-2", ["--extension", join(dir, "tool.ts")], { TMPDIR: join(root, "tmp-e3") });
 	if (first.marker !== "tool\n" || second.marker !== "tool\n") throw new Error(`e3 file markers ${first.marker} ${second.marker}`);
 	const secondLine = second.lines[0];
-	if (!secondLine?.hit) throw new Error(`e3 second process missed ${JSON.stringify(secondLine)}`);
+	if (!ctx.warmLine(secondLine)) throw new Error(`e3 second process missed ${JSON.stringify(secondLine)}`);
 	if (readFileSync(join(dir, "tool.ts"), "utf8") !== tool) throw new Error("e3 rewrote the source");
 	const settingsAfter = existsSync(join(root, "agent", "settings.json")) ? readFileSync(join(root, "agent", "settings.json"), "utf8") : "";
 	if (settingsAfter !== settingsBefore) throw new Error("e3 changed settings");
@@ -279,7 +296,7 @@ export default function () { return "tool"; }
 	const online = { env: registryEnv(registry.base), unset: ["PI_OFFLINE"] };
 	run("e3-temp-npm", ["--no-extensions", "-e", "npm:startup-ext"], { ...online, allowFailure: true });
 	const tempNpm = startup("e3-temp-npm-2", ["-e", "npm:startup-ext"], registryEnv(registry.base));
-	if (!tempNpm.lines.some((line) => line.hit)) throw new Error("e3 temp npm missed");
+	if (!tempNpm.lines.some((line) => ctx.warmLine(line))) throw new Error("e3 temp npm missed");
 	run("e3-temp-git", ["--no-extensions", "-e", git.source], { ...online, allowFailure: true });
 	const tempGit = startup("e3-temp-git-2", ["-e", git.source], registryEnv(registry.base));
 	if (!tempGit.marker.includes("git:")) throw new Error(`e3 temp git ${tempGit.marker} ${tempGit.result.stderr}`);
@@ -338,7 +355,7 @@ async function scenarioE5(ctx) {
 	const interruptedAt = Date.now();
 	const interrupted = startup("e5-interrupted", ["-e", file]);
 	if (Date.now() - interruptedAt > 4000) throw new Error("a reader waited on an interrupted publish lock");
-	if (interrupted.marker !== "ok\n" || !interrupted.lines.some((line) => line.hit)) {
+	if (interrupted.marker !== "ok\n" || !interrupted.lines.some((line) => ctx.warmLine(line))) {
 		throw new Error(`e5 interrupted publish ${interrupted.marker} ${JSON.stringify(interrupted.lines[0])}`);
 	}
 	rmSync(staleLock, { recursive: true, force: true });
@@ -352,7 +369,7 @@ async function scenarioE5(ctx) {
 	const forced = startup("e5-forced", ["-e", file], { PI_EXTENSION_LOADER: "jiti" });
 	if (forced.lines.some((line) => line.choice === "bundle" && line.hit)) throw new Error("explicit jiti took the bundle fast path");
 	const restored = startup("e5-restored", ["-e", file]);
-	if (!restored.lines.some((line) => line.hit)) throw new Error("e5 did not restore the fast path");
+	if (!restored.lines.some((line) => ctx.warmLine(line))) throw new Error("e5 did not restore the fast path");
 	writeFileSync(join(dir, "race.ts"), 'import { appendFileSync } from "node:fs";\nif (process.env.PI_E2E_MARKER) appendFileSync(process.env.PI_E2E_MARKER, "race\\n");\nexport default function () {}\n');
 	const raced = await Promise.all([
 		startConcurrent(ctx, "e5-race-a", ["-e", join(dir, "race.ts")]),
@@ -392,6 +409,7 @@ function findEntry(cache) {
 }
 
 async function scenarioE6(ctx) {
+	if (ctx.nodeDistribution) return scenarioE6Node(ctx);
 	const { run, startup, root, receipt, entry } = ctx;
 	const version = run("e6-version", ["--version"], { unset: ["PI_STARTUP_BENCHMARK"] });
 	const bytecode = run("e6-bytecode", ["--version"], {
@@ -455,6 +473,51 @@ export default function (pi) {
 	if (afterSecond < afterFirst) throw new Error("transpile cache shrank unexpectedly");
 }
 
+// Node distribution counterpart of e6: V8 compile cache instead of Bun bytecode disk cache,
+// and jiti's on-disk transform cache instead of Bun's runtime transpiler cache. bun:jsc JIT
+// counters have no Node equivalent and are not asserted here.
+async function scenarioE6Node(ctx) {
+	const { run, startup, root, receipt, entry } = ctx;
+	const version = run("e6-version", ["--version"], { unset: ["PI_STARTUP_BENCHMARK"] });
+	run("e6-list-models", ["--list-models"], { unset: ["PI_STARTUP_BENCHMARK"] });
+	const v8Root = join(root, "agent", "cache", "node");
+	const v8Files = spawnSync("find", [v8Root, "-type", "f", "-path", "*/v8/*"], { encoding: "utf8" }).stdout.trim().split("\n").filter(Boolean);
+	const readyFiles = spawnSync("find", [v8Root, "-type", "f", "-name", "ready"], { encoding: "utf8" }).stdout.trim().split("\n").filter(Boolean);
+	const cachePath = join(root, "agent", "cache", "extensions");
+	const big = join(root, "big.ts");
+	writeFileSync(big, "export const blob = " + JSON.stringify("x".repeat(8000)) + ";\nexport default function () { return blob.length; }\n");
+	startup("e6-transpile-1", ["-e", big], {}, { allowEmpty: true });
+	const listCache = () => spawnSync("find", [cachePath, "-type", "f"], { encoding: "utf8" }).stdout.trim().split("\n").filter(Boolean).sort();
+	const firstFiles = listCache();
+	const firstStamp = ctx.artifactStamp(firstFiles);
+	startup("e6-transpile-2", ["-e", big]);
+	const second = startup("e6-transpile-3", ["-e", big]);
+	const secondFiles = listCache();
+	const commandFile = join(root, "e6-command.mark");
+	const mark = join(root, "mark.ts");
+	writeFileSync(mark, 'import { appendFileSync } from "node:fs";\nconst file = process.env.PI_E2E_COMMAND_FILE;\nif (file) appendFileSync(file, "B\\n");\nexport default function (pi) {\n  pi.registerCommand("mark", { description: "mark", handler: () => { if (file) appendFileSync(file, "mark\\n"); } });\n}\n');
+	const pty = await runPty(ctx, ["--no-extensions", "--no-process-ownership", "--offline", "-e", mark], {
+		PI_E2E_MARKER: commandFile,
+		PI_E2E_COMMAND_FILE: commandFile,
+		PI_E2E_READY: "B",
+		PI_E2E_DONE: "mark",
+		PI_E2E_COMMAND: "/mark",
+	});
+	if (pty.firstFrameMs == null || pty.echoMs == null) throw new Error("e6 pty " + JSON.stringify(pty));
+	receipt.e6 = {
+		runtime: "node",
+		version: (version.stdout ?? "").trim(),
+		v8CompileCache: { files: v8Files.length, ready: readyFiles.length },
+		jitiCacheFiles: { afterFirst: firstFiles.length, afterSecond: secondFiles.length },
+		secondLoad: second.lines,
+		pty,
+	};
+	if (v8Files.length === 0 || readyFiles.length === 0) throw new Error("e6 Node V8 compile cache was not written");
+	if (firstFiles.length === 0) throw new Error("e6 Node jiti transform cache was not written");
+	if (ctx.artifactStamp(secondFiles) !== firstStamp) throw new Error("e6 Node jiti transform cache was rewritten on a warm load");
+	if (!second.lines.some((line) => ctx.warmLine(line))) throw new Error("e6 Node warm load transformed again: " + JSON.stringify(second.lines));
+}
+
 async function scenarioE7Ratio(ctx) {
 	const { startup, root, receipt } = ctx;
 	const pkg = join(root, "e7tree", "pkg");
@@ -491,7 +554,8 @@ async function scenarioE7Ratio(ctx) {
 async function runPty(ctx, args, extra) {
 	const { entry, root } = ctx;
 	const script = new URL("./e2e-extension-startup-pty.mjs", import.meta.url);
-	const bun = process.env.PI_E2E_BUN || entry;
+	// The PTY harness needs a Bun runtime; the Node distribution executable cannot run it as `bun`, so use a host Bun for the harness only.
+	const bun = process.env.PI_E2E_BUN || (ctx.nodeDistribution ? "bun" : entry);
 	const result = spawnSync(bun, [script.pathname, entry, ...args], {
 		cwd: root,
 		env: {
