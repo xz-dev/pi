@@ -51,7 +51,7 @@ process.exit(3);
     const output = join(temporary, "output");
     const result = spawnSync("bash", ["scripts/build-binaries.sh", "--skip-install", "--skip-build", "--platform", "linux-x64-gnu-modern", "--without-x11", "--out", output], {
       cwd: temporary,
-      env: { ...process.env, PATH: `${temporary}${delimiter}${process.env.PATH}` },
+      env: { ...process.env, PI_BUILD_RUNTIME: "bun", PATH: `${temporary}${delimiter}${process.env.PATH}` },
       encoding: "utf8",
     });
     assert.equal(result.status, 3);
@@ -104,7 +104,7 @@ fs.writeFileSync(args[args.indexOf("--outfile") + 1], JSON.stringify(files.map(f
       if (withoutX11) args.push("--without-x11");
       const result = spawnSync("bash", args, {
         cwd: temporary,
-        env: { ...process.env, PATH: `${temporary}${delimiter}${process.env.PATH}` },
+        env: { ...process.env, PI_BUILD_RUNTIME: "bun", PATH: `${temporary}${delimiter}${process.env.PATH}` },
         encoding: "utf8",
       });
       assert.equal(result.status, 0, `${target} withoutX11=${withoutX11}: ${result.stderr}`);

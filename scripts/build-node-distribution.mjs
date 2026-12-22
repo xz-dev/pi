@@ -76,7 +76,7 @@ try {
 		"native/procward/host",
 	])
 		cpSync(join(source, file), join(app, file), { recursive: true });
-	for (const name of ["jiti", "@silvia-odwyer/photon-node"]) {
+	for (const name of ["jiti", "@silvia-odwyer/photon-node", "quickjs-wasi"]) {
 		cpSync(resolve("node_modules", name), join(app, "node_modules", name), { recursive: true, dereference: true });
 	}
 	const digest = createHash("sha256");
