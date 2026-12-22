@@ -2,6 +2,15 @@
 
 Complete reference for every patch branch integrated into this fork, grouped by topic. Each entry lists its use case, limits, and patch branch. For a short highlight list see the [README](../README.md#downstream-changes). For branch ownership and rebuild rules see [MAINTAIN.md](../MAINTAIN.md).
 
+## Official Node.js distribution and single-file launcher
+
+- Ships an isolated private Node.js runtime (v26.15.1) built independently and reused long-term across Pi releases, rather than rebuilding Node per Pi version.
+- Uses official `nodejs.org` builds for all supported official platforms (Linux glibc/musl x64, Linux glibc arm64, macOS x64/arm64, Windows x64/arm64) and source builds from the official Node.js tarball for `linux-arm64-musl`, `freebsd-x64`, and `freebsd-arm64`.
+- Single-file launcher (`pi-<target>.zip`, schema 7 `packaging: "binary"`) verifies and caches `runtime/<sha256>/` and `app/<sha256>/` separately in the user's platform data directory, preserving signed upgrade and rollback compatibility with `xz-v1.10.0-xz.520.1.ga499f530`.
+- Isolates host and extension processes from ambient `NODE_OPTIONS`, `NODE_PATH`, `NODE_COMPILE_CACHE`, and system Node toolchains by default, while keeping `extensionNodeToolchain: "system"` and ordinary Agent Shell environment restoration working.
+- Precompiles extensions during startup auto-install, installation, updates, and dependency changes, and folds TUI tool previews by wrapped visual rows (`patch/collapse-expanded-input`).
+- Licensed under `AGPL-3.0-only` for this downstream fork, retaining upstream MIT/BSD notices.
+
 ## Distribution and self-update
 
 The single-executable bundle, update verification, and packaging fixes. See the
