@@ -21,4 +21,4 @@
 
 - [x] 4.1 跑定向测试：509 组合树上 `sdk-process-ownership` 43、`host-tool-ownership` 协议 peer 5 / 真实 helper 4、`owned-exec` 34、`owned-bash-tool` 1|8 skipped、`process-registry` 6、`process-tools` 4。
 - [x] 4.2 509 组合树上 `npm run check` 退出 0（biome 修复后）。
-- [ ] 4.3 验证 `--no-process-ownership` / `PI_NO_PROCESS_OWNERSHIP=1` 关闭时零包装行为。
+- [x] 4.3 验证 `--no-process-ownership` / `PI_NO_PROCESS_OWNERSHIP=1` 关闭时零包装行为。2026-12-22 在本地重建 30a7648e65 上：`sdk-process-ownership.test.ts` 与 `host-tool-ownership.test.ts` 共 39 passed、6 skipped（跳过的是需 `PI_HOST_OWNERSHIP_REAL_HELPER` 的真实 helper 套件）；以真实 procward 运行真实 helper 套件 6 passed、10 skipped（跳过的是协议 peer 套件）。关闭时不注册 process_* 工具，bash、user_bash 与 pi.exec 直接执行，`--no-process-ownership` 不向子进程传递 `PI_NO_PROCESS_OWNERSHIP`。
