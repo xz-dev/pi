@@ -16,21 +16,32 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { enableCompileCache } from "node:module";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { cachedDataVersionTag } from "node:v8";
 import { applyAgentDirArg } from "./dist/cli/agent-dir-arg.js";
 import { getAgentDir } from "./dist/config.js";
-import { isolatePrivateNode, privateNodeOptions } from "./dist/core/private-node-env.js";
+import { isolatePrivateNode, privateNodeOptions, privateNodeRuntimeDirKey } from "./dist/core/private-node-env.js";
 
 const app = resolve(import.meta.dirname, "../..");
 const cli = join(app, "dist/bundle/cli.js");
-const privateBin = join(app, "../runtime/bin");
+const runtimeEnv = process.env[privateNodeRuntimeDirKey]?.trim();
+const privateRuntime = runtimeEnv && isAbsolute(runtimeEnv) ? resolve(runtimeEnv) : resolve(app, "../runtime");
+const privateBin = process.platform === "win32" ? privateRuntime : join(privateRuntime, "bin");
 isolatePrivateNode(privateBin);
-// The official npm, npx and Corepack commands are symlinks into this runtime, never to a host install.
-for (const tool of ["npm", "npx", "corepack"]) {
-	if (!realpathSync(join(privateBin, tool)).startsWith(join(privateBin, "../lib/node_modules/"))) {
-		throw new Error(`pi: private ${tool} points outside the bundled runtime`);
+if (process.platform === "win32") {
+	for (const tool of ["npm.cmd", "npx.cmd", "corepack.cmd"]) {
+		if (!lstatSync(join(privateBin, tool)).isFile()) {
+			throw new Error(`pi: missing private ${tool} in bundled runtime`);
+		}
+	}
+} else {
+	// The official npm, npx and Corepack commands are symlinks into this runtime, never to a host install.
+	const runtimeModules = `${realpathSync(join(privateRuntime, "lib/node_modules"))}/`;
+	for (const tool of ["npm", "npx", "corepack"]) {
+		if (!realpathSync(join(privateBin, tool)).startsWith(runtimeModules)) {
+			throw new Error(`pi: private ${tool} points outside the bundled runtime`);
+		}
 	}
 }
 const profile = applyAgentDirArg(process.argv.slice(2));
@@ -118,7 +129,14 @@ async function prepare() {
 				timeout: 30000,
 				env: {
 					HOME: home,
-					PATH: "/usr/bin:/bin",
+					...(process.platform === "win32"
+						? {
+								USERPROFILE: home,
+								SYSTEMROOT: process.env.SYSTEMROOT ?? "C:\\Windows",
+								WINDIR: process.env.WINDIR ?? "C:\\Windows",
+								COMSPEC: process.env.COMSPEC ?? "C:\\Windows\\System32\\cmd.exe",
+							}
+						: { PATH: "/usr/bin:/bin" }),
 					PI_CODING_AGENT_DIR: join(home, "agent"),
 					PI_SKIP_VERSION_CHECK: "1",
 					PI_OFFLINE: "1",
@@ -172,7 +190,7 @@ async function cleanCaches() {
 	for (const { name } of directories(root)) {
 		const staging = /^\.prepare-(.+)-[a-zA-Z0-9]{6}$/.exec(name);
 		const id = staging ? staging[1] : name.replace(/\.lock$/, "");
-		if (!/^\d+\.\d+\.\d+[\w.-]*-[0-9a-f]{16}-linux-x64-v[\d.]+-\d+$/.test(id)) continue;
+		if (!new RegExp(`^\\d+\\.\\d+\\.\\d+[\\w.-]*-[0-9a-f]{16}-${process.platform}-${process.arch}-v[\\d.]+-\\d+$`).test(id)) continue;
 		if (!stagesByKey.has(id)) stagesByKey.set(id, []);
 		if (staging) stagesByKey.get(id).push(join(root, name));
 	}
