@@ -119,9 +119,20 @@ try {
 	const tuiEnv = { ...env, PI_XZ_TUI_PASTE_PROBE: "1", PI_XZ_TUI_DIAGNOSTICS: tuiEvidencePath, ...(target.os === "windows" ? { PI_STARTUP_BENCHMARK: "1" } : {}) };
 	const coldVersion = run("cold-version", executable, ["--version"], { env, maxMs: SMOKE_LIMITS.coldVersionMs });
 	if (coldVersion.stdout.trim() !== expectedVersion) throw new Error(`cold version mismatch: ${coldVersion.stdout.trim()}`);
-	const bytecode = run("bytecode", executable, ["--version"], { env: { ...env, BUN_JSC_verboseDiskCache: "1" }, maxMs: SMOKE_LIMITS.versionMs });
+	const bytecode = run("bytecode", executable, ["--version"], {
+		env: { ...env, NODE_OPTIONS: "--require /nonexistent/pi-isolation-probe.cjs", BUN_JSC_verboseDiskCache: "1" },
+		maxMs: SMOKE_LIMITS.versionMs,
+	});
 	if (bytecode.stdout.trim() !== expectedVersion) throw new Error(`bytecode version mismatch: ${bytecode.stdout.trim()}`);
-	if (!bytecode.stderr.includes("[Disk Cache] Cache hit for sourceCode")) throw new Error("executable did not load its entrypoint from embedded bytecode");
+	const nodeCacheRoot = join(env.PI_CODING_AGENT_DIR, "cache", "node");
+	const hasV8CompileCache =
+		existsSync(nodeCacheRoot) &&
+		readdirSync(nodeCacheRoot, { withFileTypes: true }).some(
+			(e) => e.isDirectory() && existsSync(join(nodeCacheRoot, e.name, "ready")) && existsSync(join(nodeCacheRoot, e.name, "v8")),
+		);
+	if (!hasV8CompileCache && !bytecode.stderr.includes("[Disk Cache] Cache hit for sourceCode")) {
+		throw new Error("executable did not populate V8 compile cache or load embedded bytecode");
+	}
 	const version = run("version", executable, ["--version"], { env, maxMs: SMOKE_LIMITS.versionMs });
 	if (version.stdout.trim() !== expectedVersion) throw new Error(`version mismatch: ${version.stdout.trim()}`);
 	const help = run("help", executable, ["--help"], { env, maxMs: SMOKE_LIMITS.helpMs });
@@ -200,8 +211,23 @@ try {
 	// After the interactive session's paste probe, the tmpdir resource cache
 	// must hold the materialized native helper tree. (On Linux the helper only
 	// materializes when a display is present; CI provides Xvfb.)
-	const cacheRoot = join(isolatedTmp, `pi-resources-${userInfo().uid}`);
-	const materializedNative = join(cacheRoot, targetId, expectedVersion, "native");
+	const bunCacheRoot = join(isolatedTmp, `pi-resources-${userInfo().uid}`);
+	const bunMaterializedNative = join(bunCacheRoot, targetId, expectedVersion, "native");
+	const nodeDistRoot =
+		target.os === "windows"
+			? join(env.USERPROFILE, "AppData", "Local", "pi", "node-distribution")
+			: target.os === "darwin"
+				? join(env.HOME, "Library", "Application Support", "pi", "node-distribution")
+				: join(env.HOME, ".local", "share", "pi", "node-distribution");
+	const nodeAppParent = join(nodeDistRoot, "app");
+	const nodeAppDir = existsSync(nodeAppParent)
+		? readdirSync(nodeAppParent, { withFileTypes: true })
+				.filter((e) => e.isDirectory() && /^[0-9a-f]{64}$/.test(e.name))
+				.map((e) => join(nodeAppParent, e.name))
+				.find((dir) => existsSync(join(dir, "native")))
+		: undefined;
+	const cacheRoot = nodeAppDir ? nodeDistRoot : bunCacheRoot;
+	const materializedNative = nodeAppDir ? join(nodeAppDir, "native") : bunMaterializedNative;
 	let helperPath;
 	{
 		const stack = existsSync(materializedNative) ? [materializedNative] : [];
