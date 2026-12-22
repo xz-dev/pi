@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { getAgentDir } from "../../config.ts";
+import { getAgentDir, isBundledNode } from "../../config.ts";
 import { canonicalizePath } from "../../utils/paths.ts";
 import { readPiManifest } from "../pi-manifest.ts";
 import { extensionStartupTotals, takeExtensionStartupDelta } from "./extension-startup-diagnostics.ts";
@@ -423,9 +423,10 @@ async function decideEntry(
 ): Promise<ExtensionLoadPlanEntry> {
 	const canonical = canonicalizePath(filename);
 	const existing = readStartupDecision(canonical);
-	if (existing && verifyStartupDecision(existing).ok) return planEntryFromDecision(root, existing);
+	// Node's decision records the loader, not the presence of jiti's per-file cache. Recheck it only at preparation.
+	if (!isBundledNode && existing && verifyStartupDecision(existing).ok) return planEntryFromDecision(root, existing);
 	const boundaries = localImportBoundaries(filename);
-	const block = extensionBundleBlock(filename);
+	const block = isBundledNode ? "Node extension cache" : extensionBundleBlock(filename);
 	const baseGeneration = existing?.generation ?? 0;
 	const privateRoot = join(getAgentDir(), "extension-startup", `v${2}`, "artifacts");
 	const outputRoot = options?.packagePlan === "skip" ? privateRoot : root;
@@ -525,6 +526,8 @@ export async function prepareInstalledExtension(
 	} catch {
 		return { version: 1, entries: [] };
 	}
+	// Never overwrite or retire an adjacent Bun installation's package plan from Node.
+	if (isBundledNode) options = { ...options, packagePlan: "skip" };
 	const previous = options?.packagePlan === "skip" ? undefined : readExtensionLoadPlan(root);
 	try {
 		const entries = options?.entries ?? extensionEntries(root);
