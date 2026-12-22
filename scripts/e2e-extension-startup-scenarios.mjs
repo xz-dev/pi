@@ -55,7 +55,7 @@ export async function runStartupScenarios(ctx) {
 	save();
 }
 
-async function startRegistry(root) {
+export async function startRegistry(root) {
 	const packs = {};
 	const ext = `import { value } from "startup-dep";
 import { appendFileSync } from "node:fs";
