@@ -28,6 +28,8 @@ import {
 	fetchVerifiedAsset,
 	nodeRuntimeForTarget,
 } from "./lib/node-runtimes.mjs";
+import { assembleFreebsdRuntime } from "./lib/freebsd-pkg-runtime.mjs";
+import { makeMuslRuntimePortable } from "./lib/musl-portable-runtime.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MAGIC = Buffer.from("PINODE01", "ascii");
@@ -293,19 +295,25 @@ function buildFooter({ runtimeOffset, runtimeLen, runtimeSha256, appOffset, appL
 	return footer;
 }
 
+async function fetchbsdSkip(skip, runtimeSpec, cacheDir) {
+	if (skip) return undefined;
+	return fetchVerifiedAsset({
+		file: runtimeSpec.file,
+		url: runtimeSpec.url,
+		sha256: runtimeSpec.sha256,
+		cacheDir,
+	});
+}
+
 async function main() {
 	const args = parseArgs(process.argv.slice(2));
 	const target = bunTarget(args.target);
 	const runtimeSpec = nodeRuntimeForTarget(target.id);
 	const isWindows = target.os === "windows";
 
+	const freebsdPkg = target.os === "freebsd";
 	const [runtimeAsset, corepackAsset] = await Promise.all([
-		fetchVerifiedAsset({
-			file: runtimeSpec.file,
-			url: runtimeSpec.url,
-			sha256: runtimeSpec.sha256,
-			cacheDir: args.cacheDir,
-		}),
+		fetchbsdSkip(freebsdPkg, runtimeSpec, args.cacheDir),
 		fetchVerifiedAsset({
 			file: COREPACK_ARCHIVE,
 			url: COREPACK_URL,
@@ -321,7 +329,15 @@ async function main() {
 	try {
 		const runtimeDir = join(work, "runtime");
 		const appDir = join(work, "app");
-		extractNodeRuntime(runtimeSpec, runtimeAsset.bytes, corepackAsset.bytes, runtimeDir, isWindows);
+		if (freebsdPkg) {
+			const assembled = await assembleFreebsdRuntime(target.id, runtimeDir, args.cacheDir);
+			console.log(`Assembled FreeBSD ${target.id} runtime from pkg node26 ${assembled.nodeVersion} with ${assembled.libraries.length} bundled libraries`);
+		} else {
+			extractNodeRuntime(runtimeSpec, runtimeAsset.bytes, corepackAsset.bytes, runtimeDir, isWindows);
+		}
+		if (target.libc === "musl") {
+			await makeMuslRuntimePortable(target.arch, runtimeDir, args.cacheDir);
+		}
 		stageAppTree(target, appDir, {
 			muslClipboardDir: args.muslClipboardDir,
 			withoutX11: args.withoutX11,
