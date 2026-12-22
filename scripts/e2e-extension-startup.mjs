@@ -8,6 +8,7 @@ import {
 	existsSync,
 	statSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
@@ -135,6 +136,15 @@ function bundleLine(lines) {
 	return line;
 }
 
+function bundleLineOrNode(lines) {
+	return nodeDistribution ? lines : bundleLine(lines);
+}
+
+function assertWarm(line, label) {
+	if (nodeDistribution) return assertWarmNode(line, label);
+	return assertFastBundle(line, label);
+}
+
 function assertFastBundle(line, label) {
 	assert.equal(line.hit, true, label);
 	assert.equal(line.compatParses, 0, `${label} reparsed`);
@@ -144,22 +154,59 @@ function assertFastBundle(line, label) {
 }
 
 if (process.env.E2E_ONLY === "scenarios") {
-	await runStartupScenarios({ run, startup, root, receipt, save, entry, env, bundleLine, assertFastBundle });
+	await runStartupScenarios({ run, startup, root, receipt, save, entry, env, bundleLine, assertFastBundle, nodeDistribution });
 	receipt.complete = true;
 	save();
 	console.log("extension startup scenarios ok");
 	process.exit(0);
 }
 
+const nodeDistribution = (() => {
+	const bytes = readFileSync(entry);
+	return bytes.length >= 104 && bytes.subarray(bytes.length - 104, bytes.length - 96).toString("latin1") === "PINODE01";
+})();
+// The Node distribution does not bundle extensions. It prewarms jiti's on-disk transform cache
+// and records decisions under the agent directory instead of writing .pi-extension-load.json
+// into the package. A warm Node load is a jiti load with no new transforms and no fallback.
+function nodeDecisions() {
+	const dir = join(env.PI_CODING_AGENT_DIR, "extension-startup", "v2", "entries");
+	if (!existsSync(dir)) return [];
+	return readdirSync(dir).map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")));
+}
+function assertNodePlan(root, entries) {
+	assert.equal(existsSync(join(root, ".pi-extension-load.json")), false, "Node distribution wrote a package load plan");
+	assert.equal(existsSync(join(root, ".pi-bundles")), false, "Node distribution wrote package bundles");
+	const decisions = nodeDecisions();
+	for (const name of entries) {
+		const decision = decisions.find((item) => item.entry === join(root, name));
+		assert.ok(decision, "no Node startup decision for " + join(root, name));
+		assert.equal(decision.choice, "jiti", name);
+		assert.ok(decision.prewarm && decision.prewarm.files >= 1 && !decision.prewarm.error, "install did not prewarm " + name + ": " + JSON.stringify(decision.prewarm));
+	}
+}
+function assertWarmNode(lines, label) {
+	assert.ok(lines.length > 0, label + " produced no load records");
+	for (const line of lines) {
+		assert.equal(line.choice, "jiti", label);
+		assert.equal(line.planned, "jiti", label);
+		// A dynamic import made while an earlier extension loads is counted in the next
+		// entry's delta, so per-entry transform counts are recorded rather than required to be 0.
+		assert.equal(line.builds, 0, label + " built");
+		assert.equal(line.fallbacks, 0, label + " fell back");
+	}
+}
 const mix = join(root, "mix");
 writeMix(mix);
 const installMarker = join(root, "install-mix.mark");
 run("install-mix", ["install", mix], { env: { PI_E2E_MARKER: installMarker } });
+if (nodeDistribution) assertNodePlan(mix, ["a.ts", "b.ts"]);
+else {
 assert.equal(existsSync(join(mix, ".pi-extension-load.json")), true);
-assert.equal(existsSync(installMarker), false, "install evaluated an extension");
 const plan = JSON.parse(readFileSync(join(mix, ".pi-extension-load.json"), "utf8"));
 assert.equal(plan.entries.find((item) => item.entry === "a.ts").choice, "jiti");
 assert.equal(plan.entries.find((item) => item.entry === "b.ts").choice, "bundle");
+}
+assert.equal(existsSync(installMarker), false, "install evaluated an extension");
 
 const orders = [
 	["ab", [join(mix, "a.ts"), join(mix, "b.ts")], "A\nB\n"],
@@ -169,12 +216,12 @@ const orders = [
 for (const [name, paths, expected] of orders) {
 	const sample = startup(name, paths.flatMap((path) => ["-e", path]));
 	assert.equal(sample.marker, expected, name);
-	if (name !== "ab") assertFastBundle(bundleLine(sample.lines), name);
-	else assertFastBundle(bundleLine(sample.lines), name);
+	if (name !== "ab") assertWarm(bundleLineOrNode(sample.lines), name);
+	else assertWarm(bundleLineOrNode(sample.lines), name);
 }
 mkdirSync(join(root, "tmp-other"), { recursive: true });
 const abAgain = startup("ab-hot", ["-e", join(mix, "a.ts"), "-e", join(mix, "b.ts")], { TMPDIR: join(root, "tmp-other") });
-assertFastBundle(bundleLine(abAgain.lines), "tmpdir");
+assertWarm(bundleLineOrNode(abAgain.lines), "tmpdir");
 
 if (suite === "full") {
 	const samples = { ab: [], ba: [] };
@@ -183,7 +230,7 @@ if (suite === "full") {
 			const paths = name === "ab" ? [join(mix, "a.ts"), join(mix, "b.ts")] : [join(mix, "b.ts"), join(mix, "a.ts")];
 			const started = Date.now();
 			const sample = startup(`ratio-${name}-${i}`, paths.flatMap((path) => ["-e", path]));
-			assertFastBundle(bundleLine(sample.lines), `ratio-${name}-${i}`);
+			assertWarm(bundleLineOrNode(sample.lines), `ratio-${name}-${i}`);
 			samples[name].push(Date.now() - started);
 		}
 	}
@@ -223,7 +270,7 @@ if (suite === "full") {
 	assert.match(edited.marker, /v2:two/);
 	receipt.e7 = { emptyBytes, fatBytes, fatEnums };
 	save();
-	await runStartupScenarios({ run, startup, root, receipt, save, entry, env, bundleLine, assertFastBundle });
+	await runStartupScenarios({ run, startup, root, receipt, save, entry, env, bundleLine, assertFastBundle, nodeDistribution });
 }
 
 receipt.complete = true;
