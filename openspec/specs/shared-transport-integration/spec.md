@@ -1,8 +1,10 @@
+# shared-transport-integration Specification
+
 ## Purpose
 
 让 Pi 内置供应商直接消费独立维护的传输包，在不安装插件时获得与扩展一致的压缩策略和环境代理，同时保持既有公共导出、自定义发送与浏览器行为。
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: 内置供应商消费共享传输包
 
@@ -39,3 +41,7 @@ Responses WebSocket MUST 按 `ws:`/`wss:` 目标及 `WS_PROXY`/`WSS_PROXY`/`HTTP
 ### Requirement: 浏览器行为保持
 
 浏览器构建 MUST 继续不启用压缩与代理，且仍可从公开入口导入相同的函数集合。浏览器 smoke 构建 MUST 通过。
+
+#### Scenario: 浏览器构建保持原有行为
+- **WHEN** 以浏览器目标构建传输包，并从公开入口导入
+- **THEN** 压缩与代理均不启用，公开入口导出的函数集合与原有相同，浏览器 smoke 构建通过
