@@ -758,15 +758,15 @@ async function loadWithJiti(
 	const mergeVirtualModules = (base: Record<string, unknown> | undefined) => ({
 		virtualModules: { ...base, ...fallbackLoader.virtualModule },
 	});
-	// The cache key does not include Babel plugins. The Bun loader and prewarm share one directory
-	// and the same transform, so a hit is the rewritten source. Node keeps the cache off.
-	const transformOptions = emulateReleaseBunLoader
-		? {
-				transformOptions: fallbackLoader.transformOptions,
-				fsCache: extensionJitiFsCacheDir(),
-				interopDefault: true as const,
-			}
-		: { transformOptions: fallbackLoader.transformOptions, fsCache: false as const };
+	// jiti's key omits Babel plugins. Only share with the matching runtime's prewarm transform.
+	const transformOptions =
+		emulateReleaseBunLoader || isBundledNode
+			? {
+					transformOptions: fallbackLoader.transformOptions,
+					fsCache: extensionJitiFsCacheDir(),
+					interopDefault: true as const,
+				}
+			: { transformOptions: fallbackLoader.transformOptions, fsCache: false as const };
 	// Compiled binaries and the bundled Node distribution use embedded modules.
 	// Source TypeScript reuses host modules and root tsconfig paths. Unbundled
 	// Node builds use dist aliases and do not need the bundled virtual modules.
@@ -912,12 +912,13 @@ async function loadExtensionModule(
 	const canonicalExtensionPath = canonicalizePath(extensionPath);
 	const kind = extensionLoaderKind();
 	if (kind === "bun-native") return loadWithBunNative(canonicalExtensionPath, cacheToken, owner);
-	if (kind === "jiti") {
+	// Node consumes the same jiti transforms as install. A cache miss is compiled on demand.
+	if (kind === "jiti" || isBundledNode) {
 		const factory = await loadWithJiti(canonicalExtensionPath, cacheToken, owner);
 		noteExtensionLoad({
 			choice: "jiti",
 			planned: "jiti",
-			reason: "PI_EXTENSION_LOADER=jiti",
+			reason: kind === "jiti" ? "PI_EXTENSION_LOADER=jiti" : "Node extension cache",
 			entry: canonicalExtensionPath,
 			actualPath: canonicalExtensionPath,
 			hit: false,
