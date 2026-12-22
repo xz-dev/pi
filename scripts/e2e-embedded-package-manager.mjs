@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, watchFile, unwatchFile, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, watchFile, unwatchFile, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -15,6 +15,13 @@ assert.ok(process.platform === "linux" || process.platform === "darwin", "this a
 assert.ok(entryArg && receiptArg, "Usage: e2e-embedded-package-manager.mjs <public-pi> <fresh-receipt-dir>");
 const entry = realpathSync(entryArg);
 const root = resolve(receiptArg);
+// The Node single-file distribution ends in a PINODE01 footer and manages packages with the
+// bundled official npm, so its native lock is package-lock.json and frozen replay uses npm ci.
+const nodeDistribution = (() => {
+  const bytes = readFileSync(entry);
+  return bytes.length >= 104 && bytes.subarray(bytes.length - 104, bytes.length - 96).toString("latin1") === "PINODE01";
+})();
+const nativeLockName = nodeDistribution ? "package-lock.json" : "bun.lock";
 assert.ok(!existsSync(root), "receipt directory must be fresh");
 mkdirSync(root, { recursive: true });
 for (const folder of ["bin", "home", "agent", "work", "cache", "tmp"]) mkdirSync(join(root, folder));
@@ -38,7 +45,17 @@ const receipt = {
 function save() { writeFileSync(join(root, "receipt.json"), JSON.stringify(receipt, null, 2) + "\n"); }
 save();
 async function run(label, args, options = {}) {
-  const child = spawn(join(bin, "pi"), args, { cwd: join(root, "work"), env: { ...env, ...options.env }, stdio: ["pipe", "pipe", "pipe"] });
+  let executable = join(bin, "pi");
+  let childEnv = { ...env, ...options.env };
+  if (options.privateNpm) {
+    // Replay the native npm lock with the npm shipped in the extracted private Node runtime.
+    const runtimeRoot = join(env.HOME, ".local", "share", "pi", "node-distribution", "runtime");
+    const runtime = readdirSync(runtimeRoot).find((name) => existsSync(join(runtimeRoot, name, "bin", "npm")));
+    assert.ok(runtime, "private Node runtime with npm not found");
+    executable = join(runtimeRoot, runtime, "bin", "npm");
+    childEnv = { ...childEnv, PATH: join(runtimeRoot, runtime, "bin") + ":" + childEnv.PATH };
+  }
+  const child = spawn(executable, args, { cwd: options.cwd ?? join(root, "work"), env: childEnv, stdio: ["pipe", "pipe", "pipe"] });
   let stdout = "", stderr = "";
   const timer = setTimeout(() => child.kill("SIGKILL"), options.timeout ?? 120000);
   child.stdout.on("data", chunk => { stdout += chunk; });
@@ -120,7 +137,7 @@ async function verifyNoDowngrade() {
     // The warn-and-continue path still needs coverage: when metadata lookup
     // fails outright (dead registry), the update is attempted anyway and
     // warns before the download itself fails against the dead registry (exit 1).
-    const deadRegistryEnv = { npm_config_registry: "http://127.0.0.1:1" };
+    const deadRegistryEnv = { npm_config_registry: "http://127.0.0.1:1", npm_config_fetch_retries: "0" };
     for (const mode of ["bulk", "explicit"]) {
       const args = mode === "bulk" ? ["update", "--extensions"] : ["update", `npm:${name}`];
       await run(`unreachable-version-${mode}`, args, { env: { ...deadRegistryEnv, BUN_INSTALL_CACHE_DIR: join(root, `dead-${mode}-cache`) }, code: 1 });
@@ -271,10 +288,34 @@ async function verifyFloatingDependencies() {
     }
   };
   let sourceInstalledPath;
+  const sourceNativeLockPath = () => {
+    const rootLock = join(sourceInstalledPath, nativeLockName);
+    if (!nodeDistribution || existsSync(rootLock)) return rootLock;
+    return join(sourceInstalledPath, "node_modules", ".package-lock.json");
+  };
   const detector = join(root, "dependency-detector.ts");
-  writeFileSync(detector, `import { readFileSync, writeFileSync } from "node:fs";
+  writeFileSync(detector, `import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+// Bun's bun.lock records each package as an array whose entries include "name@version" and the
+// resolved source. npm's package-lock.json is normalized to the same shape so both are checked alike.
+function readNativeLock(directory) {
+  const npmLock = join(directory, "package-lock.json");
+  const hiddenLock = join(directory, "node_modules", ".package-lock.json");
+  const npmLockFile = existsSync(npmLock) ? npmLock : existsSync(hiddenLock) ? hiddenLock : undefined;
+  if (typeof Bun === "undefined" && npmLockFile) {
+    const lock = JSON.parse(readFileSync(npmLockFile, "utf8"));
+    const packages = {};
+    for (const [key, value] of Object.entries(lock.packages || {})) {
+      const index = key.lastIndexOf("node_modules/");
+      if (index === -1) continue;
+      const name = value.name || key.slice(index + "node_modules/".length);
+      packages[name] = [name + "@" + value.version, value.resolved || ""];
+    }
+    return { packages };
+  }
+  return Bun.JSONC.parse(readFileSync(join(directory, "bun.lock"), "utf8"));
+}
 export default function(pi) {
   pi.registerCommand("dependency-acceptance-check", { description: "Check installed runtime dependencies", handler: async (_args, context) => {
     const agentDir = process.env.PI_CODING_AGENT_DIR;
@@ -282,9 +323,9 @@ export default function(pi) {
     const manager = new DefaultPackageManager({ cwd: context.cwd, agentDir, settingsManager });
     const updates = await manager.checkForAvailableUpdates();
     // Parse the native lock with the target's embedded Bun, not an external runtime.
-    writeFileSync(process.env.PI_DEPENDENCY_CHECK_OUTPUT + ".lock.json", JSON.stringify(Bun.JSONC.parse(readFileSync(join(agentDir, "npm", "bun.lock"), "utf8"))));
+    writeFileSync(process.env.PI_DEPENDENCY_CHECK_OUTPUT + ".lock.json", JSON.stringify(readNativeLock(join(agentDir, "npm"))));
     const sourceRoot = manager.getInstalledPath(${JSON.stringify(sourceSpec)}, "user");
-    if (sourceRoot) writeFileSync(process.env.PI_DEPENDENCY_CHECK_OUTPUT + ".source.json", JSON.stringify({ root: sourceRoot, lock: Bun.JSONC.parse(readFileSync(join(sourceRoot, "bun.lock"), "utf8")) }));
+    if (sourceRoot) writeFileSync(process.env.PI_DEPENDENCY_CHECK_OUTPUT + ".source.json", JSON.stringify({ root: sourceRoot, lock: readNativeLock(sourceRoot) }));
     writeFileSync(process.env.PI_DEPENDENCY_CHECK_OUTPUT, JSON.stringify(updates));
   }});
 }\n`);
@@ -419,12 +460,12 @@ export default function(pi) {
     assertManifestsUnchanged();
     assert.deepEqual(gitNoticesAfter.map(({ source, reason }) => ({ source, reason })), [{ source: `npm:${b}@1.0.0`, reason: "dependencies" }], "A must clear while B's legitimate Git update remains");
 
-    const nativeLockPath = join(dirname(manifest), "bun.lock"), nativeLockHash = hash(nativeLockPath);
+    const nativeLockPath = join(dirname(manifest), nativeLockName), nativeLockHash = hash(nativeLockPath);
     const modules = join(realpathSync(dirname(manifest)), "node_modules");
     assert.ok(modules.startsWith(`${realpathSync(root)}/`), "refusing to remove node_modules outside receipt");
     assert.equal(realpathSync(modules), modules, "managed node_modules must be an owned directory, not a symlink");
     rmSync(modules, { recursive: true });
-    await run("git-dependency-frozen-replay", ["install", "--cwd", dirname(manifest), "--frozen-lockfile", "--ignore-scripts", "--omit=peer"], { env: { ...registryEnv, BUN_BE_BUN: "1" } });
+    await run("git-dependency-frozen-replay", nodeDistribution ? ["ci", "--prefix", dirname(manifest), "--omit=peer", "--ignore-scripts", "--no-audit", "--no-fund"] : ["install", "--cwd", dirname(manifest), "--frozen-lockfile", "--ignore-scripts", "--omit=peer"], nodeDistribution ? { privateNpm: true, env: registryEnv } : { env: { ...registryEnv, BUN_BE_BUN: "1" } });
     assert.equal(hash(nativeLockPath), nativeLockHash, "frozen replay rewrote the native lock");
     assertManifestsUnchanged();
     const replayNotices = await check("git-dependency-replay-check");
@@ -448,7 +489,7 @@ export default function(pi) {
     const sourceHead = git(["rev-parse", "HEAD"], sourceInstalledPath);
     assert.equal(sourceHead, sourceFixture.oldCommit);
     const sourceManifestHash = hash(join(sourceInstalledPath, "package.json"));
-    const sourceLockHash = hash(join(sourceInstalledPath, "bun.lock"));
+    const sourceLockHash = hash(sourceNativeLockPath());
     assert.equal(sourceBefore.lock.packages[sourceLeaf][0], `${sourceLeaf}@1.0.0`);
     assert.equal(readFileSync(join(realpathSync(join(sourceInstalledPath, "node_modules", sourceLeaf)), "payload.txt"), "utf8"), `${sourceLeaf}@1.0.0\n`);
     phase = 3;
@@ -460,7 +501,7 @@ export default function(pi) {
     assert.equal(git(["rev-parse", "HEAD"], sourceInstalledPath), sourceHead);
     assert.equal(hash(join(sourceInstalledPath, "package.json")), sourceManifestHash);
     assert.equal(readFileSync(sentinel, "utf8"), "preserve Git source sentinel\n");
-    assert.notEqual(hash(join(sourceInstalledPath, "bun.lock")), sourceLockHash, "Git source generated lock did not refresh");
+    assert.notEqual(hash(sourceNativeLockPath()), sourceLockHash, "Git source generated lock did not refresh");
     assert.equal(sourceAfter.lock.packages[sourceLeaf][0], `${sourceLeaf}@1.1.0`);
     assert.equal(readFileSync(join(realpathSync(join(sourceInstalledPath, "node_modules", sourceLeaf)), "payload.txt"), "utf8"), `${sourceLeaf}@1.1.0\n`);
     assert.ok(!sourceNoticesAfter.some(update => update.source === sourceSpec), "completed Git source dependency update was advertised again");
@@ -538,7 +579,7 @@ try {
   const nativeOutput = await run("native-child", [...loadArgs, "--no-extensions", "--extension", provider, "--extension", parent], {
     env: { PI_OFFLINE: "1", PI_PACKAGE_ACCEPTANCE_ROOT: root },
   });
-  assert.match(nativeOutput, /PASS real native child read, notification, shutdown and observed exit/);
+  assert.match(`${nativeOutput}\n${readFileSync(join(root, "native-child.stderr.log"), "utf8")}`, /PASS real native child read, notification, shutdown and observed exit/);
   assert.equal(JSON.parse(readFileSync(join(root, "native-terminal.json"), "utf8")).state, "observed");
   await run("update-real-plugins", ["update", "--extensions"]);
   const reload = await run("post-update-rpc", loadArgs, { env: { PI_OFFLINE: "1" }, input: '{"id":"load","type":"get_state"}\n' });

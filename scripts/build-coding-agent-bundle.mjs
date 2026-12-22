@@ -162,6 +162,7 @@ const mainResult = await build({
 		"cli-runtime": join(codingAgentDistDir, "cli.js"),
 		...(existsSync(nodeRuntime) ? { "node-runtime": nodeRuntime } : {}),
 		index: join(codingAgentDistDir, "index.js"),
+		"virtual-modules": join(codingAgentDistDir, "core/extensions/virtual-modules.js"),
 		"rpc-entry": join(codingAgentDistDir, "rpc-entry.js"),
 	},
 	outdir: bundleDir,
