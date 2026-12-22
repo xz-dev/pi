@@ -2,7 +2,7 @@
 // script; no platform binary is committed. With no arguments it compiles for this
 // host into prebuilds/<platform>-<arch>. Release passes --target and --out.
 // POSIX uses the host C compiler (flock). musl is cross-compiled with zig because
-// that binary is built on a glibc host. Windows uses zig cc (LockFileEx).
+// that binary is built on a glibc host. FreeBSD is cross-compiled with zig on Linux hosts. Windows uses zig cc (LockFileEx).
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
@@ -35,7 +35,9 @@ function targetArch() {
 	throw new Error(`session-lock target ${targetId} has no arch`);
 }
 
-if (targetArch() !== hostArch()) {
+const freebsd = targetId.startsWith("freebsd-");
+// FreeBSD artifacts are cross-compiled with zig on the Linux release hosts, including arm64.
+if (targetArch() !== hostArch() && !(freebsd && process.platform === "linux")) {
 	throw new Error(`session-lock for ${targetId} must be built on ${targetArch()}, this host is ${hostArch()}`);
 }
 
@@ -50,7 +52,10 @@ function run(command, args) {
 }
 
 const zig = process.env.ZIG ?? "zig";
-if (musl) {
+if (freebsd && process.platform === "linux") {
+	const triple = targetArch() === "arm64" ? "aarch64-freebsd" : "x86_64-freebsd";
+	run(zig, ["cc", "-target", triple, "-shared", "-fPIC", "-I", include, "-o", out, source]);
+} else if (musl) {
 	const triple = targetArch() === "arm64" ? "aarch64-linux-musl" : "x86_64-linux-musl";
 	run(zig, ["cc", "-target", triple, "-shared", "-fPIC", "-I", include, "-o", out, source]);
 } else if (process.platform === "win32") {
