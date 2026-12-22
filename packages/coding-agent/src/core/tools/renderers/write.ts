@@ -6,8 +6,9 @@
  * definition, so the tool's public shape is unchanged.
  */
 
-import { Container, Text } from "@earendil-works/pi-tui";
+import { Container, Spacer, Text } from "@earendil-works/pi-tui";
 import { keyHint } from "../../../modes/interactive/components/keybinding-hints.ts";
+import { VisualLinePreview } from "../../../modes/interactive/components/visual-truncate.ts";
 import {
 	CodeHighlighter,
 	getLanguageFromPath,
@@ -24,17 +25,13 @@ type WriteHighlightCache = {
 	normalizedLines: string[];
 	highlightedLines: string[];
 };
-class WriteCallRenderComponent extends Text {
+class WriteCallRenderComponent extends Container {
 	// Line by line highlighting of a call whose content is still streaming.
 	cache?: WriteHighlightCache;
 	// A streamed call highlights its first lines on every delta, which stop changing once the file is longer, and a
 	// complete call highlights the whole file on every update and expand toggle. Either way the row reuses the last
 	// highlighting; it also holds the only copy of a complete call's displayed source.
 	readonly highlighter = new CodeHighlighter();
-
-	constructor() {
-		super("", 0, 0);
-	}
 }
 const WRITE_PARTIAL_FULL_HIGHLIGHT_LINES = 50;
 function highlightSingleLine(line: string, lang: string): string {
@@ -109,34 +106,38 @@ function formatWriteCall(
 	args: { path?: string; file_path?: string; content?: string } | undefined,
 	options: ToolRenderResultOptions,
 	theme: Theme,
-	cache: WriteHighlightCache | undefined,
-	highlighter: CodeHighlighter,
+	component: WriteCallRenderComponent,
 	cwd: string,
-): string {
+): void {
+	component.clear();
 	const rawPath = str(args?.file_path ?? args?.path);
 	const fileContent = str(args?.content);
 	const pathDisplay = renderToolPath(rawPath, theme, cwd);
-	let text = `${theme.fg("toolTitle", theme.bold("write"))} ${pathDisplay}`;
-
+	component.addChild(new Text(`${theme.fg("toolTitle", theme.bold("write"))} ${pathDisplay}`, 0, 0));
+	if (fileContent === "") return;
+	component.addChild(new Spacer(1));
 	if (fileContent === null) {
-		text += `\n\n${theme.fg("error", "[invalid content arg - expected string]")}`;
-	} else if (fileContent) {
+		component.addChild(new Text(theme.fg("error", "[invalid content arg - expected string]"), 0, 0));
+	} else {
 		const lang = rawPath ? getLanguageFromPath(rawPath) : undefined;
 		const renderedLines = lang
-			? (cache?.highlightedLines ?? highlighter.highlight(replaceTabs(normalizeDisplayText(fileContent)), lang))
+			? (component.cache?.highlightedLines ??
+				component.highlighter.highlight(replaceTabs(normalizeDisplayText(fileContent)), lang))
 			: normalizeDisplayText(fileContent).split("\n");
 		const lines = trimTrailingEmptyLines(renderedLines);
-		const totalLines = lines.length;
-		const maxLines = options.expanded ? lines.length : 10;
-		const displayLines = lines.slice(0, maxLines);
-		const remaining = lines.length - maxLines;
-		text += `\n\n${displayLines.map((line) => (lang ? line : theme.fg("toolOutput", replaceTabs(line)))).join("\n")}`;
-		if (remaining > 0) {
-			text += `${theme.fg("muted", `\n... (${remaining} more lines, ${totalLines} total,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
-		}
+		const text = lines.map((line) => (lang ? line : theme.fg("toolOutput", replaceTabs(line)))).join("\n");
+		component.addChild(
+			options.expanded
+				? new Text(text, 0, 0)
+				: new VisualLinePreview({
+						text,
+						maxVisualLines: 10,
+						keep: "start",
+						formatHint: (hidden, total) =>
+							`${theme.fg("muted", `... (${hidden} more lines, ${total} total,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
+					}),
+		);
 	}
-
-	return text;
 }
 function formatWriteResult(
 	result: { content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>; isError?: boolean },
@@ -166,16 +167,7 @@ export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rend
 			fileContent !== null && !context.argsComplete
 				? updateWriteHighlightCacheIncremental(component.cache, rawPath, fileContent, component.highlighter)
 				: undefined;
-		component.setText(
-			formatWriteCall(
-				renderArgs,
-				{ expanded: context.expanded, isPartial: context.isPartial },
-				theme,
-				component.cache,
-				component.highlighter,
-				context.cwd,
-			),
-		);
+		formatWriteCall(renderArgs, context, theme, component, context.cwd);
 		return component;
 	},
 	renderResult(result, _options, theme, context) {
