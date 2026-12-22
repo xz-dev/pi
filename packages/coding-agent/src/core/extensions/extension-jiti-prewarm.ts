@@ -3,7 +3,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { getAgentDir } from "../../config.ts";
+import { getAgentDir, isBundledNode } from "../../config.ts";
 import { extensionSourceSpecifiers } from "./extension-load-plan.ts";
 import { isHostExtensionSpecifier } from "./extension-prebundle.ts";
 import { EXTENSION_COMPAT_RULE_VERSION } from "./extension-startup-store.ts";
@@ -11,8 +11,10 @@ import { extensionNodeFallbackLoaderOptions } from "./node-fallback-transform.ts
 
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".mts", ".cts"]);
 
-/** Directory the Bun extension loader and install-time prewarm share. */
+/** Prewarm and runtime must agree on the transform, but Bun and Node must never share entries. */
 export function extensionJitiFsCacheDir(): string {
+	if (isBundledNode)
+		return `${getAgentDir()}/cache/extensions/node-${process.versions.node}/jiti-v${EXTENSION_COMPAT_RULE_VERSION}`;
 	return `${getAgentDir()}/jiti-fs-cache/v${EXTENSION_COMPAT_RULE_VERSION}`;
 }
 
