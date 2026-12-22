@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { RELEASE_TARGET } from "../config.ts";
+import { getReleaseExecutablePath, RELEASE_TARGET } from "../config.ts";
 import { getPiUserAgent } from "./pi-user-agent.ts";
 import { readReleaseArchive } from "./release-archive.ts";
 import { verifyReleaseAttestation } from "./release-attestation.ts";
@@ -139,7 +139,7 @@ interface XzSelfUpdateOptions extends XzMirrorOptions {
  * and everything else are left alone. Undeletable candidates (Windows
  * EBUSY/EPERM) are reported, not silently dropped.
  */
-export function cleanXzBackups(executablePath = process.execPath, options: XzCleanupOptions = {}): XzCleanupResult {
+export function cleanXzBackups(executablePath = getReleaseExecutablePath(), options: XzCleanupOptions = {}): XzCleanupResult {
 	const unlink = options.unlinkSync ?? unlinkSync;
 	const directory = dirname(executablePath);
 	const extension = process.platform === "win32" ? ".exe" : "";
@@ -568,7 +568,7 @@ export async function runXzSelfUpdate(
 ): Promise<void> {
 	if (!RELEASE_TARGET) return fail("xz-dev Release target metadata is missing from this binary");
 	parseDistributionVersion(currentVersion);
-	const executablePath = options.executablePath ?? process.execPath;
+	const executablePath = options.executablePath ?? getReleaseExecutablePath();
 	const executableDirectory = dirname(executablePath);
 	const extension = process.platform === "win32" ? ".exe" : "";
 	const backupName = `pi-${currentVersion}${extension}`;

@@ -22,6 +22,7 @@ import {
 	DISTRIBUTION,
 	detectInstallChange,
 	detectInstallMethod,
+	isStandaloneBinaryInstallMethod,
 	getAgentDir,
 	getConfiguredSelfUpdateArgv,
 	getInstallDir,
@@ -1444,7 +1445,7 @@ export async function handlePackageCommand(
 						return true;
 					}
 					if (DISTRIBUTION === "xz-dev" && PACKAGE_NAME === "@earendil-works/pi-coding-agent") {
-						if (detectInstallMethod() === "bun-binary") {
+						if (isStandaloneBinaryInstallMethod(detectInstallMethod())) {
 							const mirrorOptions = {
 								mirrors: options.mirrors ?? settingsManager.getUpdateMirrors(),
 								onMirrorError: (message: string) => console.error(chalk.gray(message)),
