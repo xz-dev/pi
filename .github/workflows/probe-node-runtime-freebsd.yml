@@ -1,0 +1,56 @@
+name: Probe Node on FreeBSD
+
+on:
+  push:
+    branches: [probe/node-runtime-freebsd]
+
+permissions:
+  contents: read
+
+jobs:
+  build-runtime:
+    if: github.repository == 'xz-dev/pi'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [freebsd-x64, freebsd-arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      TARGET: ${{ matrix.target }}
+      NODE_BUILD_JOBS: "3"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Fetch the original Node.js source archive
+        run: |
+          mkdir runtime-probe
+          cp scripts/build-node-runtime.sh scripts/verify-node-runtime.mjs runtime-probe/
+          curl --fail --location --retry 3 https://nodejs.org/dist/v26.15.1/node-v26.15.1.tar.xz -o runtime-probe/source.tar.xz
+          df -h .
+      - name: Build Node in the matching FreeBSD 14.3 guest
+        uses: vmactions/freebsd-vm@a2f9a41fa97f6848b8c3b791087dfcdaa5b473ff # v1.5.8
+        with:
+          release: "14.3"
+          arch: ${{ matrix.target == 'freebsd-arm64' && 'aarch64' || 'x86_64' }}
+          mem: 8192
+          cpu: 3
+          sync: rsync
+          envs: TARGET NODE_BUILD_JOBS
+          prepare: pkg install -y bash git-lite gmake perl5 python3 rust
+          run: cd runtime-probe && bash build-node-runtime.sh "$TARGET" source.tar.xz result
+      - name: Verify the returned archive after transfer
+        working-directory: runtime-probe/result
+        run: |
+          test -s "node-v26.15.1-$TARGET.tar.xz"
+          sha256sum -c SHA256SUMS
+          sha256sum recipe.txt
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: node-source-probe-${{ matrix.target }}-${{ github.run_attempt }}
+          path: runtime-probe/result/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
