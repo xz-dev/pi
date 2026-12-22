@@ -99,7 +99,29 @@
 
 ### Requirement: 相关分发插件首次启用时创建 TokenEconomizer 配置
 
-当个人设置显式启用发行清单，且发行清单包含并启用 `git:github.com/microsoft/TokenEconomizer` 与 `git:github.com/xz-dev/openai-api-pi-extension` 时，Pi SHALL 在实际安装的 `openai-api-pi-extension/index.ts` 入口已就绪且 `~/.tokeneconomizer/config.json` 不存在时，创建其父目录与该文件，内容包含 `loopguard` 为 `nudge`、`microskills` 为 `envfacts`、`pi_extensions` 数组指向实际安装的入口路径。入口路径 SHALL 按当前 Pi agent/git 目录解析，不得写入打包的固定个人路径。已有文件 MUST NOT 被覆盖；创建 MUST 排他处理并发，权限错误 MUST NOT 使 Pi 启动失败。只有真正新建成功后的交互式运行 SHALL 提示一次 `TokenEconomizer 已配置：<实际配置路径>`；非交互模式 MUST NOT 输出该提示。未启用发行包、相关插件被禁用或入口未就绪 MUST NOT 创建或写入配置。
+当个人设置显式启用发行清单，且发行清单包含并启用 `git:github.com/microsoft/TokenEconomizer` 与 `git:github.com/xz-dev/openai-api-pi-extension` 时，Pi SHALL 为 TokenEconomizer 创建默认配置。
+
+配置内容、路径解析、已有文件保护、提示与不创建的条件见下列场景。
+
+#### Scenario: 首次启用时创建默认配置
+
+- **WHEN** 上述条件成立，实际安装的 `openai-api-pi-extension/index.ts` 入口已就绪，且 `~/.tokeneconomizer/config.json` 不存在
+- **THEN** Pi 创建其父目录与该文件，内容包含 `loopguard` 为 `nudge`、`microskills` 为 `envfacts`、`pi_extensions` 数组指向实际安装的入口路径；入口路径 SHALL 按当前 Pi agent/git 目录解析，不得写入打包的固定个人路径
+
+#### Scenario: 已有配置不被覆盖
+
+- **WHEN** `~/.tokeneconomizer/config.json` 已存在
+- **THEN** 已有文件 MUST NOT 被覆盖；创建 MUST 排他处理并发，权限错误 MUST NOT 使 Pi 启动失败
+
+#### Scenario: 新建成功后的提示
+
+- **WHEN** 配置文件真正新建成功
+- **THEN** 交互式运行 SHALL 提示一次 `TokenEconomizer 已配置：<实际配置路径>`；非交互模式 MUST NOT 输出该提示
+
+#### Scenario: 条件不满足时不创建配置
+
+- **WHEN** 未启用发行包、相关插件被禁用或入口未就绪
+- **THEN** Pi MUST NOT 创建或写入配置
 
 #### Scenario: 已有配置的用户升级
 
