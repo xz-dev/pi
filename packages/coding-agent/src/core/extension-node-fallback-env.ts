@@ -12,9 +12,10 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
-import { getAgentDir, getBinDir, getPackageDir, isBunBinary } from "../config.ts";
+import { getAgentDir, getBinDir, getPackageDir, isBunBinary, isBundledNode } from "../config.ts";
 import { pathsEqual } from "../utils/paths.ts";
 import { autoSupervisorSource } from "./extension-node-toolchain-auto.ts";
+import { privateNodeOptions } from "./private-node-env.ts";
 
 const LAUNCHER_FORMAT_VERSION = 2;
 // Hide Bun from programs that re-exec `node` whenever process.versions.bun is set
@@ -60,32 +61,39 @@ let launcherLocation: LauncherLocation | undefined;
  * `system` appends the directory so a real Node wins. `off` and excluded children only remove the directory.
  */
 export function extensionNodeChildEnv(env: NodeJS.ProcessEnv, allowed: boolean): NodeJS.ProcessEnv {
-	if (!isBunBinary) return env;
 	const location = getExtensionNodeFallbackLauncherLocation();
 	if (!location) return env;
 
 	const pathKey = getPathEnvKey(env);
-	const pathValue = env[pathKey];
+	// POSIX searches /usr/bin:/bin when PATH is absent. Retain those tools without selecting a system Node.
+	const pathValue = env[pathKey] ?? (isBunBinary ? undefined : "/usr/bin:/bin");
 	const pathComponents = pathValue ? pathValue.split(delimiter) : [];
 	const withoutLauncher = pathComponents.filter(
 		(component) => component.length === 0 || !isAbsolute(component) || !pathsEqual(component, location.directory),
 	);
 	const mode = extensionNodeToolchainMode();
 	const inject = allowed && mode !== "off";
+	if (!isBunBinary && (!inject || mode === "system") && env.NODE_OPTIONS === privateNodeOptions) {
+		env = { ...env };
+		delete env.NODE_OPTIONS;
+	}
 
 	if (!inject) {
 		if (withoutLauncher.length === pathComponents.length) return env;
 		return { ...env, [pathKey]: withoutLauncher.join(delimiter) };
 	}
 
-	// A missing PATH uses the operating system's default search path. Replacing that with only
-	// the toolchain directory would hide every other command, and would also bypass an explicit env scrub.
+	// Keep the Bun shim's existing behavior for an explicitly scrubbed environment.
 	if (pathValue === undefined || !prepareLauncherLocation(location)) return env;
 
 	const nextPath =
 		mode === "system"
 			? [...withoutLauncher, location.directory].join(delimiter)
 			: [location.directory, ...withoutLauncher].join(delimiter);
+	if (!isBunBinary) {
+		if (mode === "system") return { ...env, [pathKey]: nextPath };
+		return { NODE_OPTIONS: privateNodeOptions, ...env, [pathKey]: nextPath };
+	}
 	const toolchainState = join(getAgentDir(), "extension-node-toolchain");
 	return {
 		...env,
@@ -102,7 +110,6 @@ export function extensionNodeChildEnv(env: NodeJS.ProcessEnv, allowed: boolean):
 
 /** Directory of the prepared toolchain, when this process is a compiled Pi binary. */
 export function extensionNodeToolchainDirectory(): string | undefined {
-	if (!isBunBinary) return undefined;
 	return getExtensionNodeFallbackLauncherLocation()?.directory;
 }
 
@@ -111,7 +118,7 @@ export function extensionNodeToolchainDirectory(): string | undefined {
  * The returned function restores the previous value. Overlapping callbacks share one saved PATH.
  */
 export function enterExtensionNodeToolchainPath(allowed: boolean): () => void {
-	if (!allowed || !isBunBinary || extensionNodeToolchainMode() === "off") return () => {};
+	if (!allowed || extensionNodeToolchainMode() === "off" || !extensionNodeToolchainDirectory()) return () => {};
 	toolchainDepth += 1;
 	if (toolchainDepth === 1) {
 		const key = getPathEnvKey(process.env);
@@ -141,6 +148,11 @@ function getPathEnvKey(env: NodeJS.ProcessEnv): string {
 function getExtensionNodeFallbackLauncherLocation(): LauncherLocation | undefined {
 	const executablePath = process.execPath;
 	if (!executablePath) return undefined;
+	if (!isBunBinary) {
+		// Only the private distribution owns its Node directory. Never inject a system or npm installation.
+		if (!isBundledNode || executablePath !== join(getPackageDir(), "../runtime/bin/node")) return undefined;
+		return { directory: dirname(executablePath), executablePath, key: executablePath, prepared: true };
+	}
 
 	const binDir = getBinDir();
 	const key = `${binDir}\0${executablePath}`;

@@ -31,13 +31,14 @@ describe("extensionNodeChildEnv", () => {
 		rmSync(tempDir, { recursive: true, force: true });
 	});
 
-	async function loadModule(isBunBinary: boolean) {
+	async function loadModule(isBunBinary: boolean, isBundledNode = false) {
 		vi.resetModules();
 		vi.doMock("../src/config.ts", () => ({
 			getBinDir: () => binDir,
 			getPackageDir: () => packageDir,
 			getAgentDir: () => join(tempDir, "agent"),
 			isBunBinary,
+			isBundledNode,
 		}));
 		return import("../src/core/extension-node-fallback-env.ts");
 	}
@@ -67,6 +68,26 @@ describe("extensionNodeChildEnv", () => {
 		expect(extensionNodeChildEnv(env, true)).toBe(env);
 		expect(extensionNodeChildEnv(env, false)).toBe(env);
 		expect(existsSync(join(binDir, "extension-node-fallback"))).toBe(false);
+	});
+
+	it.skipIf(process.platform === "win32")("uses only the private distribution's Node for eligible children", async () => {
+		const privateBin = join(tempDir, "runtime/bin");
+		const { extensionNodeChildEnv, setExtensionNodeToolchainMode } = await loadModule(false, true);
+		const base = { PATH: "/usr/bin" };
+		setExecutablePath("/usr/bin/node");
+		expect(extensionNodeChildEnv(base, true)).toBe(base);
+		setExecutablePath(join(privateBin, "node"));
+		const scoped = extensionNodeChildEnv(base, true);
+		expect(scoped).toEqual({ PATH: `${privateBin}${delimiter}/usr/bin`, NODE_OPTIONS: "--no-global-search-paths" });
+		expect(extensionNodeChildEnv({}, true)).toEqual({
+			PATH: `${privateBin}${delimiter}/usr/bin:/bin`,
+			NODE_OPTIONS: "--no-global-search-paths",
+		});
+		expect(extensionNodeChildEnv(scoped, false)).toEqual(base);
+		setExtensionNodeToolchainMode("system");
+		expect(extensionNodeChildEnv(scoped, true)).toEqual({ PATH: `/usr/bin${delimiter}${privateBin}` });
+		setExtensionNodeToolchainMode("off");
+		expect(extensionNodeChildEnv(scoped, true)).toEqual(base);
 	});
 
 	it("prepends one private toolchain without mutating the input environment", async () => {
