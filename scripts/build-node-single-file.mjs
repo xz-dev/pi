@@ -31,6 +31,7 @@ import {
 import { assembleFreebsdRuntime } from "./lib/freebsd-pkg-runtime.mjs";
 import { makeMuslRuntimePortable } from "./lib/musl-portable-runtime.mjs";
 import { writeSystemNodeVariant } from "./lib/system-node-variant.mjs";
+import { buildFreebsdClipboard } from "./lib/freebsd-clipboard.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MAGIC = Buffer.from("PINODE01", "ascii");
@@ -140,7 +141,7 @@ function extractNodeRuntime(runtimeSpec, runtimeBytes, corepackBytes, runtimeDir
 	if (!existsSync(nodeBin)) throw new Error(`Extracted runtime missing node executable: ${nodeBin}`);
 }
 
-function stageAppTree(target, appDir, { muslClipboardDir, withoutX11, distributionVersion, procwardDir }) {
+async function stageAppTree(target, appDir, { muslClipboardDir, withoutX11, distributionVersion, procwardDir }) {
 	const source = join(REPO_ROOT, "packages/coding-agent");
 	mkdirSync(appDir, { recursive: true });
 
@@ -253,7 +254,12 @@ function stageAppTree(target, appDir, { muslClipboardDir, withoutX11, distributi
 	// Stage target's native clipboard helper (+ musl provenance).
 	if (target.nativeHelperDir && target.nativeHelperFile && (!withoutX11 || !target.nativeHelperFile.endsWith("-x11.node"))) {
 		if (target.os === "freebsd") {
-			execFileSync("bash", [join(REPO_ROOT, "packages/tui/native/freebsd/build.sh")], { cwd: REPO_ROOT, stdio: "inherit" });
+			if (process.platform === "freebsd") {
+				execFileSync("bash", [join(REPO_ROOT, "packages/tui/native/freebsd/build.sh")], { cwd: REPO_ROOT, stdio: "inherit" });
+			} else {
+				// Linux release hosts cross-build the helper and bundle its FreeBSD X11 libraries.
+				await buildFreebsdClipboard(target.arch);
+			}
 		}
 		let nativeSource = join(REPO_ROOT, "packages/tui", target.nativeHelperDir, target.nativeHelperFile);
 		if (target.libc === "musl") {
@@ -271,6 +277,12 @@ function stageAppTree(target, appDir, { muslClipboardDir, withoutX11, distributi
 		}
 		mkdirSync(join(appDir, target.nativeHelperDir), { recursive: true });
 		cpSync(nativeSource, join(appDir, target.nativeHelperDir, target.nativeHelperFile));
+		if (target.os === "freebsd" && process.platform !== "freebsd") {
+			const helperDir = dirname(nativeSource);
+			for (const lib of ["libxcb.so.1", "libXau.so.6", "libXdmcp.so.6"]) {
+				cpSync(join(helperDir, lib), join(appDir, target.nativeHelperDir, lib));
+			}
+		}
 	}
 
 	// Build and stage per-target session-lock native addon.
@@ -339,7 +351,7 @@ async function main() {
 		if (target.libc === "musl") {
 			await makeMuslRuntimePortable(target.arch, runtimeDir, args.cacheDir);
 		}
-		stageAppTree(target, appDir, {
+		await stageAppTree(target, appDir, {
 			muslClipboardDir: args.muslClipboardDir,
 			withoutX11: args.withoutX11,
 			distributionVersion: args.distributionVersion,
