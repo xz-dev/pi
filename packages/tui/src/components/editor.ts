@@ -377,9 +377,7 @@ export class Editor implements Component, Focusable {
 	private autocompleteTriggerPattern = buildTriggerPattern(this.autocompleteTriggerCharacters);
 	private autocompleteDebouncePattern = buildDebouncePattern(this.autocompleteTriggerCharacters);
 	private autocompleteList?: SelectList;
-	private browsingWithTab = false;
 	private autocompleteState: "regular" | "force" | null = null;
-	private autocompletePrefix: string = "";
 	// The token the open list was computed for, to apply its items to the token as it is now (currentAutocompletePrefix).
 	private autocompleteToken?: AutocompleteToken;
 	private slashArgumentMenuText: string | undefined;
@@ -2248,7 +2246,6 @@ export class Editor implements Component, Focusable {
 		const staleArgumentMenu = this.isStaleSlashArgumentMenu(beforeCursor);
 		if (this.autocompleteState && !staleArgumentMenu) {
 			if (this.currentAutocompletePrefix() !== undefined && this.autocompleteList?.selectNext()) {
-				this.browsingWithTab = true;
 				return;
 			}
 			if (this.applySelectedCompletion() === "applied") this.onChange?.(this.getText());
@@ -2479,7 +2476,6 @@ export class Editor implements Component, Focusable {
 			return;
 		}
 
-		if (options.explicitTab && suggestions.items.length > 1) this.browsingWithTab = true;
 		this.applyAutocompleteSuggestions(suggestions, options.force ? "force" : "regular");
 		this.tui.requestRender();
 	}
@@ -2510,7 +2506,6 @@ export class Editor implements Component, Focusable {
 			extractAtPrefix(beforeCursor) === null
 				? beforeCursor
 				: undefined;
-		this.autocompletePrefix = suggestions.prefix;
 		const line = view.lines[this.state.cursorLine] ?? "";
 		const start = view.cursorCol - suggestions.prefix.length;
 		this.autocompleteToken = {
@@ -2543,8 +2538,6 @@ export class Editor implements Component, Focusable {
 	private clearAutocompleteUi(): void {
 		this.autocompleteState = null;
 		this.autocompleteList = undefined;
-		this.browsingWithTab = false;
-		this.autocompletePrefix = "";
 		this.autocompleteToken = undefined;
 		this.slashArgumentMenuText = undefined;
 	}
@@ -2573,23 +2566,16 @@ export class Editor implements Component, Focusable {
 	/**
 	 * Apply the currently selected autocomplete suggestion.
 	 * Returns "none" if there was no selection, "applied" if the menu consumed the key without submitting,
-	 * or "submit" if a slash command name was completed and should be submitted.
+	 * or "submit" if the completed text should be submitted. Confirming only fills the draft, like a shell:
+	 * the default never returns "submit", so the next Enter (or follow-up key) submits with the menu closed.
 	 */
 	protected confirmAutocomplete(): "none" | "applied" | "submit" {
-		// Enter runs a slash command only from the command-name menu. Path and argument menus can also have a
-		// "/" prefix ("look at /tmp/fi", "/open /tm"), so the prefix alone does not identify the menu. Read the
-		// context before applying the completion: the completed "/model " already contains a space.
 		const beforeCursor = this.completionTextBeforeCursor();
 		// Outside the menu's token the list is upstream-stale: close it below rather than refresh it at the cursor.
 		if (this.isStaleSlashArgumentMenu(beforeCursor) && this.currentAutocompletePrefix() !== undefined) {
 			this.updateAutocomplete();
 			return "applied";
 		}
-		// After browsing with Tab, Enter fills the command so the user can still add arguments.
-		const submitsCommand =
-			!this.browsingWithTab &&
-			this.autocompletePrefix.startsWith("/") &&
-			this.isInSlashCommandNameContext(beforeCursor);
 		const applied = this.applySelectedCompletion();
 		if (applied === "none") {
 			return "none";
@@ -2599,9 +2585,6 @@ export class Editor implements Component, Focusable {
 			return "applied";
 		}
 
-		if (submitsCommand) {
-			return "submit";
-		}
 		if (this.onChange) this.onChange(this.getText());
 		return "applied";
 	}
