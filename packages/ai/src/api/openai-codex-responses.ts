@@ -435,8 +435,10 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			}
 
 			// Preserve Codex's encoded custom-fetch contract while sharing bounded codec downgrade.
-			const fetchRequest = createProviderCompressionFetch(options?.fetch, options?.env, (encoding) =>
-				emitTransport(options?.onTransport, probeTransportLabel("SSE", encoding), model),
+			const fetchRequest = createProviderCompressionFetch(
+				options,
+				(encoding) => emitTransport(options?.onTransport, probeTransportLabel("SSE", encoding), model),
+				"compressed",
 			);
 
 			// Fetch with retry logic for rate limits and transient errors

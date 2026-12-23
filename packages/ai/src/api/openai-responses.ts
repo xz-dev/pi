@@ -326,10 +326,9 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				apiKey,
 				options?.headers,
 				options?.identity,
-				options?.fetch ??
-					createProviderCompressionFetch(undefined, options?.env, (encoding) =>
-						emitTransport(options?.onTransport, probeTransportLabel("SSE", encoding), model),
-					),
+				createProviderCompressionFetch(options, (encoding) =>
+					emitTransport(options?.onTransport, probeTransportLabel("SSE", encoding), model),
+				),
 				cacheSessionId,
 			);
 			let params = buildParams(
