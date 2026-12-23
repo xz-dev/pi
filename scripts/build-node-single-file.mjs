@@ -31,6 +31,7 @@ import {
 import { assembleFreebsdRuntime } from "./lib/freebsd-pkg-runtime.mjs";
 import { makeMuslRuntimePortable } from "./lib/musl-portable-runtime.mjs";
 import { writeSystemNodeVariant } from "./lib/system-node-variant.mjs";
+import { deferPosixBundledTools } from "./lib/lazy-node-tools.mjs";
 import { buildFreebsdClipboard } from "./lib/freebsd-clipboard.mjs";
 import { assembleAndroidRuntime } from "./lib/android-termux-runtime.mjs";
 import { androidTarget } from "./lib/android-targets.mjs";
@@ -435,6 +436,10 @@ async function main() {
 			procwardDir,
 		});
 
+		if (!isWindows) {
+			const deferred = deferPosixBundledTools(runtimeDir, { tar: TAR });
+			if (deferred.deferred) console.log("Deferred POSIX bundled tools (" + deferred.tools.join(", ") + ") into lazy archive");
+		}
 		const runtimeTarGz = packTarGz(runtimeDir, join(work, "runtime.tar.gz"));
 		const appTarGz = packTarGz(appDir, join(work, "app.tar.gz"));
 		const runtimeSha256 = createHash("sha256").update(runtimeTarGz).digest();
