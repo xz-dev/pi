@@ -992,19 +992,60 @@ const cases = {
 	"cjs-cycle": cjsCycleCase,
 	"git-extension": gitExtensionCase,
 };
-const selected = requestedCase === "all" ? ["positive", "mcp-excluded", "plugin-excluded", "compat", "cjs-cycle", "toolchain", "auto"] : [requestedCase];
-for (const name of selected) {
-	if (name !== "positive") {
-		// Each case writes its own receipts into the shared work directory; clear them between cases.
-		cpSync(join(root, "work"), join(root, `work-before-${name}`), { recursive: true });
-		for (const file of ["plugin-probe.json", "mcp-server.pid.json", "mcp-server-exit.json", "mcp-registered.json", "mcp-tool-active.json", "model-observed.json", "session-start.json", "extension-shutdown.json", "mcp-registration-error.json"]) {
-			const path = join(root, "work", ".fallback-acceptance", file);
-			if (existsSync(path)) rmSync(path);
-		}
-	}
-	await cases[name]();
+function copyMcpLog() {
+	const source = join(env.PI_CODING_AGENT_DIR, "mcp.log");
+	if (existsSync(source)) cpSync(source, join(root, "mcp.log"));
 }
-receipt.complete = true;
-save();
+
+function printFailureDiagnostics() {
+	const acceptanceDir = join(root, "work", ".fallback-acceptance");
+	if (existsSync(acceptanceDir)) {
+		const entries = readdirSync(acceptanceDir).sort();
+		process.stderr.write(`[.fallback-acceptance] ${entries.join(", ") || "(empty)"}\n`);
+		for (const entryName of entries) {
+			if (!entryName.endsWith(".json")) continue;
+			const full = join(acceptanceDir, entryName);
+			try {
+				const text = readFileSync(full, "utf8");
+				const bounded = text.length > 4096 ? `${text.slice(0, 4096)}\n...[truncated ${text.length - 4096} bytes]` : text;
+				process.stderr.write(`[.fallback-acceptance/${entryName}]\n${bounded}\n`);
+			} catch (readError) {
+				process.stderr.write(`[.fallback-acceptance/${entryName}] unreadable: ${readError}\n`);
+			}
+		}
+	} else {
+		process.stderr.write("[.fallback-acceptance] (missing)\n");
+	}
+	const mcpLogPath = join(env.PI_CODING_AGENT_DIR, "mcp.log");
+	if (existsSync(mcpLogPath)) {
+		const text = readFileSync(mcpLogPath, "utf8");
+		const bounded = text.length > 8192 ? `...[truncated ${text.length - 8192} bytes]\n${text.slice(-8192)}` : text;
+		process.stderr.write(`[mcp.log]\n${bounded}\n`);
+	} else {
+		process.stderr.write("[mcp.log] (missing)\n");
+	}
+}
+
+const selected = requestedCase === "all" ? ["positive", "mcp-excluded", "plugin-excluded", "compat", "cjs-cycle", "toolchain", "auto"] : [requestedCase];
+try {
+	for (const name of selected) {
+		if (name !== "positive") {
+			// Each case writes its own receipts into the shared work directory; clear them between cases.
+			cpSync(join(root, "work"), join(root, `work-before-${name}`), { recursive: true });
+			for (const file of ["plugin-probe.json", "mcp-server.pid.json", "mcp-server-exit.json", "mcp-registered.json", "mcp-tool-active.json", "model-observed.json", "session-start.json", "extension-shutdown.json", "mcp-registration-error.json"]) {
+				const path = join(root, "work", ".fallback-acceptance", file);
+				if (existsSync(path)) rmSync(path);
+			}
+		}
+		await cases[name]();
+	}
+	receipt.complete = true;
+	save();
+} catch (error) {
+	printFailureDiagnostics();
+	throw error;
+} finally {
+	copyMcpLog();
+}
 process.stdout.write(`extension node fallback acceptance complete: ${selected.join(", ")}\n`);
 process.exit(0);
