@@ -486,6 +486,9 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 		}
 		this.state = this.closed ? "closed" : "failed";
 		this.error = this.stderrTail ? `${errorMessage(error)}\n${this.stderrTail}` : errorMessage(error);
+		if (!this.closed) {
+			this.log?.write(this.entry.name, { level: "error", logger: "connection", data: `failed: ${this.error}` });
+		}
 		this.changed();
 		return new Error(`MCP server "${this.entry.name}" failed to connect: ${this.error}`);
 	}
@@ -497,6 +500,9 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 		this.state = "disconnected";
 		const stderr = stdio ? sliceTail(stdio.stderr.trim(), STDERR_TAIL_CHARS) : undefined;
 		this.error = stderr ? `Connection closed\n${stderr}` : "Connection closed";
+		if (stderr) {
+			this.log?.write(this.entry.name, { level: "error", logger: "connection", data: this.error });
+		}
 		this.changed();
 	}
 
