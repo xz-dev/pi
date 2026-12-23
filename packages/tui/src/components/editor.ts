@@ -378,6 +378,8 @@ export class Editor implements Component, Focusable {
 	private autocompleteDebouncePattern = buildDebouncePattern(this.autocompleteTriggerCharacters);
 	private autocompleteList?: SelectList;
 	private autocompleteState: "regular" | "force" | null = null;
+	// biome-ignore lint/correctness/noUnusedPrivateClassMembers: retained for upstream parity and tests inspecting editor.autocompletePrefix
+	private autocompletePrefix: string = "";
 	// The token the open list was computed for, to apply its items to the token as it is now (currentAutocompletePrefix).
 	private autocompleteToken?: AutocompleteToken;
 	private slashArgumentMenuText: string | undefined;
@@ -2506,6 +2508,7 @@ export class Editor implements Component, Focusable {
 			extractAtPrefix(beforeCursor) === null
 				? beforeCursor
 				: undefined;
+		this.autocompletePrefix = suggestions.prefix;
 		const line = view.lines[this.state.cursorLine] ?? "";
 		const start = view.cursorCol - suggestions.prefix.length;
 		this.autocompleteToken = {
@@ -2538,6 +2541,7 @@ export class Editor implements Component, Focusable {
 	private clearAutocompleteUi(): void {
 		this.autocompleteState = null;
 		this.autocompleteList = undefined;
+		this.autocompletePrefix = "";
 		this.autocompleteToken = undefined;
 		this.slashArgumentMenuText = undefined;
 	}
