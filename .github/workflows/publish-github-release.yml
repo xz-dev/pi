@@ -260,6 +260,7 @@ jobs:
             ${{ runner.temp }}/extension-node-fallback-evidence/receipt.json
             ${{ runner.temp }}/extension-node-fallback-evidence/*.log
             ${{ runner.temp }}/extension-node-fallback-evidence/work/.fallback-acceptance/*.json
+          include-hidden-files: true
           if-no-files-found: ignore
           overwrite: true
           retention-days: 14
@@ -513,6 +514,7 @@ jobs:
             ${{ runner.temp }}/extension-node-fallback-evidence/receipt.json
             ${{ runner.temp }}/extension-node-fallback-evidence/*.log
             ${{ runner.temp }}/extension-node-fallback-evidence/work/.fallback-acceptance/*.json
+          include-hidden-files: true
           if-no-files-found: error
           overwrite: true
           retention-days: 14
