@@ -27,6 +27,7 @@ import { AssistantMessageEventStream, emitTransport } from "../utils/event-strea
 import { providerHeadersToRecord } from "../utils/headers.ts";
 import { type ClientIdentity, getIdentityHeaders } from "../utils/identity.ts";
 import { getProviderEnvValue } from "../utils/provider-env.ts";
+import { providerFetch } from "../utils/provider-http-fetch.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { getSystemMessageText } from "../utils/text.ts";
 import { collapseSystemMessages, getCurrentTools, getInitialSystemMessage } from "../utils/transcript.ts";
@@ -97,8 +98,9 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 		try {
 			const apiKey = resolveApiKey(options);
 			// Create the client using either a Vertex API key, if provided, or ADC with project and location
+			const send = providerFetch(options, "HTTP-Stream");
 			const client = apiKey
-				? createClientWithApiKey(model, apiKey, options?.headers, options?.identity, options?.fetch)
+				? createClientWithApiKey(model, apiKey, options?.headers, options?.identity, send)
 				: createClient(
 						model,
 						resolveProject(options),
@@ -106,7 +108,7 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 						options?.headers,
 						options?.env,
 						options?.identity,
-						options?.fetch,
+						send,
 					);
 			let params = buildParams(model, normalizedContext, options);
 			const nextParams = await options?.onPayload?.(params, model);
