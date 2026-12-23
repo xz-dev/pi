@@ -401,3 +401,47 @@ test("owner lifecycle acceptance rejects elevated identity, missing rows, peer l
 	assertOwnerLifecycle(evidence, "darwin");
 });
 
+
+test("TUI harness waits past node-runtime prewarm progress lines before sending Ctrl-C", { skip: !bunAvailable && "Bun is not installed", timeout: 15_000 }, () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-tui-prewarm-"));
+	try {
+		const executable = join(root, "pi");
+		const py = [
+			"#!/usr/bin/env python3",
+			"import os, select, sys, time, tty",
+			"fd = sys.stdin.fileno()",
+			"tty.setraw(fd)",
+			"# Emit split prewarm status chunks longer than timeoutMs/7 (1.0s at 7000ms).",
+			"for i in range(7):",
+			"    label = '\\r\\x1b[2KPi: Preparing V8 compile cache (%.1fs)' % (i * 0.2)",
+			"    if i == 0:",
+			"        os.write(sys.stdout.fileno(), label[:12].encode())",
+			"        time.sleep(0.05)",
+			"        os.write(sys.stdout.fileno(), label[12:].encode())",
+			"    else:",
+			"        os.write(sys.stdout.fileno(), label.encode())",
+			"    time.sleep(0.2)",
+			"    settling, _, _ = select.select([sys.stdin], [], [], 0)",
+			"    premature = os.read(fd, 1024) if settling else b''",
+			"    if b'\\x03' in premature or b'\\x04' in premature:",
+			"        raise SystemExit(130)",
+			"os.write(sys.stdout.fileno(), b'\\r\\x1b[2Kreal-tui-ready\\r\\n')",
+			"deadline = time.monotonic() + 4",
+			"received = b''",
+			"while time.monotonic() < deadline and b'\\x04' not in received:",
+			"    readable, _, _ = select.select([sys.stdin], [], [], 0.1)",
+			"    if readable:",
+			"        received += os.read(fd, 1024)",
+			"raise SystemExit(0 if b'\\x03' in received and b'\\x04' in received else 3)",
+			"",
+		].join("\n");
+		writeFileSync(executable, py);
+		chmodSync(executable, 0o755);
+		const result = execFileSync("bun", [join(import.meta.dirname, "smoke-bun-tui.mjs"), executable], { encoding: "utf8", env: { ...process.env, PI_XZ_TUI_TIMEOUT_MS: "7000" } });
+		const evidence = JSON.parse(result.trim());
+		assert.equal(evidence.cleanExit, true);
+		assert.equal(evidence.observedOutput, true);
+		assert.equal(evidence.exitSent, true);
+		assert.ok(evidence.elapsedMs >= 2400);
+	} finally { rmSync(root, { recursive: true, force: true }); }
+});
