@@ -26,6 +26,7 @@ Release platforms (one `pi-<target>.zip` each, see [Installation](#installation)
 | macOS | `darwin-x64-baseline`, `darwin-x64-modern`, `darwin-arm64` |
 | Windows | `windows-x64-baseline`, `windows-x64-modern`, `windows-arm64` |
 | FreeBSD 14.3+ | `freebsd-x64`, `freebsd-arm64` |
+| Android (Termux / adb / native apps) | `android-arm64`, `android-arm`, `android-x64`, `android-x86` |
 
 ## Downstream changes
 
@@ -33,14 +34,15 @@ Highlights only; full details with use cases, limits, and patch branches: [docs/
 
 Features:
 
-- Single executable, no system Node.js needed (official private Node.js runtime + V8 compile cache, long-term runtime reuse, strict environment isolation)
+- Single executable, no system Node.js needed (private Node.js v26.15.1 runtime + V8 compile cache, long-term runtime reuse, strict environment isolation), plus a `system-node` variant (`pi-<target>-system-node.zip`) built and tested in the same run for every OS/CPU
 - [Nix installation](#nix) from fixed, authenticated Release archives
-- FreeBSD support
+- FreeBSD support (official `pkg.freebsd.org` Node runtime with bundled ports libs, ICU data for `npm`/`npx`/`corepack`, and cross-built X11 clipboard helper)
+- Android 4-arch support (`arm64`, `arm`, `x64`, `x86`, Termux Node.js 26.15.1 with bundled libs, OpenSSL config/CA roots, and static musl `procward` helpers)
 - Resume interrupted work (`/retry`, eligible sessions also recover on startup). A later model selection or extension `custom` state does not block a safe continuation
 - WebSocket recovery and incremental context for OpenAI Responses and Codex
 - [Response checkpoints](docs/downstream-changes.md#response-checkpoints) across reconnects and session restarts
 - Lossless [request-body compression](docs/request-compression.md) for model JSON posts and Responses WebSocket frames, with the active algorithm beside the protocol
-- [Process ownership](docs/downstream-changes.md#process-ownership) with [procward](https://github.com/xz-dev/procward): Pi stops owned process trees when their task or Pi exits, and reaps an ordinary command's background jobs with that command. Cleanup is best effort on macOS. Use `process_list` and `process_kill` to manage tasks, or `--no-process-ownership` to opt out.
+- [Process ownership](docs/downstream-changes.md#process-ownership) with [procward](https://github.com/xz-dev/procward): Pi stops owned process trees when their task or Pi exits, and reaps an ordinary command's background jobs with that command. Cleanup is best effort on macOS. Use `process_list` and `process_kill` to manage tasks, or `--no-process-ownership` to opt out. On slow hosts and Android kernels without `CONFIG_PROC_CHILDREN`, Pi reads already-queued `READY` records without waiting for observer worker startup and falls back to `/proc` scanning.
 - Custom fail-fast patterns for terminal gateway errors
 - Actual connection and request mode beside Working (`SSE`, `WS/full`, `WS/continuation`, or another reported protocol)
 - Detach long tool calls, keep chatting (`tool_task`). Use `long_turn` only when the call must run asynchronously and is expected to take more than a minute; otherwise call the tool directly
@@ -89,7 +91,7 @@ Fixes:
 
 ## Installation
 
-xz-dev Pi is distributed through immutable [GitHub Releases](https://github.com/xz-dev/pi/releases). Each Release ships 14 ZIP archives: FreeBSD amd64 and arm64; Darwin x64 baseline/modern and arm64; Linux GNU and musl x64 baseline/modern and arm64; and Windows x64 baseline/modern and arm64, named `pi-<target>.zip`. Each ZIP holds exactly one file, the single-file executable `pi` (`pi.exe` on Windows). The x64 `baseline` and `modern` names are compatibility aliases for the same runtime-dispatched Bun target; they no longer select separate AVX2 and baseline implementations. On Linux, choose `gnu` for glibc systems and `musl` for musl systems. The extracted executable is the complete product; there is no wrapper and no companion `pi-native` binary. No Node.js, Bun, npm, package manager, or generated installer script is required.
+xz-dev Pi is distributed through immutable [GitHub Releases](https://github.com/xz-dev/pi/releases). The core Release matrix covers 14 targets: FreeBSD amd64 and arm64; Darwin x64 baseline/modern and arm64; Linux GNU and musl x64 baseline/modern and arm64; and Windows x64 baseline/modern and arm64, named `pi-<target>.zip` (each holding the single-file launcher executable `pi` or `pi.exe`). Android adds 4 architecture targets (`android-arm64`, `android-arm`, `android-x64`, `android-x86`). Every OS/CPU target also emits a `pi-<target>-system-node.zip` variant in the same packaging run, sharing the exact same app tree without a bundled Node.js runtime (using the first supported `node` on `PATH`, or exiting 127 when absent). Most targets bundle official `nodejs.org` v26.15.1 builds; `linux-arm64-musl` uses `unofficial-builds.nodejs.org`, and both Linux musl targets bundle a portable Alpine musl loader and C++ runtime libraries so they run on glibc hosts too. FreeBSD bundles official `pkg.freebsd.org` packages with ports shared libs, ICU data, and X11 libraries; Android bundles Termux Node.js 26.15.1 packages with OpenSSL config/CA roots and a static musl `procward` helper. On Linux, choose `gnu` for glibc systems and `musl` for musl systems. The extracted bundled executable is the complete product with no external Node.js, Bun, npm, or package manager required.
 
 The executable embeds Bun's JIT runtime and precompiled JavaScript bytecode. All 14 Release targets use `--minify --bytecode --format=esm`, moving parsing and initial bytecode generation to build time without disabling runtime JIT.
 
@@ -130,7 +132,7 @@ unzip pi-freebsd-<arch>.zip
 ./pi --version
 ```
 
-`fd-find` is the Rust search tool, not FreeBSD's unrelated `fd` package. Bash is optional: command tools fall back to `/bin/sh`. No Node.js or Bun installation is needed. Desktop clipboard reads require `pkg install libxcb xclip` for X11, or `pkg install wl-clipboard` for Wayland. Without a display, copy uses terminal OSC 52; availability depends on the terminal.
+`fd-find` is the Rust search tool, not FreeBSD's unrelated `fd` package. Bash is optional: command tools fall back to `/bin/sh`. No Node.js or Bun installation is needed. The X11 clipboard helper ships with bundled `libxcb`, `libXau`, and `libXdmcp` libraries; Wayland clipboard reads still use `pkg install wl-clipboard`. Without a display, copy uses terminal OSC 52; availability depends on the terminal.
 
 ### Windows Scoop
 

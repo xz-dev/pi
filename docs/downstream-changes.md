@@ -5,7 +5,10 @@ Complete reference for every patch branch integrated into this fork, grouped by 
 ## Official Node.js distribution and single-file launcher
 
 - Ships an isolated private Node.js runtime (v26.15.1) built independently and reused long-term across Pi releases, rather than rebuilding Node per Pi version.
-- Uses official `nodejs.org` builds for all supported official platforms (Linux glibc/musl x64, Linux glibc arm64, macOS x64/arm64, Windows x64/arm64) and source builds from the official Node.js tarball for `linux-arm64-musl`, `freebsd-x64`, and `freebsd-arm64`.
+- Uses official `nodejs.org` builds for Linux glibc/musl x64, Linux glibc arm64, macOS x64/arm64, and Windows x64/arm64; uses `unofficial-builds.nodejs.org` for `linux-arm64-musl`, and bundles pinned Alpine musl loader/runtime libraries so both musl targets stay portable on glibc hosts (`scripts/lib/musl-portable-runtime.mjs`).
+- Assembles `freebsd-x64` and `freebsd-arm64` from official `pkg.freebsd.org` packages, bundling ports shared libraries, relative `npm` symlinks, ICU data for `npm`/`npx`/`corepack`, and a cross-built X11 clipboard helper with bundled `libxcb`/`libXau`/`libXdmcp` (`scripts/lib/freebsd-pkg-runtime.mjs`, `scripts/lib/freebsd-clipboard.mjs`).
+- Assembles `android-arm64`, `android-arm`, `android-x64`, and `android-x86` from pinned Termux packages (Node.js 26.15.1, `libsqlite3.so`, `libicudata.so.79`, OpenSSL config and CA roots), pinned registry `corepack`, and static musl `procward` helpers cross-built from `vendor/procward` with `rust-lld` (`scripts/lib/android-termux-runtime.mjs`, `scripts/lib/android-procward.mjs`).
+- Produces `pi-<target>-system-node.zip` in the same packaging run from the same staged app tree for every OS/CPU (`scripts/lib/system-node-variant.mjs`); it bundles no Node.js runtime, checks `^22.22.2 || ^24.15.0 || >=26.0.0` on `PATH`, and exits 127 when `node` is absent.
 - Single-file launcher (`pi-<target>.zip`, schema 7 `packaging: "binary"`) verifies and caches `runtime/<sha256>/` and `app/<sha256>/` separately in the user's platform data directory, preserving signed upgrade and rollback compatibility with `xz-v1.10.0-xz.520.1.ga499f530`.
 - Isolates host and extension processes from ambient `NODE_OPTIONS`, `NODE_PATH`, `NODE_COMPILE_CACHE`, and system Node toolchains by default, while keeping `extensionNodeToolchain: "system"` and ordinary Agent Shell environment restoration working.
 - Precompiles extensions during startup auto-install, installation, updates, and dependency changes, and folds TUI tool previews by wrapped visual rows (`patch/collapse-expanded-input`).
@@ -168,6 +171,7 @@ Pi owns every subprocess it starts and stops the whole tree, including `cmd &`, 
 - Default on. Opt out per invocation with `--no-process-ownership`, or for nested invocations with `PI_NO_PROCESS_OWNERSHIP=1`; both skip the helper entirely. An enabled build with a missing helper fails instead of silently opting out.
 - Build control: `PROCWARD=0` builds without the helper (Gentoo `USE=procward`). It is a build capability, not a runtime switch.
 - Work that must outlive Pi: the built-in `persistent-background-tasks` skill hands it to an external service manager or an existing tmux server.
+- Android and slow-host resilience: reads an already-queued `READY` record directly from the non-blocking Unix lifecycle pipe without waiting for observer worker startup, and scans `/proc` to inventory children when `CONFIG_PROC_CHILDREN` is absent (common on Android kernels). Android targets package static musl `procward` helpers linked with `rust-lld`.
 - Limits: not a security sandbox. macOS cleanup is best effort, not kernel containment. On Windows, Job close on owner loss can end Pi before shutdown hooks run.
 - Details: [Process ownership](process-ownership.md): integration, process tools, platform guarantees and verification.
 - Patch branch: [`patch/process-ownership`](https://github.com/xz-dev/pi/tree/patch/process-ownership)
