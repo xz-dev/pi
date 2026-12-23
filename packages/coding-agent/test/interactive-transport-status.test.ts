@@ -223,14 +223,18 @@ type WorkingLabelMode = {
 	isInitialized: boolean;
 	workingMessage: string | undefined;
 	currentTransport: string | undefined;
+	currentRequestPhase: "request" | "connecting" | "waiting" | "waiting output" | "response" | undefined;
+	currentRequestPhaseTransport: string | undefined;
 	defaultWorkingMessage: string;
 	workingVisible: boolean;
 	activeStatusIndicator: { kind: string; setMessage: (message: string) => void } | undefined;
+	pendingTools: { clear: () => void };
 	ui: { requestRender: () => void; terminal: { setProgress: (on: boolean) => void } };
 	settingsManager: { getShowTerminalProgress: () => boolean };
 	footer: { invalidate: () => void };
 	programStatus: { handleEvent: (event: AgentSessionEvent) => void };
 	clearStatusIndicator: () => void;
+	clearRequestPhase: () => void;
 	showWorkingStatusIndicator: () => void;
 	updateWorkingIndicatorMessage: () => void;
 	formatWorkingMessage: () => string;
@@ -240,7 +244,7 @@ type WorkingLabelMode = {
 describe("InteractiveMode working label", () => {
 	const proto = InteractiveMode.prototype as unknown as Pick<
 		WorkingLabelMode,
-		"updateWorkingIndicatorMessage" | "formatWorkingMessage" | "handleEvent"
+		"updateWorkingIndicatorMessage" | "formatWorkingMessage" | "handleEvent" | "clearRequestPhase"
 	>;
 
 	function fakeMode(): WorkingLabelMode {
@@ -248,14 +252,18 @@ describe("InteractiveMode working label", () => {
 			isInitialized: true,
 			workingMessage: undefined,
 			currentTransport: undefined,
+			currentRequestPhase: undefined,
+			currentRequestPhaseTransport: undefined,
 			defaultWorkingMessage: "Working",
 			workingVisible: true,
 			activeStatusIndicator: { kind: "working", setMessage: vi.fn() },
+			pendingTools: { clear: vi.fn() },
 			ui: { requestRender: vi.fn(), terminal: { setProgress: vi.fn() } },
 			settingsManager: { getShowTerminalProgress: () => false },
 			footer: { invalidate: vi.fn() },
 			programStatus: { handleEvent: vi.fn() },
 			clearStatusIndicator: vi.fn(),
+			clearRequestPhase: proto.clearRequestPhase,
 			showWorkingStatusIndicator: vi.fn(),
 			updateWorkingIndicatorMessage: proto.updateWorkingIndicatorMessage,
 			formatWorkingMessage: proto.formatWorkingMessage,
@@ -309,5 +317,55 @@ describe("InteractiveMode working label", () => {
 		expect(mode.formatWorkingMessage()).toBe("Working(SSE)");
 		await mode.handleEvent({ type: "transport_status", transport: "SSE gzip", model: fakeModel });
 		expect(mode.formatWorkingMessage()).toBe("Working(SSE gzip)");
+	});
+
+	it("renders request phases with the transport display hint first", async () => {
+		const mode = fakeMode();
+
+		await mode.handleEvent({ type: "request_phase", phase: "request", model: fakeModel });
+		expect(mode.formatWorkingMessage()).toBe("Working(request)");
+		await mode.handleEvent({
+			type: "request_phase",
+			phase: "waiting",
+			transport: "WS/full DEFLATE",
+			model: fakeModel,
+		});
+		expect(mode.formatWorkingMessage()).toBe("Working(WS/full DEFLATE · waiting)");
+		expect(mode.activeStatusIndicator?.setMessage).toHaveBeenLastCalledWith("Working(WS/full DEFLATE · waiting)");
+		await mode.handleEvent({
+			type: "request_phase",
+			phase: "waiting output",
+			transport: "WS/full DEFLATE",
+			model: fakeModel,
+		});
+		expect(mode.formatWorkingMessage()).toBe("Working(WS/full DEFLATE · waiting output)");
+	});
+
+	it("clears the phase before tool execution while preserving the transport label", async () => {
+		const mode = fakeMode();
+
+		await mode.handleEvent({ type: "transport_status", transport: "SSE", model: fakeModel });
+		await mode.handleEvent({ type: "request_phase", phase: "response", transport: "SSE", model: fakeModel });
+		expect(mode.formatWorkingMessage()).toBe("Working(SSE · response)");
+
+		await mode.handleEvent({ type: "message_end", message: createAssistantMessage("ok") });
+		expect(mode.formatWorkingMessage()).toBe("Working(SSE)");
+	});
+
+	it("does not carry a phase across turns or runs but keeps custom messages verbatim", async () => {
+		const mode = fakeMode();
+
+		await mode.handleEvent({ type: "request_phase", phase: "waiting output", transport: "SSE", model: fakeModel });
+		await mode.handleEvent({ type: "turn_start" });
+		expect(mode.formatWorkingMessage()).toBe("Working");
+
+		await mode.handleEvent({ type: "request_phase", phase: "response", transport: "SSE", model: fakeModel });
+		mode.workingMessage = "Custom progress";
+		await mode.handleEvent({ type: "request_phase", phase: "waiting", transport: "WS", model: fakeModel });
+		expect(mode.activeStatusIndicator?.setMessage).toHaveBeenLastCalledWith("Custom progress");
+
+		mode.workingMessage = undefined;
+		await mode.handleEvent({ type: "agent_end", messages: [], willRetry: false });
+		expect(mode.formatWorkingMessage()).toBe("Working");
 	});
 });
