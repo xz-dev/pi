@@ -121,6 +121,7 @@ export interface AgentOptions {
 	onPayload?: SimpleStreamOptions["onPayload"];
 	onResponse?: SimpleStreamOptions["onResponse"];
 	onProviderStreamEvent?: SimpleStreamOptions["onProviderStreamEvent"];
+	onRequestPhase?: SimpleStreamOptions["onRequestPhase"];
 	beforeToolCall?: (context: BeforeToolCallContext, signal?: AbortSignal) => Promise<BeforeToolCallResult | undefined>;
 	afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
 	finishTurn?: FinishTurn;
@@ -204,6 +205,7 @@ export class Agent {
 	public onPayload?: SimpleStreamOptions["onPayload"];
 	public onResponse?: SimpleStreamOptions["onResponse"];
 	public onProviderStreamEvent?: SimpleStreamOptions["onProviderStreamEvent"];
+	public onRequestPhase?: SimpleStreamOptions["onRequestPhase"];
 	public beforeToolCall?: (
 		context: BeforeToolCallContext,
 		signal?: AbortSignal,
@@ -246,6 +248,7 @@ export class Agent {
 		this.onPayload = runtimeOptions.onPayload;
 		this.onResponse = runtimeOptions.onResponse;
 		this.onProviderStreamEvent = runtimeOptions.onProviderStreamEvent;
+		this.onRequestPhase = runtimeOptions.onRequestPhase;
 		this.beforeToolCall = runtimeOptions.beforeToolCall;
 		this.afterToolCall = runtimeOptions.afterToolCall;
 		this.finishTurn = runtimeOptions.finishTurn;
@@ -482,6 +485,7 @@ export class Agent {
 			onPayload: this.onPayload,
 			onResponse: this.onResponse,
 			onProviderStreamEvent: this.onProviderStreamEvent,
+			onRequestPhase: this.onRequestPhase,
 			transport: this.transport,
 			thinkingBudgets: this.thinkingBudgets,
 			maxRetryDelayMs: this.maxRetryDelayMs,

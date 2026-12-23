@@ -85,6 +85,15 @@ function transportEvents(events: AgentEvent[]): (string | undefined)[] {
 		.map((event) => event.transport);
 }
 
+function requestPhaseEvents(events: AgentEvent[]): Array<{ phase: string; transport?: string }> {
+	return events
+		.filter((event): event is Extract<AgentEvent, { type: "request_phase" }> => event.type === "request_phase")
+		.map((event) => ({
+			phase: event.phase,
+			...(event.transport !== undefined ? { transport: event.transport } : {}),
+		}));
+}
+
 function loopConfig(model = getModel("openai", "gpt-4o-mini")!): AgentLoopConfig {
 	return {
 		model,
@@ -103,6 +112,194 @@ function collectEvents(agent: Agent): AgentEvent[] {
 	});
 	return events;
 }
+
+describe("request_phase progress", () => {
+	it("tracks concrete dispatch, response headers, and meaningful normalized output", async () => {
+		const agent = createAgent((model, _context, options) => {
+			const stream = createAssistantMessageEventStream();
+			queueMicrotask(async () => {
+				options?.onRequestSent?.();
+				await options?.onResponse?.({ status: 200, headers: {} }, model);
+				const empty = {
+					...createAssistantMessage(""),
+					content: [{ type: "text" as const, text: "" }],
+				};
+				stream.push({ type: "start", partial: empty });
+				stream.push({ type: "text_start", contentIndex: 0, partial: empty });
+				const partial = {
+					...empty,
+					content: [{ type: "text" as const, text: "Hi" }],
+				};
+				stream.push({ type: "text_delta", contentIndex: 0, delta: "Hi", partial });
+				stream.push({ type: "done", reason: "stop", message: { ...partial, stopReason: "stop" } });
+			});
+			return stream;
+		});
+
+		const events = collectEvents(agent);
+		const preparing = Promise.withResolvers<void>();
+		const ready = Promise.withResolvers<void>();
+		agent.transformContext = async (messages) => {
+			preparing.resolve();
+			await ready.promise;
+			return messages;
+		};
+		const run = agent.prompt("hello");
+		await preparing.promise;
+		expect(requestPhaseEvents(events)).toEqual([]);
+		ready.resolve();
+		await run;
+
+		expect(requestPhaseEvents(events)).toEqual([
+			{ phase: "request" },
+			{ phase: "waiting" },
+			{ phase: "waiting output" },
+			{ phase: "response" },
+		]);
+	});
+
+	it("takes the transport display hint from a provider reporting its own phases", async () => {
+		const agent = createAgent((model, _context, options) => {
+			const stream = createAssistantMessageEventStream();
+			queueMicrotask(async () => {
+				options?.onRequestPhase?.("connecting");
+				await options?.onTransport?.("WS/full", model);
+				options?.onRequestPhase?.("waiting", "WS/full");
+				const msg = createAssistantMessage("ok");
+				stream.push({ type: "start", partial: msg });
+				stream.push({ type: "done", reason: "stop", message: msg });
+			});
+			return stream;
+		});
+
+		const events = collectEvents(agent);
+		await agent.prompt("hello");
+
+		const phases = requestPhaseEvents(events);
+		expect(phases[0]).toEqual({ phase: "request" });
+		expect(phases).toContainEqual({ phase: "connecting" });
+		expect(phases).toContainEqual({ phase: "connecting", transport: "WS/full" });
+		expect(phases.at(-1)).toEqual({ phase: "waiting", transport: "WS/full" });
+	});
+
+	it("preserves onPayload exactly and chains the original request observers", async () => {
+		const payload = { original: true };
+		const replacement = { replaced: true };
+		const onPayload = vi.fn(() => replacement);
+		const onRequestSent = vi.fn();
+		const onResponse = vi.fn();
+		const onProviderStreamEvent = vi.fn();
+		const observedPhases: Array<{ phase: string; transport?: string }> = [];
+		const config: AgentLoopConfig = {
+			...loopConfig(),
+			onPayload,
+			onRequestSent,
+			onResponse,
+			onProviderStreamEvent,
+			onRequestPhase: (phase, transport) => {
+				observedPhases.push({ phase, ...(transport !== undefined ? { transport } : {}) });
+			},
+		};
+		const streamFn: StreamFn = (model, _context, options) => {
+			expect(options?.onPayload).toBe(onPayload);
+			const stream = createAssistantMessageEventStream();
+			queueMicrotask(async () => {
+				expect(await options?.onPayload?.(payload, model)).toBe(replacement);
+				options?.onRequestSent?.();
+				await options?.onResponse?.({ status: 200, headers: {} }, model);
+				await options?.onProviderStreamEvent?.({ type: "response.created" }, model);
+				const msg = createAssistantMessage("ok");
+				stream.push({ type: "start", partial: msg });
+				stream.push({ type: "done", reason: "stop", message: msg });
+			});
+			return stream;
+		};
+
+		const events: AgentEvent[] = [];
+		await runAgentLoop(
+			[{ role: "user", content: "hi", timestamp: Date.now() }],
+			{ messages: [] },
+			config,
+			async (event) => {
+				events.push(event);
+			},
+			undefined,
+			streamFn,
+		);
+
+		expect(onPayload).toHaveBeenCalledWith(payload, expect.anything());
+		expect(onRequestSent).toHaveBeenCalledOnce();
+		expect(onResponse).toHaveBeenCalledWith({ status: 200, headers: {} }, expect.anything());
+		expect(onProviderStreamEvent).toHaveBeenCalledWith({ type: "response.created" }, expect.anything());
+		expect(observedPhases.map((entry) => entry.phase)).toEqual(["request", "waiting", "waiting output"]);
+		expect(requestPhaseEvents(events).map((entry) => entry.phase)).toEqual(["request", "waiting", "waiting output"]);
+	});
+
+	it("does not wait for model output on a failed HTTP attempt", async () => {
+		const events: AgentEvent[] = [];
+		const statuses: number[] = [];
+		await runAgentLoop(
+			[{ role: "user", content: "hello", timestamp: Date.now() }],
+			{ messages: [] },
+			{
+				...loopConfig(),
+				onResponse: ({ status }) => {
+					statuses.push(status);
+				},
+			},
+			async (event) => {
+				events.push(event);
+			},
+			undefined,
+			async (model, _context, options) => {
+				await options?.onPayload?.({}, model);
+				options?.onRequestPhase?.("waiting", "SSE");
+				await options?.onResponse?.({ status: 503, headers: {} }, model);
+				options?.onRequestPhase?.("waiting", "SSE");
+				expect(requestPhaseEvents(events).map(({ phase }) => phase)).toEqual([
+					"request",
+					"waiting",
+					"request",
+					"waiting",
+				]);
+				await options?.onResponse?.({ status: 200, headers: {} }, model);
+				const stream = createAssistantMessageEventStream();
+				const message = createAssistantMessage("ok");
+				stream.push({ type: "start", partial: message });
+				stream.push({ type: "text_end", contentIndex: 0, content: "ok", partial: message });
+				stream.push({ type: "done", reason: "stop", message });
+				return stream;
+			},
+		);
+		expect(statuses).toEqual([503, 200]);
+		expect(
+			requestPhaseEvents(events)
+				.slice(-2)
+				.map(({ phase }) => phase),
+		).toEqual(["waiting output", "response"]);
+	});
+
+	it("ignores late provider phase callbacks after the request settles", async () => {
+		let emitLate: (() => void) | undefined;
+		const agent = createAgent((_model, _context, options) => {
+			const stream = createAssistantMessageEventStream();
+			queueMicrotask(() => {
+				const msg = createAssistantMessage("ok");
+				stream.push({ type: "start", partial: msg });
+				stream.push({ type: "done", reason: "stop", message: msg });
+				emitLate = () => options?.onRequestPhase?.("waiting", "SSE");
+			});
+			return stream;
+		});
+
+		const events = collectEvents(agent);
+		await agent.prompt("hello");
+		const before = requestPhaseEvents(events);
+		emitLate?.();
+
+		expect(requestPhaseEvents(events)).toEqual(before);
+	});
+});
 
 describe("transport_status request lifecycle", () => {
 	it("emits a terminal clear when the request settles with a known transport", async () => {

@@ -5,7 +5,9 @@
 
 import {
 	type AssistantMessage,
+	type AssistantMessageEvent,
 	type ClientIdentity,
+	createRequestProgress,
 	EventStream,
 	getCurrentTools,
 	getToolStateChanges,
@@ -394,13 +396,13 @@ async function streamAssistantResponse(
 	emit: AgentEventSink,
 	streamFunction: StreamFn,
 ): Promise<AssistantMessage> {
-	// The transport hook is scoped to this request: callbacks arriving after the
-	// request settled (adapter internals, or a cancelled/replaced request) or
-	// after the run's signal aborted must not emit stale labels.
+	// The transport and phase hooks are scoped to this request: callbacks arriving
+	// after the request settled (adapter internals, or a cancelled/replaced request)
+	// or after the run's signal aborted must not emit stale labels.
 	let requestSettled = false;
 	let lastTransport: string | undefined;
 	// Events expose model identifiers only; headers and other caller-supplied
-	// credentials stay on the full model object passed to onTransport.
+	// credentials stay on the full model object passed to the original observers.
 	const eventModel = { id: config.model.id, api: config.model.api, provider: config.model.provider };
 	const notifyTransport = async (transport: string | undefined) => {
 		await emit({ type: "transport_status", transport, model: eventModel });
@@ -415,6 +417,13 @@ async function streamAssistantResponse(
 		lastTransport = undefined;
 		await notifyTransport(undefined);
 	};
+	let phaseReported = false;
+	const progress = createRequestProgress(async (phase, transport) => {
+		if (requestSettled) return;
+		phaseReported = true;
+		await emit({ type: "request_phase", phase, ...(transport ? { transport } : {}), model: eventModel });
+		if (!requestSettled && !signal?.aborted) await config.onRequestPhase?.(phase, transport);
+	}, signal);
 	// Abort retires the request synchronously and clears a known transport
 	// promptly; a late-arriving stream factory can no longer report or clear.
 	const onAbort = () => {
@@ -423,20 +432,43 @@ async function streamAssistantResponse(
 	};
 	signal?.addEventListener("abort", onAbort, { once: true });
 
-	// The stream function receives the original options plus the scoped
-	// onTransport hook; everything else passes through unchanged.
-	const scopedStreamFn: StreamFn = (model, llmContext, options) =>
-		streamFunction(model, llmContext, {
+	// The stream function receives the original callbacks chained through the
+	// scoped progress observer where the provider already exposes evidence.
+	// `onPayload` passes through unchanged: payload submission is not dispatch.
+	const scopedStreamFn: StreamFn = (model, llmContext, options) => {
+		const callerOnRequestSent = options?.onRequestSent;
+		const callerOnResponse = options?.onResponse;
+		const callerOnProviderStreamEvent = options?.onProviderStreamEvent;
+		const stream = streamFunction(model, llmContext, {
 			...options,
+			onRequestSent: () => {
+				progress.report("waiting");
+				callerOnRequestSent?.();
+			},
+			onResponse: (response, responseModel) => {
+				// Adapters can expose a failed attempt before an internal retry.
+				progress.report(response.status >= 200 && response.status < 300 ? "waiting output" : "request");
+				return callerOnResponse?.(response, responseModel);
+			},
+			onProviderStreamEvent: (data, eventModel) => {
+				progress.report("waiting output");
+				return callerOnProviderStreamEvent?.(data, eventModel);
+			},
+			onRequestPhase: progress.report,
 			onTransport: async (transport) => {
 				if (requestSettled || signal?.aborted) return;
 				lastTransport = transport;
 				await notifyTransport(transport);
+				progress.setTransport(transport);
 			},
 		});
+		// A synchronous factory failure never started a request. Do not reset an already active phase.
+		if (!phaseReported) progress.report("request");
+		return stream;
+	};
 
 	try {
-		return await consumeAssistantResponse(context, config, signal, emit, scopedStreamFn);
+		return await consumeAssistantResponse(context, config, signal, emit, scopedStreamFn, progress.observeOutput);
 	} finally {
 		requestSettled = true;
 		signal?.removeEventListener("abort", onAbort);
@@ -450,6 +482,7 @@ async function consumeAssistantResponse(
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
 	streamFunction: StreamFn,
+	onAssistantEvent: (event: AssistantMessageEvent) => void,
 ): Promise<AssistantMessage> {
 	// Apply context transform if configured (AgentMessage[] → AgentMessage[])
 	let messages = context.messages;
@@ -496,6 +529,7 @@ async function consumeAssistantResponse(
 			case "toolcall_start":
 			case "toolcall_delta":
 			case "toolcall_end":
+				onAssistantEvent(event);
 				if (partialMessage) {
 					partialMessage = event.partial;
 					context.messages[context.messages.length - 1] = partialMessage;
