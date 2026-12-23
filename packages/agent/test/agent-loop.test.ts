@@ -1902,6 +1902,7 @@ describe("agentLoop with AgentMessage", () => {
 			"message_end",
 			"message_start",
 			"message_end",
+			"request_phase",
 			"message_start",
 			"message_end",
 			"tool_execution_start",
