@@ -146,6 +146,22 @@ jobs:
         shell: bash
         run: node scripts/release-model-input.mjs install "$RUNNER_TEMP/release-model-input"
       - run: npm run build:offline
+      - name: Install portable musl ELF tools
+        if: contains(matrix.id, '-musl')
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y patchelf llvm
+          if ! command -v llvm-strip >/dev/null || ! command -v llvm-readelf >/dev/null; then
+            llvm_bin=$(find /usr/lib -maxdepth 2 -type d -path '/usr/lib/llvm-*/bin' | sort -V | tail -n 1)
+            test -n "$llvm_bin"
+            echo "$llvm_bin" >> "$GITHUB_PATH"
+            export PATH="$llvm_bin:$PATH"
+          fi
+          command -v patchelf
+          command -v llvm-strip
+          command -v llvm-readelf
       - name: Stage upstream musl clipboard helper and provenance
         if: contains(matrix.id, '-musl')
         shell: bash
