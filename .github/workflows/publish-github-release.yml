@@ -295,7 +295,7 @@ jobs:
       - name: Build and accept FreeBSD
         uses: vmactions/freebsd-vm@a2f9a41fa97f6848b8c3b791087dfcdaa5b473ff # v1.5.8
         with:
-          release: "14.3"
+          release: "15.0"
           arch: ${{ matrix.arch }}
           mem: ${{ matrix.mem }}
           # rsync pushes the checkout (including .artifacts/release-model-input) before running the guest script.
@@ -703,7 +703,7 @@ jobs:
       - name: Verify signed FreeBSD self-update
         uses: vmactions/freebsd-vm@a2f9a41fa97f6848b8c3b791087dfcdaa5b473ff # v1.5.8
         with:
-          release: "14.3"
+          release: "15.0"
           arch: ${{ matrix.arch }}
           mem: ${{ matrix.mem }}
           prepare: pkg install -y node22
