@@ -1,0 +1,6 @@
+- [x] Bundle portable Alpine musl loader and runtime libraries for Linux musl targets.
+- [x] Assemble FreeBSD runtimes from `pkg.freebsd.org` with relative npm symlinks, ICU data, and bundled X11 clipboard libraries.
+- [x] Assemble Android 4-arch runtimes from Termux packages with OpenSSL config/CA roots and static musl `procward` helpers.
+- [x] Emit `pi-<target>-system-node.zip` in the same packaging run as the bundled variant.
+- [x] Read already-queued `READY` records directly on non-blocking Linux/Android lifecycle pipes and fall back to `/proc` scanning without `CONFIG_PROC_CHILDREN`.
+- [x] Sync delta specs into `openspec/specs/` and pass `openspec validate --all --strict`.
