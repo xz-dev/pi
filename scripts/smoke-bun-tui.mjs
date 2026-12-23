@@ -26,9 +26,54 @@ const markerTailLength = Math.max(startupBenchmarkCompleteMarker.length, "__PI_S
 // Keep the serialized tail below 3.1 KB so the complete diagnostic remains below 5 KB.
 const diagnosticTailLength = 512;
 const decoder = new TextDecoder();
+const prewarmPrefixes = [
+	"Pi: Preparing V8 compile cache (",
+	"Pi: Rebuilding runtime cache (",
+	"Pi: Waiting for another Pi instance to finish compilation (",
+];
+const prewarmNoticePrefix = "Pi: continuing without prewarm: ";
 let outputBytes = 0;
 let markerTail = "";
 let diagnosticTail = "";
+let prewarmLine = "";
+let prewarmErasePending = false;
+
+// node-runtime.mjs writes pre-TUI compile-cache status lines to stderr before
+// importing cli.js. Ignore those lines (including split PTY chunks) so Ctrl-C/Ctrl-D
+// only fires once actual TUI output arrives.
+function isPrewarmSegment(segment, allowShortPrefix) {
+	if (segment.length === 0) return true;
+	if (segment.startsWith(prewarmNoticePrefix)) return true;
+	for (const prefix of prewarmPrefixes) {
+		if (segment.startsWith(prefix)) {
+			const rest = segment.slice(prefix.length);
+			if (/^\d*(?:\.\d*)?s?\)?$/.test(rest)) return true;
+			return false;
+		}
+		if (prefix.startsWith(segment) && (segment.startsWith("Pi:") || allowShortPrefix)) return true;
+	}
+	if (segment === "\x1b" || segment === "\x1b[" || segment === "\x1b[2") return true;
+	return false;
+}
+
+function consumePrewarmOutput(chunk) {
+	for (const part of chunk.split(/([\r\n]+)/)) {
+		if (part.length === 0) continue;
+		if (part[0] === "\r" || part[0] === "\n") {
+			if (prewarmLine.length > 0 && !isPrewarmSegment(prewarmLine, prewarmErasePending)) return true;
+			prewarmLine = "";
+			prewarmErasePending = false;
+			continue;
+		}
+		prewarmLine += part;
+		if (prewarmLine.includes("\x1b[2K")) {
+			prewarmErasePending = true;
+			prewarmLine = prewarmLine.replace(/\x1b\[2K/g, "");
+		}
+		if (!isPrewarmSegment(prewarmLine, prewarmErasePending)) return true;
+	}
+	return false;
+}
 let lastBenchmarkStage = null;
 let benchmarkCompleted = startupBenchmark ? false : null;
 const terminalClosure = Promise.withResolvers();
@@ -63,6 +108,7 @@ const child = Bun.spawn([executable], {
 				markerTail = decoded.slice(-markerTailLength);
 			}
 			if (observedOutput) return;
+			if (!consumePrewarmOutput(decodedChunk)) return;
 			observedOutput = true;
 			// The first output byte can arrive before the editor handles input, so a
 			// single early ctrl+v may be dropped. Retry a few times, spaced so native
