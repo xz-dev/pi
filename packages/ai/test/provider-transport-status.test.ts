@@ -204,6 +204,39 @@ const cases: Case[] = [
 	},
 ];
 
+describe("request progress during compression", () => {
+	it("waits for Anthropic dispatch, not payload construction or a pending compression probe", async () => {
+		const progress: string[] = [];
+		const probing = Promise.withResolvers<void>();
+		const permit = Promise.withResolvers<void>();
+		const reply = Promise.withResolvers<Response>();
+		const sent = Promise.withResolvers<void>();
+		vi.stubGlobal("fetch", () => {
+			sent.resolve();
+			return reply.promise;
+		});
+		const options = {
+			apiKey: "sk-ant-progress",
+			onRequestPhase: (phase: string, transport?: string) => progress.push(`${transport}: ${phase}`),
+			onTransport: async (label?: string) => {
+				if (label?.includes(" try ")) {
+					probing.resolve();
+					await permit.promise;
+				}
+			},
+		};
+		const result = streamAnthropic(anthropicModel, context, options).result();
+		await probing.promise;
+		expect(progress).toEqual([]);
+		permit.resolve();
+		await sent.promise;
+		const atDispatch = [...progress];
+		reply.resolve(new Response(anthropicSse(), { headers: { "content-type": "text/event-stream" } }));
+		expect((await result).stopReason).toBe("stop");
+		expect(atDispatch).toEqual(["SSE gzip: waiting"]);
+	});
+});
+
 describe("onTransport SSE reporting", () => {
 	for (const testCase of cases) {
 		it(`reports SSE for a valid ${testCase.name} stream`, async () => {
