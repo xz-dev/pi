@@ -19,6 +19,7 @@ import { AssistantMessageEventStream, emitTransport } from "../utils/event-strea
 import { shortHash } from "../utils/hash.ts";
 import { headersToRecord } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
+import { providerFetch } from "../utils/provider-http-fetch.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { SseDecoder } from "../utils/sse.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
@@ -322,7 +323,7 @@ async function requestMistralStream(
 	const combinedSignal = combineAbortSignals([options?.signal, headerTimeoutSignal]);
 	let response: Response;
 	try {
-		response = await (options?.fetch ?? globalThis.fetch)(url, {
+		response = await providerFetch(options)(url, {
 			method: "POST",
 			headers,
 			body: JSON.stringify(toMistralWirePayload(payload)),
