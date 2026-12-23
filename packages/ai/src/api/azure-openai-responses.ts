@@ -194,11 +194,9 @@ function createClient(model: Model<"azure-openai-responses">, apiKey: string, op
 		apiKey,
 		apiVersion,
 		dangerouslyAllowBrowser: true,
-		fetch:
-			options?.fetch ??
-			createProviderCompressionFetch(undefined, options?.env, (encoding) =>
-				emitTransport(options?.onTransport, probeTransportLabel("SSE", encoding), model),
-			),
+		fetch: createProviderCompressionFetch(options, (encoding) =>
+			emitTransport(options?.onTransport, probeTransportLabel("SSE", encoding), model),
+		),
 		defaultHeaders: headers,
 		baseURL: baseUrl,
 	});

@@ -774,10 +774,9 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					model,
 					apiKey,
 					options?.headers,
-					options?.fetch ??
-						createProviderCompressionFetch(undefined, options?.env, (encoding) =>
-							emitTransport(options?.onTransport, probeTransportLabel("SSE", encoding), model),
-						),
+					createProviderCompressionFetch(options, (encoding) =>
+						emitTransport(options?.onTransport, probeTransportLabel("SSE", encoding), model),
+					),
 					copilotDynamicHeaders,
 					cacheSessionId,
 					federation,

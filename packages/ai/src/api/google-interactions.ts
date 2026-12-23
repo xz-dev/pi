@@ -26,6 +26,7 @@ import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { headersToRecord, providerHeadersToRecord } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
 import { parseToolCallArguments } from "../utils/json-parse.ts";
+import { providerFetch } from "../utils/provider-http-fetch.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { SseDecoder } from "../utils/sse.ts";
@@ -133,7 +134,7 @@ export const stream: StreamFunction<"google-interactions", GoogleInteractionsOpt
 						: headerTimeout.signal;
 					let res: Response;
 					try {
-						res = await (options?.fetch ?? globalThis.fetch)(url, {
+						res = await providerFetch(options)(url, {
 							method: "POST",
 							headers: providerHeadersToRecord(
 								getIdentityHeaders(model, options?.identity),
