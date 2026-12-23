@@ -2649,12 +2649,6 @@ export class InteractiveMode {
 		return label ? `${this.defaultWorkingMessage}(${label})` : this.defaultWorkingMessage;
 	}
 
-	private clearRequestPhase(): void {
-		if (this.requestProgress === undefined) return;
-		this.requestProgress = undefined;
-		this.updateWorkingIndicatorMessage();
-	}
-
 	private showWorkingStatusIndicator(): void {
 		const colorFn = isEmbeddedStatus(this.editor)
 			? (text: string) =>
@@ -2780,7 +2774,12 @@ export class InteractiveMode {
 		this.updateTerminalTitle();
 		this.workingMessage = undefined;
 		this.workingVisible = true;
-		this.clearRequestPhase();
+		if (this.requestProgress !== undefined) {
+			this.requestProgress = undefined;
+			if (this.activeStatusIndicator?.kind === "working") {
+				this.updateWorkingIndicatorMessage();
+			}
+		}
 		this.setWorkingIndicator();
 		if (this.activeStatusIndicator?.kind === "working") {
 			this.activeStatusIndicator.setMessage(
@@ -3754,8 +3753,14 @@ export class InteractiveMode {
 
 		this.footer.invalidate();
 		this.programStatus.handleEvent(event);
-		if (event.type === "turn_start" || (event.type === "message_end" && event.message.role === "assistant")) {
-			this.clearRequestPhase();
+		if (
+			this.requestProgress !== undefined &&
+			(event.type === "turn_start" || (event.type === "message_end" && event.message.role === "assistant"))
+		) {
+			this.requestProgress = undefined;
+			if (this.activeStatusIndicator?.kind === "working") {
+				this.updateWorkingIndicatorMessage();
+			}
 		}
 		// The session file, and with it the resume command, appears when the first prompt is written, which
 		// happens after its message_end reaches listeners. The reply's message_start or the run's end sees it.
@@ -3764,7 +3769,12 @@ export class InteractiveMode {
 		switch (event.type) {
 			case "agent_start":
 				this.pendingTools.clear();
-				this.clearRequestPhase();
+				if (this.requestProgress !== undefined) {
+					this.requestProgress = undefined;
+					if (this.activeStatusIndicator?.kind === "working") {
+						this.updateWorkingIndicatorMessage();
+					}
+				}
 				// Restore main escape handler if retry handler is still active
 				// (retry success event fires later, but we need main handler now)
 				if (this.retryEscapeHandler) {
@@ -3863,7 +3873,9 @@ export class InteractiveMode {
 
 			case "request_phase":
 				this.requestProgress = formatRequestPhase(event.phase, event.transport);
-				this.updateWorkingIndicatorMessage();
+				if (this.activeStatusIndicator?.kind === "working") {
+					this.updateWorkingIndicatorMessage();
+				}
 				this.ui.requestRender();
 				break;
 
@@ -4025,7 +4037,12 @@ export class InteractiveMode {
 					this.ui.terminal.setProgress(false);
 				}
 				this.currentTransport = undefined;
-				this.clearRequestPhase();
+				if (this.requestProgress !== undefined) {
+					this.requestProgress = undefined;
+					if (this.activeStatusIndicator?.kind === "working") {
+						this.updateWorkingIndicatorMessage();
+					}
+				}
 				this.clearStatusIndicator("working");
 				if (this.streamingComponent) {
 					this.chatContainer.removeChild(this.streamingComponent);
