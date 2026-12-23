@@ -161,7 +161,11 @@ jobs:
           if [[ '${{ matrix.id }}' == windows-* ]]; then args+=(--hydrate-target-deps); fi
           if [[ '${{ matrix.id }}' == *-musl* ]]; then args+=(--clipboard-musl-dir "$RUNNER_TEMP/clipboard-musl"); fi
           scripts/build-binaries.sh "${args[@]}"
-          test "$(find "$RUNNER_TEMP/target" -maxdepth 1 -type f -name 'pi-*' | wc -l)" -eq 1
+          bin_name="pi-${{ matrix.id }}"
+          if [[ '${{ matrix.id }}' == windows-* ]]; then bin_name="$bin_name.exe"; fi
+          test -f "$RUNNER_TEMP/target/$bin_name"
+          test "$(find "$RUNNER_TEMP/target" -maxdepth 1 -type f -name 'pi-*' ! -name '*.zip' | wc -l)" -eq 1
+          test -s "$RUNNER_TEMP/target/pi-${{ matrix.id }}-system-node.zip"
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Execute isolated native smoke on the build runner
         if: matrix.smokeInBuild
@@ -187,6 +191,35 @@ jobs:
           suite=host
           if [[ '${{ matrix.id }}' == linux-x64-gnu-modern ]]; then suite=full; fi
           node scripts/e2e-extension-startup.mjs "$bin" "$RUNNER_TEMP/extension-startup-evidence" "$suite"
+      - name: Verify system-node variant in the same run
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          unset PI_NO_PROCESS_OWNERSHIP
+          archive="$RUNNER_TEMP/target/pi-${{ matrix.id }}-system-node.zip"
+          test -s "$archive"
+          work="$RUNNER_TEMP/system-node-smoke"
+          rm -rf "$work" && mkdir -p "$work/empty"
+          unzip -q "$archive" -d "$work"
+          root="$work/pi-${{ matrix.id }}-system-node"
+          test -d "$root/app"
+          forbidden=$(find "$root" -type f \( -name 'node' -o -name 'node.exe' \) -size +1048576c)
+          test -z "$forbidden"
+          if [[ '${{ matrix.smokeInBuild }}' == 'true' ]]; then
+            empty_rc=0
+            env -i HOME="$work" PATH="$work/empty" /bin/sh "$root/pi" --version >"$work/empty.out" 2>"$work/empty.err" || empty_rc=$?
+            echo "system-node empty-PATH exit=$empty_rc"
+            test "$empty_rc" -eq 127
+            node_dir=$(dirname "$(command -v node)")
+            ok_rc=0
+            node_out=$(env -i HOME="$work" PI_CODING_AGENT_DIR="$work/agent" PI_SKIP_VERSION_CHECK=1 PATH="$node_dir:/usr/bin:/bin" /bin/sh "$root/pi" --version 2>"$work/ok.err") || ok_rc=$?
+            echo "system-node PATH-node exit=$ok_rc out=$node_out"
+            test "$ok_rc" -eq 0
+            test "$node_out" = "$RELEASE_VERSION"
+          fi
+          rm -rf "$work"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: matrix.smokeInBuild
         with: { name: "github-release-smoke-${{ github.sha }}-${{ matrix.id }}", path: "${{ runner.temp }}/smoke-record/${{ matrix.id }}.json", if-no-files-found: error, overwrite: true, retention-days: 14 }
@@ -214,7 +247,16 @@ jobs:
           overwrite: true
           retention-days: 14
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with: { name: "github-release-target-${{ github.sha }}-${{ matrix.id }}", path: "${{ runner.temp }}/target/pi-*", if-no-files-found: error, overwrite: true, retention-days: 14 }
+        with:
+          name: "github-release-target-${{ github.sha }}-${{ matrix.id }}"
+          path: |
+            ${{ runner.temp }}/target/pi-*
+            !${{ runner.temp }}/target/pi-*.zip
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: { name: "github-release-system-node-${{ github.sha }}-${{ matrix.id }}", path: "${{ runner.temp }}/target/pi-${{ matrix.id }}-system-node.zip", if-no-files-found: error, overwrite: true, retention-days: 14 }
 
   build-freebsd:
     needs: [release-matrix, generate-model-input]
@@ -250,6 +292,8 @@ jobs:
         with: { name: "github-release-target-${{ github.sha }}-${{ matrix.target }}", path: ".artifacts/freebsd-release/pi-${{ matrix.target }}", if-no-files-found: error, overwrite: true, retention-days: 14 }
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with: { name: "github-release-smoke-${{ github.sha }}-${{ matrix.target }}", path: ".artifacts/freebsd-release/${{ matrix.target }}.json", if-no-files-found: error, overwrite: true, retention-days: 14 }
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: { name: "github-release-system-node-${{ github.sha }}-${{ matrix.target }}", path: ".artifacts/freebsd-release/pi-${{ matrix.target }}-system-node.zip", if-no-files-found: error, overwrite: true, retention-days: 14 }
 
   aggregate-release-candidate:
     needs: [release-matrix, validate-source, build-target, build-freebsd]
@@ -263,9 +307,9 @@ jobs:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with: { pattern: "github-release-target-${{ github.sha }}-*", path: "${{ runner.temp }}/prebuilt", merge-multiple: true }
       - run: |
-          test "$(find "$RUNNER_TEMP/prebuilt" -maxdepth 1 -type f -name 'pi-*' | wc -l)" -eq 14
+          test "$(find "$RUNNER_TEMP/prebuilt" -maxdepth 1 -type f -name 'pi-*' ! -name '*.zip' | wc -l)" -eq 14
           # Artifact zips drop POSIX mode bits.
-          chmod +x "$RUNNER_TEMP"/prebuilt/pi-*
+          find "$RUNNER_TEMP/prebuilt" -maxdepth 1 -type f -name 'pi-*' ! -name '*.zip' -exec chmod +x {} +
           node scripts/prepare-github-release.mjs --out "$RUNNER_TEMP/pi-github-release" --prebuilt "$RUNNER_TEMP/prebuilt"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with: { name: "github-release-candidate-${{ github.sha }}", path: "${{ runner.temp }}/pi-github-release", if-no-files-found: error, overwrite: true, retention-days: 14 }
@@ -295,7 +339,7 @@ jobs:
         with: { name: "github-release-candidate-${{ github.sha }}", path: "${{ runner.temp }}/pi-github-release" }
       - name: Restore executable bits dropped by artifact transport
         shell: bash
-        run: chmod +x "$RUNNER_TEMP"/pi-github-release/pi-*
+        run: find "$RUNNER_TEMP/pi-github-release" -maxdepth 1 -type f -name 'pi-*' ! -name '*.zip' -exec chmod +x {} +
       - name: Execute final native archive
         if: matrix.executor == 'native'
         shell: bash
@@ -414,7 +458,7 @@ jobs:
         with: { name: "github-release-candidate-${{ github.sha }}", path: "${{ runner.temp }}/pi-github-release" }
       - name: Restore executable bits dropped by artifact transport
         shell: bash
-        run: chmod +x "$RUNNER_TEMP"/pi-github-release/pi-*
+        run: find "$RUNNER_TEMP/pi-github-release" -maxdepth 1 -type f -name 'pi-*' ! -name '*.zip' -exec chmod +x {} +
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with: { pattern: "github-release-smoke-${{ github.sha }}-*", path: "${{ runner.temp }}/smoke-records" }
       - run: |
@@ -438,7 +482,7 @@ jobs:
         with: { name: "github-release-accepted-${{ github.sha }}", path: "${{ runner.temp }}/pi-github-release" }
       - name: Restore executable bits dropped by artifact transport
         shell: bash
-        run: chmod +x "$RUNNER_TEMP"/pi-github-release/pi-*
+        run: find "$RUNNER_TEMP/pi-github-release" -maxdepth 1 -type f -name 'pi-*' ! -name '*.zip' -exec chmod +x {} +
       - run: node scripts/verify-github-release.mjs all "$RUNNER_TEMP/pi-github-release/release-manifest.json"
       - name: Attest exact Release subjects
         id: attest
@@ -485,7 +529,7 @@ jobs:
         with: { name: "github-release-attested-${{ github.sha }}", path: "${{ runner.temp }}/pi-github-release" }
       - name: Restore executable bits dropped by artifact transport
         shell: bash
-        run: chmod +x "$RUNNER_TEMP"/pi-github-release/pi-*
+        run: find "$RUNNER_TEMP/pi-github-release" -maxdepth 1 -type f -name 'pi-*' ! -name '*.zip' -exec chmod +x {} +
       - name: Update an extracted native bundle
         if: matrix.executor == 'native'
         env: { PI_XZ_EXECUTOR: native }
@@ -572,7 +616,7 @@ jobs:
         with: { name: "github-release-attested-${{ github.sha }}", path: "${{ runner.temp }}/pi-github-release" }
       - name: Restore executable bits dropped by artifact transport
         shell: bash
-        run: chmod +x "$RUNNER_TEMP"/pi-github-release/pi-*
+        run: find "$RUNNER_TEMP/pi-github-release" -maxdepth 1 -type f -name 'pi-*' ! -name '*.zip' -exec chmod +x {} +
       - name: Reverify signed Release subjects before publication
         run: |
           set -euo pipefail
