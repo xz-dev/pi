@@ -2783,6 +2783,18 @@ export class DefaultPackageManager implements PackageManager {
 
 	private async runNpmCommand(args: string[], options?: { cwd?: string; update?: boolean }): Promise<void> {
 		const npmCommand = this.getNpmCommand();
+		// Preserve a cloned git package's tracked package-lock.json: npm's pacote/lib/git.js
+		// canonicalizes git+https:// resolved URLs to git+ssh:// during `npm install`.
+		const effectiveArgs =
+			!npmCommand.embeddedBun &&
+			this.getPackageManagerName() === "npm" &&
+			options?.cwd !== undefined &&
+			args[0] === "install" &&
+			args.every((arg, index) => index === 0 || arg.startsWith("-")) &&
+			!args.some((arg) => arg === "--prefix" || arg.startsWith("--prefix=")) &&
+			existsSync(join(options.cwd, "package-lock.json"))
+				? ["ci", ...args.slice(1)]
+				: args;
 		const commandOptions = npmCommand.embeddedBun
 			? { cwd: options?.cwd, env: { BUN_BE_BUN: "1" } }
 			: options?.cwd === undefined
@@ -2790,11 +2802,11 @@ export class DefaultPackageManager implements PackageManager {
 				: { cwd: options.cwd };
 		const run = () =>
 			options?.update
-				? this.withUpdateRetry(args.join(" "), () =>
-						this.runCommand(npmCommand.command, [...npmCommand.args, ...args], commandOptions),
+				? this.withUpdateRetry(effectiveArgs.join(" "), () =>
+						this.runCommand(npmCommand.command, [...npmCommand.args, ...effectiveArgs], commandOptions),
 					)
-				: this.runCommand(npmCommand.command, [...npmCommand.args, ...args], commandOptions);
-		if (npmCommand.embeddedBun && (args[0] === "install" || args[0] === "update")) {
+				: this.runCommand(npmCommand.command, [...npmCommand.args, ...effectiveArgs], commandOptions);
+		if (npmCommand.embeddedBun && (effectiveArgs[0] === "install" || effectiveArgs[0] === "update")) {
 			const cwdIndex = args.indexOf("--cwd");
 			const cwd = cwdIndex >= 0 ? args[cwdIndex + 1] : options?.cwd;
 			await withBunGitIntegrityCompatibility(cwd ?? process.cwd(), run);
