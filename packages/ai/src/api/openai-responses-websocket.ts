@@ -2,6 +2,7 @@ import { createWebSocketProxyAgent, resolveEnvironmentProxy } from "@xz-dev/ai-t
 import type { ResponseInput, ResponseStreamEvent } from "openai/resources/responses/responses.js";
 import NodeWebSocket from "ws";
 
+import { createRequestProgress } from "../request-progress.ts";
 import { registerSessionResourceCleanup } from "../session-resources.ts";
 import type { Api, AssistantMessage, Model, ProviderEnv, ResponseCheckpoint, StreamOptions } from "../types.ts";
 import { formatThrownValue } from "../utils/diagnostics.ts";
