@@ -34,6 +34,7 @@ test("extension node fallback gates the Darwin build and the final Linux release
 	const buildEvidence = buildSteps.find(step => step.with?.name === "extension-node-fallback-${{ github.sha }}-${{ matrix.id }}");
 	assert.equal(buildEvidence.if, "always() && (matrix.smokeInBuild || startsWith(matrix.id, 'windows-'))");
 	assert.match(buildEvidence.with.path, /extension-node-fallback-evidence\/receipt\.json/);
+	assert.equal(buildEvidence.with["include-hidden-files"], true);
 
 	const acceptSteps = workflow.jobs["accept-release-candidate"].steps;
 	const acceptGate = acceptSteps.find(step => step.name === "Verify extension node fallback without a system node");
@@ -43,6 +44,7 @@ test("extension node fallback gates the Darwin build and the final Linux release
 	assert.equal(acceptGate["continue-on-error"], undefined);
 	const acceptEvidence = acceptSteps.find(step => step.with?.name === "extension-node-fallback-${{ github.sha }}");
 	assert.equal(acceptEvidence.if, "always() && matrix.target == 'linux-x64-gnu-modern'");
+	assert.equal(acceptEvidence.with["include-hidden-files"], true);
 	assert.equal(acceptEvidence.with["if-no-files-found"], "error");
 });
 
