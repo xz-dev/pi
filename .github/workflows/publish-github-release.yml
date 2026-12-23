@@ -259,6 +259,7 @@ jobs:
           path: |
             ${{ runner.temp }}/extension-node-fallback-evidence/receipt.json
             ${{ runner.temp }}/extension-node-fallback-evidence/*.log
+            ${{ runner.temp }}/extension-node-fallback-evidence/work/.fallback-acceptance/*.json
           if-no-files-found: ignore
           overwrite: true
           retention-days: 14
@@ -511,6 +512,7 @@ jobs:
           path: |
             ${{ runner.temp }}/extension-node-fallback-evidence/receipt.json
             ${{ runner.temp }}/extension-node-fallback-evidence/*.log
+            ${{ runner.temp }}/extension-node-fallback-evidence/work/.fallback-acceptance/*.json
           if-no-files-found: error
           overwrite: true
           retention-days: 14
