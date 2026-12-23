@@ -223,8 +223,7 @@ type WorkingLabelMode = {
 	isInitialized: boolean;
 	workingMessage: string | undefined;
 	currentTransport: string | undefined;
-	currentRequestPhase: "request" | "connecting" | "waiting" | "waiting output" | "response" | undefined;
-	currentRequestPhaseTransport: string | undefined;
+	requestProgress: string | undefined;
 	defaultWorkingMessage: string;
 	workingVisible: boolean;
 	activeStatusIndicator: { kind: string; setMessage: (message: string) => void } | undefined;
@@ -252,8 +251,7 @@ describe("InteractiveMode working label", () => {
 			isInitialized: true,
 			workingMessage: undefined,
 			currentTransport: undefined,
-			currentRequestPhase: undefined,
-			currentRequestPhaseTransport: undefined,
+			requestProgress: undefined,
 			defaultWorkingMessage: "Working",
 			workingVisible: true,
 			activeStatusIndicator: { kind: "working", setMessage: vi.fn() },
