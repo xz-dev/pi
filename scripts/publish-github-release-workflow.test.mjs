@@ -1161,3 +1161,25 @@ test("FreeBSD release verifies the pinned HTTPS git dependency before npm 12 roo
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("combined system-node verification, chmod hygiene, and Android 4-arch job stay enforced", () => {
+  assert.doesNotMatch(workflowText, /chmod \+x ".*pi-\*$/m, "blanket chmod +x must not hit .zip archives");
+  const sysnodeStep = workflow.jobs["build-target"].steps.find((step) => step.name === "Verify system-node variant in the same run");
+  assert.ok(sysnodeStep, "build-target must verify system-node variant in the same run");
+  assert.match(sysnodeStep.run, /unset PI_NO_PROCESS_OWNERSHIP/);
+  assert.match(sysnodeStep.run, /test "\$empty_rc" -eq 127/);
+  assert.match(sysnodeStep.run, /test "\$ok_rc" -eq 0/);
+  const freebsdScript = readFileSync(join(ROOT, "scripts", "freebsd-release.sh"), "utf8");
+  assert.match(freebsdScript, /system-node\.zip/);
+  assert.match(freebsdScript, /unset PI_NO_PROCESS_OWNERSHIP/);
+  assert.match(freebsdScript, /test "\$empty_rc" -eq 127/);
+  const androidJob = workflow.jobs["build-android"];
+  assert.ok(androidJob, "build-android job must be defined");
+  assert.deepEqual(androidJob.permissions, { contents: "read" });
+  assert.doesNotMatch(JSON.stringify(androidJob), /PI_NO_PROCESS_OWNERSHIP=1/);
+  const ids = androidJob.strategy.matrix.include.map((entry) => entry.id);
+  assert.deepEqual(ids, ["android-arm64", "android-arm", "android-x64", "android-x86"]);
+  const androidBuild = androidJob.steps.find((step) => step.name === "Build and check Android bundled and system-node variants together");
+  assert.ok(androidBuild, "build-android must build and check both variants together");
+  assert.match(androidBuild.run, /NOT RUN/);
+});
