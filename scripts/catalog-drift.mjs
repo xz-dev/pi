@@ -28,6 +28,11 @@ const scopes = {
 			"sends max_tokens for Z.AI completions models",
 		],
 	},
+	"providers.test.ts": {
+		provider: "amazon-bedrock",
+		suite: "builtin providers",
+		titles: ["records known direct-provider image request limits"],
+	},
 	"zai-coding-plan-models.test.ts": {
 		provider: "zai",
 		titles: ["uses API-equivalent reference costs for Coding Plan models"],
