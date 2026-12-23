@@ -10,7 +10,13 @@ fi
 
 # Run the check script (formatting, linting, and type checking)
 echo "Running formatting, linting, and type checking..."
-npm run check
+# In GitHub Actions the sync gate tolerates only the documented model-catalog
+# drift class, so run the same drift-aware check here instead of raw npm run check.
+if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+  bash scripts/check-allow-model-catalog-drift.sh
+else
+  npm run check
+fi
 if [ $? -ne 0 ]; then
   echo "❌ Checks failed. Please fix the errors before committing."
   exit 1
