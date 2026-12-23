@@ -1,5 +1,6 @@
 import type { ResponseInput, ResponseStreamEvent } from "openai/resources/responses/responses.js";
 
+import { createRequestProgress } from "../request-progress.ts";
 import { registerSessionResourceCleanup } from "../session-resources.ts";
 import type { Api, AssistantMessage, Model, ProviderEnv, ResponseCheckpoint, StreamOptions } from "../types.ts";
 import { formatThrownValue } from "../utils/diagnostics.ts";
@@ -14,7 +15,6 @@ import {
 	responseOutputItemsCapturable,
 	sha256Hex,
 } from "../utils/response-checkpoints.ts";
-import { createRequestProgress } from "../utils/response-progress.ts";
 import { CODEX_AUTO_WEBSOCKET_RETRIES } from "../utils/retry.ts";
 
 // ============================================================================
