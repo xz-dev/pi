@@ -1796,6 +1796,69 @@ if (args[0] === "root") console.log(${JSON.stringify(join(tempDir, "explicit roo
 			);
 		});
 
+		it("should use npm ci for git package dependencies with an existing package-lock.json", async () => {
+			settingsManager = SettingsManager.inMemory({
+				npmCommand: ["npm"],
+			});
+			packageManager = new DefaultPackageManager({
+				cwd: tempDir,
+				agentDir,
+				settingsManager,
+			});
+
+			const source = "git:github.com/user/locked-repo";
+			const targetDir = join(agentDir, "git", "github.com", "user", "locked-repo");
+			const runCommandSpy = vi
+				.spyOn(packageManager as any, "runCommand")
+				.mockImplementation(async (...callArgs: unknown[]) => {
+					const [command, args] = callArgs as [string, string[]];
+					if (command === "git" && args[0] === "clone") {
+						mkdirSync(targetDir, { recursive: true });
+						writeFileSync(join(targetDir, "package.json"), JSON.stringify({ name: "locked-repo", version: "1.0.0" }));
+						writeFileSync(join(targetDir, "package-lock.json"), JSON.stringify({ name: "locked-repo", lockfileVersion: 3 }));
+					}
+				});
+
+			await packageManager.install(source);
+
+			expect(runCommandSpy).toHaveBeenCalledWith(
+				"npm",
+				["ci", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund"],
+				{ cwd: targetDir },
+			);
+		});
+
+		it("should keep npm install for git package dependencies without a package-lock.json", async () => {
+			settingsManager = SettingsManager.inMemory({
+				npmCommand: ["npm"],
+			});
+			packageManager = new DefaultPackageManager({
+				cwd: tempDir,
+				agentDir,
+				settingsManager,
+			});
+
+			const source = "git:github.com/user/unlocked-repo";
+			const targetDir = join(agentDir, "git", "github.com", "user", "unlocked-repo");
+			const runCommandSpy = vi
+				.spyOn(packageManager as any, "runCommand")
+				.mockImplementation(async (...callArgs: unknown[]) => {
+					const [command, args] = callArgs as [string, string[]];
+					if (command === "git" && args[0] === "clone") {
+						mkdirSync(targetDir, { recursive: true });
+						writeFileSync(join(targetDir, "package.json"), JSON.stringify({ name: "unlocked-repo", version: "1.0.0" }));
+					}
+				});
+
+			await packageManager.install(source);
+
+			expect(runCommandSpy).toHaveBeenCalledWith(
+				"npm",
+				["install", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund"],
+				{ cwd: targetDir },
+			);
+		});
+
 		it("should disable peer installation for git package dependencies with bun", async () => {
 			settingsManager = SettingsManager.inMemory({
 				npmCommand: ["bun"],
