@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{self, Command};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -287,29 +287,72 @@ fn validate_symlink_target(dest: &Path, link_target: &Path, root: &Path) -> io::
     Ok(())
 }
 
-fn unpack_verified_targz(bytes: &[u8], expected_sha256: &[u8; 32], dest_root: &Path) -> io::Result<()> {
-    let actual = Sha256::digest(bytes);
+struct HashingReader<R> {
+    inner: R,
+    hasher: Sha256,
+}
+
+impl<R: Read> HashingReader<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            hasher: Sha256::new(),
+        }
+    }
+
+    fn finish(mut self) -> io::Result<[u8; 32]> {
+        // Drain any remaining bytes in the bounded slice (e.g., tar trailing zero blocks)
+        // so the digest always covers the entire embedded payload length.
+        io::copy(&mut self, &mut io::sink())?;
+        Ok(self.hasher.finalize().into())
+    }
+}
+
+impl<R: Read> Read for HashingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 {
+            self.hasher.update(&buf[..n]);
+        }
+        Ok(n)
+    }
+}
+
+fn unpack_verified_targz<R: Read>(
+    reader: R,
+    expected_sha256: &[u8; 32],
+    dest_root: &Path,
+) -> io::Result<()> {
+    let buffered = BufReader::with_capacity(256 * 1024, reader);
+    let mut hashing = HashingReader::new(buffered);
+    {
+        let mut archive = Archive::new(GzDecoder::new(&mut hashing));
+        let mut last_parent: Option<PathBuf> = None;
+        for entry_res in archive.entries()? {
+            let mut entry = entry_res?;
+            let rel = entry.path()?.into_owned();
+            validate_relative_path(&rel)?;
+            let out_path = dest_root.join(&rel);
+            let entry_type = entry.header().entry_type();
+            if entry_type.is_symlink() {
+                if let Some(link) = entry.link_name()? {
+                    validate_symlink_target(&out_path, &link, dest_root)?;
+                } else {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "symlink without target"));
+                }
+            }
+            if let Some(parent) = out_path.parent() {
+                if last_parent.as_deref() != Some(parent) {
+                    fs::create_dir_all(parent)?;
+                    last_parent = Some(parent.to_path_buf());
+                }
+            }
+            entry.unpack(&out_path)?;
+        }
+    }
+    let actual = hashing.finish()?;
     if actual.as_slice() != expected_sha256 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "embedded payload SHA-256 mismatch"));
-    }
-    let mut archive = Archive::new(GzDecoder::new(Cursor::new(bytes)));
-    for entry_res in archive.entries()? {
-        let mut entry = entry_res?;
-        let rel = entry.path()?.into_owned();
-        validate_relative_path(&rel)?;
-        let out_path = dest_root.join(&rel);
-        let entry_type = entry.header().entry_type();
-        if entry_type.is_symlink() {
-            if let Some(link) = entry.link_name()? {
-                validate_symlink_target(&out_path, &link, dest_root)?;
-            } else {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "symlink without target"));
-            }
-        }
-        if let Some(parent) = out_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        entry.unpack(&out_path)?;
     }
     Ok(())
 }
@@ -322,7 +365,7 @@ fn unique_nonce() -> u128 {
 }
 
 fn ensure_extracted(
-    exe_file: &mut File,
+    exe_path: &Path,
     parent_dir: &Path,
     offset: u64,
     len: u64,
@@ -335,9 +378,9 @@ fn ensure_extracted(
         return Ok(target_dir);
     }
 
+    let mut exe_file = File::open(exe_path)?;
     exe_file.seek(SeekFrom::Start(offset))?;
-    let mut bytes = vec![0u8; len as usize];
-    exe_file.read_exact(&mut bytes)?;
+    let bounded = exe_file.take(len);
 
     let staging = parent_dir.join(format!(".extract-{}-{}-{}", &sha_hex[..12], process::id(), unique_nonce()));
     fs::create_dir_all(&staging)?;
@@ -348,7 +391,7 @@ fn ensure_extracted(
     }
 
     let extract_res = (|| -> io::Result<()> {
-        unpack_verified_targz(&bytes, expected_sha256, &staging)?;
+        unpack_verified_targz(bounded, expected_sha256, &staging)?;
         let mut ready = OpenOptions::new().create_new(true).write(true).open(staging.join(".ready"))?;
         ready.write_all(sha_hex.as_bytes())?;
         ready.sync_all()?;
@@ -560,25 +603,63 @@ fn run() -> io::Result<i32> {
     ensure_private_dir(&runtime_parent)?;
     ensure_private_dir(&app_parent)?;
 
-    let runtime_dir = ensure_extracted(
-        &mut exe_file,
-        &runtime_parent,
-        footer.runtime_offset,
-        footer.runtime_len,
-        &footer.runtime_sha256,
-        true,
-    )?;
-    let app_dir = ensure_extracted(
-        &mut exe_file,
-        &app_parent,
-        footer.app_offset,
-        footer.app_len,
-        &footer.app_sha256,
-        false,
-    )?;
     drop(exe_file);
-
+    let runtime_hex = hex_encode(&footer.runtime_sha256);
     let app_hex = hex_encode(&footer.app_sha256);
+    let runtime_ready = verify_ready(&runtime_parent.join(&runtime_hex), &runtime_hex, true);
+    let app_ready = verify_ready(&app_parent.join(&app_hex), &app_hex, false);
+    let (runtime_dir, app_dir) = if !runtime_ready && !app_ready {
+        std::thread::scope(|scope| {
+            let app_handle = scope.spawn(|| {
+                ensure_extracted(
+                    &current_exe,
+                    &app_parent,
+                    footer.app_offset,
+                    footer.app_len,
+                    &footer.app_sha256,
+                    false,
+                )
+            });
+            let runtime_res = ensure_extracted(
+                &current_exe,
+                &runtime_parent,
+                footer.runtime_offset,
+                footer.runtime_len,
+                &footer.runtime_sha256,
+                true,
+            );
+            let app_res = app_handle
+                .join()
+                .map_err(|_| io::Error::new(io::ErrorKind::Other, "app extraction thread panicked"))?;
+            Ok::<_, io::Error>((runtime_res?, app_res?))
+        })?
+    } else {
+        let runtime_dir = if runtime_ready {
+            runtime_parent.join(&runtime_hex)
+        } else {
+            ensure_extracted(
+                &current_exe,
+                &runtime_parent,
+                footer.runtime_offset,
+                footer.runtime_len,
+                &footer.runtime_sha256,
+                true,
+            )?
+        };
+        let app_dir = if app_ready {
+            app_parent.join(&app_hex)
+        } else {
+            ensure_extracted(
+                &current_exe,
+                &app_parent,
+                footer.app_offset,
+                footer.app_len,
+                &footer.app_sha256,
+                false,
+            )?
+        };
+        (runtime_dir, app_dir)
+    };
     prune_old_apps(&app_parent, &app_hex);
 
     #[cfg(all(unix, not(target_os = "freebsd")))]
@@ -608,5 +689,81 @@ fn main() {
             eprintln!("pi: launcher failed: {}", err);
             process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use std::io::Cursor;
+
+    fn make_targz_with_padding(entries: &[(&str, &[u8])], trailing: &[u8]) -> (Vec<u8>, [u8; 32]) {
+        let mut tar_buf = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut tar_buf);
+            for (path, data) in entries {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(data.len() as u64);
+                header.set_mode(0o644);
+                header.set_cksum();
+                builder.append_data(&mut header, path, *data).unwrap();
+            }
+            builder.finish().unwrap();
+        }
+        let mut gz_buf = Vec::new();
+        {
+            let mut enc = GzEncoder::new(&mut gz_buf, Compression::fast());
+            enc.write_all(&tar_buf).unwrap();
+            enc.finish().unwrap();
+        }
+        gz_buf.extend_from_slice(trailing);
+        let digest: [u8; 32] = Sha256::digest(&gz_buf).into();
+        (gz_buf, digest)
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("pi-launcher-test-{}-{}-{}", name, process::id(), unique_nonce()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn unpack_verified_targz_extracts_and_hashes_trailing_bytes() {
+        let (payload, digest) = make_targz_with_padding(
+            &[("dir/a.txt", b"hello"), ("dir/b.txt", b"world")],
+            b"trailing-padding-bytes",
+        );
+        let dest = temp_dir("valid");
+        unpack_verified_targz(Cursor::new(&payload), &digest, &dest).unwrap();
+        assert_eq!(fs::read(dest.join("dir/a.txt")).unwrap(), b"hello");
+        assert_eq!(fs::read(dest.join("dir/b.txt")).unwrap(), b"world");
+        let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn unpack_verified_targz_rejects_bad_digest_even_in_trailing_bytes() {
+        let (payload, mut digest) = make_targz_with_padding(&[("dir/a.txt", b"hello")], b"trailing");
+        digest[0] ^= 0xff;
+        let dest = temp_dir("bad-digest");
+        let err = unpack_verified_targz(Cursor::new(&payload), &digest, &dest).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn ensure_extracted_cleans_staging_on_hash_mismatch() {
+        let (payload, mut digest) = make_targz_with_padding(&[("bin/node", b"fake")], b"");
+        digest[0] ^= 0x01;
+        let root = temp_dir("mismatch-clean");
+        let exe = root.join("exe");
+        fs::write(&exe, &payload).unwrap();
+        let parent = root.join("runtime");
+        fs::create_dir_all(&parent).unwrap();
+        let err = ensure_extracted(&exe, &parent, 0, payload.len() as u64, &digest, true).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(fs::read_dir(&parent).unwrap().next().is_none());
+        let _ = fs::remove_dir_all(&root);
     }
 }
