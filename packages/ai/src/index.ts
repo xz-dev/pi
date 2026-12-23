@@ -3,7 +3,6 @@
 // live under "@earendil-works/pi-ai/providers/*", API implementations under
 // "@earendil-works/pi-ai/api/*", the old global API under
 // "@earendil-works/pi-ai/compat".
-export { createRequestProgress, formatRequestPhase } from "@xz-dev/ai-transport/progress";
 export type {
 	AnthropicEffort,
 	AnthropicMessagesSettings,
@@ -47,6 +46,7 @@ export * from "./utils/event-stream.ts";
 export * from "./utils/identity.ts";
 export * from "./utils/json-parse.ts";
 export * from "./utils/overflow.ts";
+export * from "./utils/response-progress.ts";
 export * from "./utils/retry.ts";
 export * from "./utils/streaming-json.ts";
 export * from "./utils/string-enum.ts";

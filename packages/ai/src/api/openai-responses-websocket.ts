@@ -1,4 +1,3 @@
-import { createRequestProgress } from "@xz-dev/ai-transport/progress";
 import type { ResponseInput, ResponseStreamEvent } from "openai/resources/responses/responses.js";
 
 import { registerSessionResourceCleanup } from "../session-resources.ts";
@@ -15,6 +14,7 @@ import {
 	responseOutputItemsCapturable,
 	sha256Hex,
 } from "../utils/response-checkpoints.ts";
+import { createRequestProgress } from "../utils/response-progress.ts";
 import { CODEX_AUTO_WEBSOCKET_RETRIES } from "../utils/retry.ts";
 
 // ============================================================================
