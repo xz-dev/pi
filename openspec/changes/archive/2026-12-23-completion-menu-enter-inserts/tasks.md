@@ -1,0 +1,4 @@
+- [x] 在 `Editor.confirmAutocomplete()` 中让补全菜单的确认只写入草稿，不再提交斜杠命令。
+- [x] 更新 tui 与 coding-agent 中依赖旧「Enter 执行命令」行为的测试，并补充未用 Tab 浏览时按 Enter 只上屏的用例。
+- [x] 更新 `packages/tui/README.md` 与 `packages/coding-agent/docs/usage.md`。
+- [x] 同步 delta spec 到 `openspec/specs/slash-command-argument-completion/spec.md` 并通过 `openspec validate --all --strict`。
