@@ -16,7 +16,6 @@ import {
 	isRetryableAssistantError,
 	type Message,
 	type Model,
-	type RequestPhase,
 	type Usage,
 } from "@earendil-works/pi-ai/compat";
 import { compareProviders } from "@earendil-works/pi-ai/providers/preferred";
@@ -632,8 +631,7 @@ export class InteractiveMode {
 	private workingVisible = true;
 	private workingIndicatorOptions: WorkingIndicatorOptions | undefined = undefined;
 	private currentTransport: string | undefined = undefined;
-	private currentRequestPhase: RequestPhase | undefined = undefined;
-	private currentRequestPhaseTransport: string | undefined = undefined;
+	private requestProgress: string | undefined = undefined;
 	private readonly defaultWorkingMessage = "Working";
 	private readonly defaultHiddenThinkingLabel = "Thinking...";
 	private hiddenThinkingLabel = this.defaultHiddenThinkingLabel;
@@ -2647,18 +2645,13 @@ export class InteractiveMode {
 		// An extension-provided message stays verbatim; request progress only
 		// decorates the built-in default label.
 		if (this.workingMessage !== undefined) return this.workingMessage;
-		if (this.currentRequestPhase) {
-			return `${this.defaultWorkingMessage}(${formatRequestPhase(this.currentRequestPhase, this.currentRequestPhaseTransport)})`;
-		}
-		return this.currentTransport
-			? `${this.defaultWorkingMessage}(${this.currentTransport})`
-			: this.defaultWorkingMessage;
+		const label = this.requestProgress ?? this.currentTransport;
+		return label ? `${this.defaultWorkingMessage}(${label})` : this.defaultWorkingMessage;
 	}
 
 	private clearRequestPhase(): void {
-		if (this.currentRequestPhase === undefined) return;
-		this.currentRequestPhase = undefined;
-		this.currentRequestPhaseTransport = undefined;
+		if (this.requestProgress === undefined) return;
+		this.requestProgress = undefined;
 		this.updateWorkingIndicatorMessage();
 	}
 
@@ -3869,8 +3862,7 @@ export class InteractiveMode {
 				break;
 
 			case "request_phase":
-				this.currentRequestPhase = event.phase;
-				this.currentRequestPhaseTransport = event.transport;
+				this.requestProgress = formatRequestPhase(event.phase, event.transport);
 				this.updateWorkingIndicatorMessage();
 				this.ui.requestRender();
 				break;
