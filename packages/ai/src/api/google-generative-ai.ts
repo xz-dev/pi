@@ -23,8 +23,8 @@ import type {
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream, emitTransport } from "../utils/event-stream.ts";
 import { providerHeadersToRecord } from "../utils/headers.ts";
+import { providerFetch } from "../utils/http-progress.ts";
 import { type ClientIdentity, getIdentityHeaders } from "../utils/identity.ts";
-import { providerFetch } from "../utils/provider-http-fetch.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { getSystemMessageText } from "../utils/text.ts";
 import { collapseSystemMessages, getCurrentTools, getInitialSystemMessage } from "../utils/transcript.ts";
