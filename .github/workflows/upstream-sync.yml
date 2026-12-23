@@ -293,7 +293,10 @@ jobs:
           npx biome check --write --error-on-warnings . >/dev/null 2>&1 || true
           if ! git diff --quiet; then
             git add -A
-            git commit -m "style: apply post-merge formatting"
+            # Bot-generated commits: the pre-commit hook runs unfiltered `npm run check`,
+            # which rejects the model-catalog drift class that the drift-aware gate
+            # below tolerates. Skip the hook here; the gate still decides.
+            git commit --no-verify -m "style: apply post-merge formatting"
           fi
           # npm run check is the gate, with one documented exception: the
           # model-catalog drift class (AGENTS.md "Known Pre-existing
@@ -311,7 +314,7 @@ jobs:
           # Generated-lock and formatting commits must not hide the exact
           # complete-vector skip marker. Re-record it after the tree passes check.
           if [[ "$(git show -s --format=%B HEAD)" != "$(< "$RUNNER_TEMP/rebuilt-inputs-marker.txt")" ]]; then
-            git commit --allow-empty -F "$RUNNER_TEMP/rebuilt-inputs-marker.txt"
+            git commit --allow-empty --no-verify -F "$RUNNER_TEMP/rebuilt-inputs-marker.txt"
           fi
 
       - name: Setup Zig for native fixture tests
