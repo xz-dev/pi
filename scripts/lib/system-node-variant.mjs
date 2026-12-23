@@ -57,6 +57,17 @@ node "%~dp0pi-system-node.mjs" %*\r
 exit /b %errorlevel%\r
 `;
 
+/** Build the archive command for system-node ZIP creation (System32 bsdtar on Windows, zip on POSIX). */
+export function systemNodeZipCommand(archive, name, { platform = process.platform, env = process.env } = {}) {
+	if (platform === "win32") {
+		// Absolute System32 path: under shell: bash on Windows, bare `tar` resolves to Git's GNU tar,
+		// which interprets drive-letter paths (C:\...) as remote hosts; Info-ZIP `zip` is not installed.
+		const tar = join(env.SystemRoot ?? env.WINDIR ?? "C:\\Windows", "System32", "tar.exe");
+		return { command: tar, args: ["--format=zip", "-cf", archive, name] };
+	}
+	return { command: "zip", args: ["-q", "-r", "-y", archive, name] };
+}
+
 /** Write pi-<target>-system-node.zip holding the app tree and PATH launchers, never a Node runtime. */
 export function writeSystemNodeVariant(appDir, target, outDir) {
 	const windows = target.os === "windows";
@@ -85,7 +96,8 @@ export function writeSystemNodeVariant(appDir, target, outDir) {
 		mkdirSync(outDir, { recursive: true });
 		const archive = join(outDir, `${name}.zip`);
 		rmSync(archive, { force: true });
-		execFileSync("zip", ["-q", "-r", "-y", archive, name], { cwd: work });
+		const zipCmd = systemNodeZipCommand(archive, name);
+		execFileSync(zipCmd.command, zipCmd.args, { cwd: work });
 		if (!existsSync(archive)) throw new Error(`system-node archive missing: ${archive}`);
 		return archive;
 	} finally {
