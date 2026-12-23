@@ -1,4 +1,5 @@
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
+import type { RequestPhase } from "@xz-dev/ai-transport/progress";
 import type { AnthropicOptions } from "./api/anthropic-messages.ts";
 import type { AzureOpenAIResponsesOptions } from "./api/azure-openai-responses.ts";
 import type { BedrockOptions } from "./api/bedrock-converse-stream.ts";
@@ -153,6 +154,8 @@ export interface ThinkingBudgets {
 // Base options all providers share
 export type Transport = "sse" | "websocket" | "websocket-cached" | "auto";
 
+export type { RequestPhase } from "@xz-dev/ai-transport/progress";
+
 /**
  * Eligibility policy for requesting durable Responses checkpoints.
  * `"always"` is the default when the option is absent.
@@ -258,6 +261,13 @@ export interface StreamOptions extends ProviderRequestOptions<Model<Api>> {
 	 * Adapter support is explicit; unsupported adapters do not invoke it.
 	 */
 	onProviderStreamEvent?: (data: unknown, model: Model<Api>) => void | Promise<void>;
+	/**
+	 * Optional observer for coarse request progress. `transport` is a display hint only
+	 * and does not change the `onTransport` contract. There is no clear callback: the
+	 * request owner retires the observer on settlement, abort, and each new attempt.
+	 * Hook failures are swallowed; they are not transport failures.
+	 */
+	onRequestPhase?: (phase: RequestPhase, transport?: string) => void;
 	/**
 	 * Optional observer for the actual client→provider/proxy transport in use.
 	 * Adapters report a short label ("SSE", "WS/full", "WS/continuation", etc.)

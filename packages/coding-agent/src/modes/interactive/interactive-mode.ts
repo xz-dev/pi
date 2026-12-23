@@ -11,10 +11,12 @@ import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core"
 import type { AuthEvent, AuthPrompt } from "@earendil-works/pi-ai";
 import {
 	type AssistantMessage,
+	formatRequestPhase,
 	type ImageContent,
 	isRetryableAssistantError,
 	type Message,
 	type Model,
+	type RequestPhase,
 	type Usage,
 } from "@earendil-works/pi-ai/compat";
 import { compareProviders } from "@earendil-works/pi-ai/providers/preferred";
@@ -630,6 +632,8 @@ export class InteractiveMode {
 	private workingVisible = true;
 	private workingIndicatorOptions: WorkingIndicatorOptions | undefined = undefined;
 	private currentTransport: string | undefined = undefined;
+	private currentRequestPhase: RequestPhase | undefined = undefined;
+	private currentRequestPhaseTransport: string | undefined = undefined;
 	private readonly defaultWorkingMessage = "Working";
 	private readonly defaultHiddenThinkingLabel = "Thinking...";
 	private hiddenThinkingLabel = this.defaultHiddenThinkingLabel;
@@ -2640,12 +2644,22 @@ export class InteractiveMode {
 	}
 
 	private formatWorkingMessage(): string {
-		// An extension-provided message stays verbatim; the transport suffix only
+		// An extension-provided message stays verbatim; request progress only
 		// decorates the built-in default label.
 		if (this.workingMessage !== undefined) return this.workingMessage;
+		if (this.currentRequestPhase) {
+			return `${this.defaultWorkingMessage}(${formatRequestPhase(this.currentRequestPhase, this.currentRequestPhaseTransport)})`;
+		}
 		return this.currentTransport
 			? `${this.defaultWorkingMessage}(${this.currentTransport})`
 			: this.defaultWorkingMessage;
+	}
+
+	private clearRequestPhase(): void {
+		if (this.currentRequestPhase === undefined) return;
+		this.currentRequestPhase = undefined;
+		this.currentRequestPhaseTransport = undefined;
+		this.updateWorkingIndicatorMessage();
 	}
 
 	private showWorkingStatusIndicator(): void {
@@ -2773,6 +2787,7 @@ export class InteractiveMode {
 		this.updateTerminalTitle();
 		this.workingMessage = undefined;
 		this.workingVisible = true;
+		this.clearRequestPhase();
 		this.setWorkingIndicator();
 		if (this.activeStatusIndicator?.kind === "working") {
 			this.activeStatusIndicator.setMessage(
@@ -3746,6 +3761,9 @@ export class InteractiveMode {
 
 		this.footer.invalidate();
 		this.programStatus.handleEvent(event);
+		if (event.type === "turn_start" || (event.type === "message_end" && event.message.role === "assistant")) {
+			this.clearRequestPhase();
+		}
 		// The session file, and with it the resume command, appears when the first prompt is written, which
 		// happens after its message_end reaches listeners. The reply's message_start or the run's end sees it.
 		if (event.type === "message_start" || event.type === "agent_settled") this.programResume?.reportIfNone();
@@ -3753,6 +3771,7 @@ export class InteractiveMode {
 		switch (event.type) {
 			case "agent_start":
 				this.pendingTools.clear();
+				this.clearRequestPhase();
 				// Restore main escape handler if retry handler is still active
 				// (retry success event fires later, but we need main handler now)
 				if (this.retryEscapeHandler) {
@@ -3845,6 +3864,13 @@ export class InteractiveMode {
 				// between requests and during tool execution would make the suffix flicker.
 				if (event.transport === undefined) break;
 				this.currentTransport = event.transport;
+				this.updateWorkingIndicatorMessage();
+				this.ui.requestRender();
+				break;
+
+			case "request_phase":
+				this.currentRequestPhase = event.phase;
+				this.currentRequestPhaseTransport = event.transport;
 				this.updateWorkingIndicatorMessage();
 				this.ui.requestRender();
 				break;
@@ -4007,6 +4033,7 @@ export class InteractiveMode {
 					this.ui.terminal.setProgress(false);
 				}
 				this.currentTransport = undefined;
+				this.clearRequestPhase();
 				this.clearStatusIndicator("working");
 				if (this.streamingComponent) {
 					this.chatContainer.removeChild(this.streamingComponent);
