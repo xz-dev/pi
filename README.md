@@ -25,7 +25,7 @@ Release platforms (one `pi-<target>.zip` each, see [Installation](#installation)
 | Linux musl | `linux-x64-musl-baseline`, `linux-x64-musl-modern`, `linux-arm64-musl` |
 | macOS | `darwin-x64-baseline`, `darwin-x64-modern`, `darwin-arm64` |
 | Windows | `windows-x64-baseline`, `windows-x64-modern`, `windows-arm64` |
-| FreeBSD 15.0+ | `freebsd-x64`, `freebsd-arm64` |
+| FreeBSD 15.1+ | `freebsd-x64`, `freebsd-arm64` |
 | Android (Termux / adb / native apps) | `android-arm64`, `android-arm`, `android-x64`, `android-x86` |
 
 ## Downstream changes
@@ -124,7 +124,7 @@ An adjacent `.nix.managed.lock` blocks `pi update --self`, including `--force`, 
 
 ### FreeBSD
 
-Download `pi-freebsd-x64.zip` (amd64) or `pi-freebsd-arm64.zip` (arm64) on FreeBSD 15.0 or newer, then:
+Download `pi-freebsd-x64.zip` (amd64) or `pi-freebsd-arm64.zip` (arm64) on FreeBSD 15.1 or newer, then:
 
 ```sh
 pkg install fd-find ripgrep

@@ -1086,7 +1086,7 @@ test("publish smoke runs codemode against the compiled binary from an empty dire
 test("FreeBSD guest verifies the exact checked-out commit with Git", () => {
   const job = workflow.jobs["build-freebsd"];
   const vmStep = job.steps.find((step) => step.name === "Build and accept FreeBSD");
-  assert.equal(vmStep.with.release, "15.0");
+  assert.equal(vmStep.with.release, "15.1");
   assert.equal(vmStep.with.arch, "${{ matrix.arch }}");
   assert.deepEqual(job.strategy.matrix.include.map(({ target, arch }) => [target, arch]), [["freebsd-x64", "x86_64"], ["freebsd-arm64", "aarch64"]]);
   // Release tooling runs git rev-parse HEAD inside the guest; it needs Git and must trust the runner-owned checkout.
