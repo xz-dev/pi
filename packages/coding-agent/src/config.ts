@@ -18,9 +18,9 @@ import { homedir, tmpdir, userInfo } from "os";
 import { basename, delimiter, dirname, join, resolve, sep, win32 } from "path";
 import { fileURLToPath } from "url";
 import { spawnProcessSync } from "./utils/child-process.ts";
+import { getLauncherExecutablePath } from "./utils/launcher-executable.ts";
 import { normalizePath, pathsEqual } from "./utils/paths.ts";
 import { procwardIncluded } from "./utils/procward-build.ts";
-import { getLauncherExecutablePath } from "./core/private-node-env.ts";
 import { stripBom } from "./utils/text.ts";
 
 // =============================================================================
