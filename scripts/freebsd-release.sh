@@ -86,8 +86,20 @@ version=$(node -p 'require(process.argv[1]).distributionVersion' "$work/candidat
 env -u DISPLAY -u WAYLAND_DISPLAY PI_OFFLINE=1 PI_CODING_AGENT_DIR="$work/agent" TERM=xterm-256color PI_XZ_TUI_TIMEOUT_MS="$interactive_ms" bun scripts/smoke-bun-tui.mjs "$work/candidate/pi-$target"
 Xvfb :99 -screen 0 1024x768x24 -nolisten tcp -ac >"$work/xvfb.log" 2>&1 &
 xvfb_pid=$!
-for _ in {1..300}; do [[ -S /tmp/.X11-unix/X99 ]] && break; sleep 0.1; done
-test -S /tmp/.X11-unix/X99
+for _ in {1..300}; do
+	[[ -S /tmp/.X11-unix/X99 ]] && break
+	if ! kill -0 "$xvfb_pid" 2>/dev/null; then
+		echo "Xvfb exited early before creating /tmp/.X11-unix/X99:" >&2
+		cat "$work/xvfb.log" >&2 || true
+		exit 1
+	fi
+	sleep 0.1
+done
+if [[ ! -S /tmp/.X11-unix/X99 ]]; then
+	echo "Timed out waiting for Xvfb socket /tmp/.X11-unix/X99:" >&2
+	cat "$work/xvfb.log" >&2 || true
+	exit 1
+fi
 export DISPLAY=:99
 mkdir -p .artifacts/freebsd-release
 node scripts/smoke-binary-release.mjs "$work/candidate/pi-$target" "$target" "$version" ".artifacts/freebsd-release/$target.json"
