@@ -2255,7 +2255,7 @@ export class DefaultPackageManager implements PackageManager {
 					"--config.strict-dep-builds=false",
 				];
 			case "npm":
-				return ["install", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund", "--no-package-lock"];
+				return ["install", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund"];
 			default:
 				return ["install"];
 		}
