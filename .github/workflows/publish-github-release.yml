@@ -300,7 +300,7 @@ jobs:
           mem: ${{ matrix.mem }}
           # rsync pushes the checkout (including .artifacts/release-model-input) before running the guest script.
           sync: rsync
-          prepare: pkg install -y node22 npm-node22 bash curl git-lite zip unzip libxcb xorg-vfbserver fd-find ripgrep
+          prepare: pkg install -y node22 npm-node22 bash curl git-lite zip unzip libxcb xorg-vfbserver fd-find ripgrep patchelf llvm
           # The synced checkout keeps the runner uid; trust it so release tooling can verify HEAD == GITHUB_SHA.
           # Runtime engines require ^22.22.2 || ^24.15.0 || >=26.0.0; FreeBSD pkg 'node22' must satisfy it.
           run: git config --global --add safe.directory "$PWD" && node -e 'const v=process.versions.node.split(".").map(Number); if (!((v[0]===22&&(v[1]>22||v[1]===22&&v[2]>=2))||(v[0]===24&&(v[1]>15||v[1]===15&&v[2]>=0))||v[0]>=26)) { console.error(`node ${process.version} outside engines ^22.22.2 || ^24.15.0 || >=26.0.0`); process.exit(1) }' && bash scripts/freebsd-release.sh
