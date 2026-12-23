@@ -295,6 +295,100 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with: { name: "github-release-system-node-${{ github.sha }}-${{ matrix.target }}", path: ".artifacts/freebsd-release/pi-${{ matrix.target }}-system-node.zip", if-no-files-found: error, overwrite: true, retention-days: 14 }
 
+  build-android:
+    needs: [release-matrix, generate-model-input]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: android-arm64, cargoTarget: aarch64-linux-android, muslTarget: aarch64-unknown-linux-musl, elfMachine: "AArch64" }
+          - { id: android-arm, cargoTarget: armv7-linux-androideabi, muslTarget: armv7-unknown-linux-musleabihf, elfMachine: "ARM" }
+          - { id: android-x64, cargoTarget: x86_64-linux-android, muslTarget: x86_64-unknown-linux-musl, elfMachine: "X86-64" }
+          - { id: android-x86, cargoTarget: i686-linux-android, muslTarget: i686-unknown-linux-musl, elfMachine: "Intel 80386" }
+    runs-on: ubuntu-24.04
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ github.sha }}", fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with: { node-version: "^22.22.2", cache: npm }
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with: { bun-version: "1.4.5" }
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with: { version: "0.15.2" }
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - name: Install Android and static musl Rust targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup target add '${{ matrix.cargoTarget }}' '${{ matrix.muslTarget }}'
+          sysroot="$(rustc --print sysroot)"
+          echo "$sysroot/lib/rustlib/x86_64-unknown-linux-gnu/bin" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { workspaces: "vendor/procward\nnative/node-launcher", cache-on-failure: false }
+      - name: Install packaging tools and pinned Android NDK r27c
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y patchelf zip unzip xz-utils
+          ndk_zip="$RUNNER_TEMP/android-ndk-r27c-linux.zip"
+          ndk_root="$RUNNER_TEMP/android-ndk"
+          curl -fL --retry 3 "https://dl.google.com/android/repository/android-ndk-r27c-linux.zip" -o "$ndk_zip"
+          echo "59c2f6dc96743b5daf5d1626684640b20a6bd2b1d85b13156b90333741bad5cc  $ndk_zip" | sha256sum -c -
+          rm -rf "$ndk_root" && mkdir -p "$ndk_root"
+          unzip -q "$ndk_zip" -d "$ndk_root"
+          rm -f "$ndk_zip"
+          ndk_home="$ndk_root/android-ndk-r27c"
+          echo "PI_ANDROID_NDK_HOME=$ndk_home" >> "$GITHUB_ENV"
+          echo "$ndk_home/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: { name: "github-release-model-input-${{ github.sha }}.json", path: "${{ runner.temp }}/release-model-input", skip-decompress: true, digest-mismatch: error }
+      - name: Install the release model input
+        shell: bash
+        run: node scripts/release-model-input.mjs install "$RUNNER_TEMP/release-model-input"
+      - run: npm run build:offline
+      - name: Build and check Android bundled and system-node variants together
+        shell: bash
+        env: { NODE_ENV: production }
+        run: |
+          set -euo pipefail
+          unset PI_NO_PROCESS_OWNERSHIP
+          version=$(node -p 'require("./packages/coding-agent/package.json").version + "-xz." + process.env.GITHUB_RUN_NUMBER + ".1.g" + process.env.GITHUB_SHA.slice(0, 8)')
+          out="$RUNNER_TEMP/android-target"
+          rm -rf "$out" && mkdir -p "$out"
+          node scripts/build-node-single-file.mjs --target '${{ matrix.id }}' --out "$out" --distribution-version "$version"
+          bin="$out/pi-${{ matrix.id }}"
+          sysnode_zip="$out/pi-${{ matrix.id }}-system-node.zip"
+          test -s "$bin"
+          test -s "$sysnode_zip"
+          size=$(wc -c < "$bin")
+          test "$size" -le $((160 * 1024 * 1024))
+          llvm-readelf -h "$bin" | grep -F '${{ matrix.elfMachine }}'
+          work="$RUNNER_TEMP/android-system-node-smoke"
+          rm -rf "$work" && mkdir -p "$work/empty"
+          unzip -q "$sysnode_zip" -d "$work"
+          root="$work/pi-${{ matrix.id }}-system-node"
+          test -d "$root/app"
+          forbidden=$(find "$root" -type f \( -name 'node' -o -name 'node.exe' \) -size +1048576c)
+          test -z "$forbidden"
+          empty_rc=0
+          env -i HOME="$work" PATH="$work/empty" /bin/sh "$root/pi" --version >"$work/empty.out" 2>"$work/empty.err" || empty_rc=$?
+          echo "Android ${{ matrix.id }} system-node empty-PATH exit=$empty_rc"
+          test "$empty_rc" -eq 127
+          echo "::notice::Android ${{ matrix.id }} bundled+system-node artifacts built and structurally verified; Android device/emulator and native app runtime execution is NOT RUN on ubuntu-24.04 runners."
+          rm -rf "$work"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: "github-release-android-${{ github.sha }}-${{ matrix.id }}"
+          path: |
+            ${{ runner.temp }}/android-target/pi-${{ matrix.id }}
+            ${{ runner.temp }}/android-target/pi-${{ matrix.id }}-system-node.zip
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
   aggregate-release-candidate:
     needs: [release-matrix, validate-source, build-target, build-freebsd]
     runs-on: ubuntu-24.04
