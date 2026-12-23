@@ -71,7 +71,9 @@ describe("CustomEditor selection page keybindings", () => {
 		editor.handleInput("\r");
 
 		expect(pastes).toBe(0);
-		expect(submitted).toBe("/command-5");
+		expect(editor.getText()).toBe("/command-5");
+		expect(editor.isShowingAutocomplete()).toBe(false);
+		expect(submitted).toBe("");
 
 		editor.handleInput("\x16"); // Ctrl+V with autocomplete closed pastes again
 		expect(pastes).toBe(1);
@@ -79,7 +81,7 @@ describe("CustomEditor selection page keybindings", () => {
 });
 
 describe("CustomEditor follow-up autocomplete confirmation", () => {
-	it("completes a suggested slash command before running follow-up on Alt+Enter", async () => {
+	it("fills a suggested slash command without running follow-up on Alt+Enter", async () => {
 		const keybindings = new KeybindingsManager({
 			"app.message.followUp": "alt+enter",
 		});
@@ -114,6 +116,10 @@ describe("CustomEditor follow-up autocomplete confirmation", () => {
 		editor.handleInput("\x1b\r"); // Alt+Enter
 
 		expect(editor.isShowingAutocomplete()).toBe(false);
+		expect(editor.getText()).toBe("/proof ");
+		expect(followUps).toEqual([]);
+
+		editor.handleInput("\x1b\r"); // Second Alt+Enter submits the follow-up
 		expect(followUps).toEqual(["/proof"]);
 	});
 
