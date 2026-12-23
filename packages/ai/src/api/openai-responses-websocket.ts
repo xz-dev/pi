@@ -783,6 +783,8 @@ async function connectWebSocket(
 			settled = true;
 			cleanup();
 			if (closeReason) {
+				// ws emits an asynchronous error when close() cancels a pending handshake.
+				socket.addEventListener("error", () => {});
 				closeWebSocketSilently(socket, 1000, closeReason);
 			}
 			reject(error);
