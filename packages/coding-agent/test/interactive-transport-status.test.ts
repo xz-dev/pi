@@ -233,7 +233,6 @@ type WorkingLabelMode = {
 	footer: { invalidate: () => void };
 	programStatus: { handleEvent: (event: AgentSessionEvent) => void };
 	clearStatusIndicator: () => void;
-	clearRequestPhase: () => void;
 	showWorkingStatusIndicator: () => void;
 	updateWorkingIndicatorMessage: () => void;
 	formatWorkingMessage: () => string;
@@ -243,7 +242,7 @@ type WorkingLabelMode = {
 describe("InteractiveMode working label", () => {
 	const proto = InteractiveMode.prototype as unknown as Pick<
 		WorkingLabelMode,
-		"updateWorkingIndicatorMessage" | "formatWorkingMessage" | "handleEvent" | "clearRequestPhase"
+		"updateWorkingIndicatorMessage" | "formatWorkingMessage" | "handleEvent"
 	>;
 
 	function fakeMode(): WorkingLabelMode {
@@ -261,7 +260,6 @@ describe("InteractiveMode working label", () => {
 			footer: { invalidate: vi.fn() },
 			programStatus: { handleEvent: vi.fn() },
 			clearStatusIndicator: vi.fn(),
-			clearRequestPhase: proto.clearRequestPhase,
 			showWorkingStatusIndicator: vi.fn(),
 			updateWorkingIndicatorMessage: proto.updateWorkingIndicatorMessage,
 			formatWorkingMessage: proto.formatWorkingMessage,
@@ -365,5 +363,34 @@ describe("InteractiveMode working label", () => {
 		mode.workingMessage = undefined;
 		await mode.handleEvent({ type: "agent_end", messages: [], willRetry: false });
 		expect(mode.formatWorkingMessage()).toBe("Working");
+	});
+
+	it("handles request phases on minimal stubs without working-indicator helpers", async () => {
+		const mode = fakeMode();
+		const { updateWorkingIndicatorMessage: _update, formatWorkingMessage: _format, ...stub } = mode;
+		stub.activeStatusIndicator = undefined;
+
+		await proto.handleEvent.call(stub as WorkingLabelMode, { type: "agent_start" });
+		await proto.handleEvent.call(stub as WorkingLabelMode, { type: "turn_start" });
+		await proto.handleEvent.call(stub as WorkingLabelMode, {
+			type: "request_phase",
+			phase: "request",
+			model: fakeModel,
+		});
+		expect(stub.requestProgress).toBe("request");
+
+		await proto.handleEvent.call(stub as WorkingLabelMode, {
+			type: "message_end",
+			message: createAssistantMessage("ok"),
+		});
+		expect(stub.requestProgress).toBeUndefined();
+
+		await proto.handleEvent.call(stub as WorkingLabelMode, {
+			type: "request_phase",
+			phase: "waiting",
+			model: fakeModel,
+		});
+		await proto.handleEvent.call(stub as WorkingLabelMode, { type: "agent_end", messages: [], willRetry: false });
+		expect(stub.requestProgress).toBeUndefined();
 	});
 });
