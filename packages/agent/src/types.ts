@@ -7,6 +7,7 @@ import type {
 	JsonValue,
 	Message,
 	Model,
+	RequestPhase,
 	SimpleStreamOptions,
 	TextContent,
 	Tool,
@@ -552,6 +553,11 @@ export type AgentEvent =
 	// the adapter clears it; the event is transient and never persisted. `model`
 	// carries identifiers only, never the caller's headers or credentials.
 	| { type: "transport_status"; transport: string | undefined; model: TransportStatusModel }
+	// Coarse progress of the in-flight provider request. `transport` is only a
+	// display hint; the authoritative transport stream remains `transport_status`.
+	// There is no clear event: request ownership ends at assistant message end,
+	// abort, and each new attempt. The event is transient and never persisted.
+	| { type: "request_phase"; phase: RequestPhase; transport?: string; model: TransportStatusModel }
 	// Message lifecycle - emitted for system, user, assistant, and toolResult messages
 	| { type: "message_start"; message: AgentMessage }
 	// Only emitted for assistant messages during streaming
