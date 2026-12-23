@@ -19,6 +19,8 @@ Each command has its own owner. Stopping one task never stops another task or an
 
 Pi builds [procward](https://github.com/xz-dev/procward) from the vendored source in `vendor/procward`, pinned to a released and authenticated tag, and embeds the helper in each Release executable.
 
+On Android targets (`android-arm64`, `android-arm`, `android-x64`, `android-x86`), packaging cross-builds a static musl helper from `vendor/procward` using `rust-lld` so it runs under `adb shell`, Termux, and native Android apps without a dynamic loader. When a kernel omits `CONFIG_PROC_CHILDREN`, `procward` inventories child processes by scanning `/proc`. On Linux and Android, bootstrap startup also reads an already-queued `READY` record directly from the non-blocking lifecycle pipe without waiting for observer worker startup.
+
 ```text
 procward run                                        session owner
 └─ pi
