@@ -3,7 +3,7 @@
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import { getPackageDir } from "../../config.ts";
-import { canonicalizePath } from "../../utils/paths.ts";
+import { canonicalizePath, isPathWithin } from "../../utils/paths.ts";
 import { cachedNativeModuleSource } from "./extension-compat-cache.ts";
 import { extensionNodeFallbackChildProcess } from "./node-fallback-child-process.ts";
 import { extensionNodeFallbackModule } from "./node-fallback-module.ts";
@@ -120,7 +120,7 @@ async function install(): Promise<void> {
 			// never extension dependencies, and must keep their original module bindings.
 			const target = filePath(resolved.url);
 			const hostRoot = canonicalizePath(getPackageDir());
-			if (target !== undefined && (target === hostRoot || target.startsWith(`${hostRoot}/`))) return resolved;
+			if (target !== undefined && isPathWithin(hostRoot, target)) return resolved;
 			if (
 				!rewriting &&
 				resolved.url.startsWith("file:") &&
