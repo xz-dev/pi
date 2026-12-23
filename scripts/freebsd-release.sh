@@ -91,5 +91,27 @@ test -S /tmp/.X11-unix/X99
 export DISPLAY=:99
 mkdir -p .artifacts/freebsd-release
 node scripts/smoke-binary-release.mjs "$work/candidate/pi-$target" "$target" "$version" ".artifacts/freebsd-release/$target.json"
+# Verify the system-node variant produced in the same packaging run (process ownership stays ON).
+sysnode_zip="$work/candidate/work/pi-$target-system-node.zip"
+test -s "$sysnode_zip"
+sysnode_work="$work/system-node-smoke"
+mkdir -p "$sysnode_work/empty"
+unzip -q "$sysnode_zip" -d "$sysnode_work"
+sysnode_root="$sysnode_work/pi-$target-system-node"
+test -d "$sysnode_root/app"
+forbidden=$(find "$sysnode_root" -type f \( -name 'node' -o -name 'node.exe' \) -size +1048576c)
+test -z "$forbidden"
+unset PI_NO_PROCESS_OWNERSHIP
+empty_rc=0
+env -i HOME="$sysnode_work" PATH="$sysnode_work/empty" /bin/sh "$sysnode_root/pi" --version >"$sysnode_work/empty.out" 2>"$sysnode_work/empty.err" || empty_rc=$?
+echo "FreeBSD $target system-node empty-PATH exit=$empty_rc"
+test "$empty_rc" -eq 127
+node_dir=$(dirname "$(command -v node)")
+ok_rc=0
+node_out=$(env -i HOME="$sysnode_work" PI_CODING_AGENT_DIR="$sysnode_work/agent" PI_SKIP_VERSION_CHECK=1 PATH="$node_dir:/usr/bin:/bin" /bin/sh "$sysnode_root/pi" --version 2>"$sysnode_work/ok.err") || ok_rc=$?
+echo "FreeBSD $target system-node PATH-node exit=$ok_rc out=$node_out"
+test "$ok_rc" -eq 0
+test "$node_out" = "$version"
 # Signed self-update E2E runs in update-freebsd-release-candidate after attestation.
 cp "$work/candidate/pi-$target" .artifacts/freebsd-release/
+cp "$sysnode_zip" .artifacts/freebsd-release/
