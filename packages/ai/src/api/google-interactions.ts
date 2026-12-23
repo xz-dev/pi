@@ -24,9 +24,9 @@ import type {
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { headersToRecord, providerHeadersToRecord } from "../utils/headers.ts";
+import { providerFetch } from "../utils/http-progress.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
 import { parseToolCallArguments } from "../utils/json-parse.ts";
-import { providerFetch } from "../utils/provider-http-fetch.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { SseDecoder } from "../utils/sse.ts";
