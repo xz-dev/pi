@@ -3,6 +3,7 @@
 // live under "@earendil-works/pi-ai/providers/*", API implementations under
 // "@earendil-works/pi-ai/api/*", the old global API under
 // "@earendil-works/pi-ai/compat".
+export { createRequestProgress, formatRequestPhase } from "@xz-dev/ai-transport/progress";
 export type {
 	AnthropicEffort,
 	AnthropicMessagesSettings,
