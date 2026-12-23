@@ -92,8 +92,12 @@ function run(name, command, args, options = {}) {
 	const result = spawnSync(command, args, { encoding: "utf8", timeout: (options.timeout ?? 60_000) * hangGuardScale, cwd: options.cwd, env: options.env });
 	const elapsedMs = Math.round(performance.now() - started);
 	commands.push({ name, command: [command, ...args].join(" "), status: result.status, elapsedMs });
+	const timingLines = options.captureTiming
+		? (result.stderr ?? "").split(/\r?\n/).filter((line) => line.startsWith("pi-launcher-timing:"))
+		: [];
+	if (timingLines.length > 0) console.error(timingLines.join("\n"));
 	if (result.status !== 0) throw new Error(`${name} failed after ${elapsedMs}ms (${result.status ?? result.signal ?? result.error?.message ?? "unknown"}): ${result.stdout ?? ""}${result.stderr ?? ""}`);
-	if (options.maxMs && elapsedMs > options.maxMs) throw new Error(`${name} ${elapsedMs}ms exceeds ${options.maxMs}ms`);
+	if (options.maxMs && elapsedMs > options.maxMs) throw new Error(`${name} ${elapsedMs}ms exceeds ${options.maxMs}ms${timingLines.length > 0 ? `\n${timingLines.join("\n")}` : ""}`);
 	return { stdout: result.stdout ?? "", stderr: result.stderr ?? "", elapsedMs };
 }
 try {
@@ -117,7 +121,7 @@ try {
 	writeFileSync(join(env.PI_CODING_AGENT_DIR, "settings.json"), JSON.stringify({ radiusIntroShown: true }));
 	mkdirSync(join(work, "home"), { recursive: true });
 	const tuiEnv = { ...env, PI_XZ_TUI_PASTE_PROBE: "1", PI_XZ_TUI_DIAGNOSTICS: tuiEvidencePath, ...(target.os === "windows" ? { PI_STARTUP_BENCHMARK: "1" } : {}) };
-	const coldVersion = run("cold-version", executable, ["--version"], { env, maxMs: SMOKE_LIMITS.coldVersionMs });
+	const coldVersion = run("cold-version", executable, ["--version"], { env: { ...env, PI_LAUNCHER_TIMING: "1" }, maxMs: SMOKE_LIMITS.coldVersionMs, captureTiming: true });
 	if (coldVersion.stdout.trim() !== expectedVersion) throw new Error(`cold version mismatch: ${coldVersion.stdout.trim()}`);
 	const bytecode = run("bytecode", executable, ["--version"], {
 		env: { ...env, NODE_OPTIONS: "--require /nonexistent/pi-isolation-probe.cjs", BUN_JSC_verboseDiskCache: "1" },
