@@ -2188,6 +2188,11 @@ describe("Editor component", () => {
 			editor.handleInput("\x1b[5~");
 			editor.handleInput("\r");
 
+			assert.strictEqual(submitted, "");
+			assert.strictEqual(editor.getText(), "/command-5");
+			assert.strictEqual(editor.isShowingAutocomplete(), false);
+
+			editor.handleInput("\r");
 			assert.strictEqual(submitted, "/command-5");
 		});
 
@@ -2372,7 +2377,7 @@ describe("Editor component", () => {
 			assert.strictEqual(editor.getText(), "/open /tmp/alpha");
 		});
 
-		it("Enter on a Tab slash command menu submits the command", async () => {
+		it("Enter on a Tab slash command menu fills the command without submitting", async () => {
 			const editor = new Editor(createTestTUI(), defaultEditorTheme);
 			const submitted: string[] = [];
 			editor.onSubmit = (text) => submitted.push(text);
@@ -2386,7 +2391,37 @@ describe("Editor component", () => {
 			assert.strictEqual(editor.isShowingAutocomplete(), true);
 			editor.handleInput("\r");
 
+			assert.deepStrictEqual(submitted, []);
+			assert.strictEqual(editor.getText(), "/model ");
+			assert.strictEqual(editor.isShowingAutocomplete(), false);
+
+			editor.handleInput("\r");
 			assert.deepStrictEqual(submitted, ["/model"]);
+		});
+
+		it("Enter on an automatically opened slash command menu fills the highlighted command without submitting", async () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			const submitted: string[] = [];
+			editor.onSubmit = (text) => submitted.push(text);
+			editor.setAutocompleteProvider(
+				new CombinedAutocompleteProvider(
+					[{ name: "model" }, { name: "models" }, { name: "session" }],
+					process.cwd(),
+				),
+			);
+			for (const char of "/mo") editor.handleInput(char);
+			await flushAutocomplete();
+			assert.strictEqual(editor.isShowingAutocomplete(), true);
+
+			// Arrow down to /models without Tab, then Enter only fills the draft.
+			editor.handleInput("\x1b[B");
+			editor.handleInput("\r");
+			assert.deepStrictEqual(submitted, []);
+			assert.strictEqual(editor.getText(), "/models ");
+			assert.strictEqual(editor.isShowingAutocomplete(), false);
+
+			editor.handleInput("\r");
+			assert.deepStrictEqual(submitted, ["/models"]);
 		});
 
 		it("ends unquoted trigger and debounce contexts at whitespace or CJK punctuation", async (t) => {
