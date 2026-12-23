@@ -80,6 +80,7 @@ export function buildBaseOptions(
 		onResponse: options?.onResponse,
 		onRequestSent: options?.onRequestSent,
 		onProviderStreamEvent: options?.onProviderStreamEvent,
+		onRequestPhase: options?.onRequestPhase,
 		onTransport: options?.onTransport,
 		timeoutMs: options?.timeoutMs,
 		websocketConnectTimeoutMs: options?.websocketConnectTimeoutMs,
