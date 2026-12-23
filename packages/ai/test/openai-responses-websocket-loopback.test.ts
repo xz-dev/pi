@@ -8,6 +8,7 @@ import {
 	resetOpenAIResponsesWebSocketDebugStats,
 	stream,
 } from "../src/api/openai-responses.ts";
+import { acquireWebSocket } from "../src/api/openai-responses-websocket.ts";
 import type { Model } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
@@ -17,6 +18,36 @@ import { normalizeContext } from "../src/utils/transcript.ts";
  * upgrade handshake. No live provider or credentials are involved.
  */
 describe("openai-responses native WebSocket loopback", () => {
+	it.each(["abort", "timeout"])("handles %s during a pending ws handshake", async (reason) => {
+		const controller = new AbortController();
+		// Leave the upgrade unanswered so the client must close a CONNECTING socket.
+		const server = createServer(() => {
+			if (reason === "abort") controller.abort();
+		});
+		try {
+			await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+			const address = server.address();
+			assert(address && typeof address !== "string");
+			const connection = acquireWebSocket({
+				scope: "loopback",
+				url: `ws://127.0.0.1:${address.port}/v1`,
+				headers: new Headers(),
+				sessionId: undefined,
+				identityKey: "loopback",
+				signal: controller.signal,
+				connectTimeoutMs: reason === "abort" ? 2000 : 50,
+				env: {},
+				forceFresh: false,
+			});
+			await expect(connection).rejects.toThrow(
+				reason === "abort" ? "Request was aborted" : "WebSocket connect timeout after 50ms",
+			);
+		} finally {
+			server.closeAllConnections();
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		}
+	});
+
 	it("reports WS only after a real handshake completes", async () => {
 		const events: string[] = [];
 		const sockets = new Set<Duplex>();
