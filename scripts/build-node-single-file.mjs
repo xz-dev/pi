@@ -38,6 +38,12 @@ import { buildAndroidProcward } from "./lib/android-procward.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MAGIC = Buffer.from("PINODE01", "ascii");
+// Absolute System32 path: under shell: bash on Windows, bare `tar` resolves to Git's GNU tar,
+// which interprets drive-letter paths (C:\...) as remote hosts.
+const TAR =
+	process.platform === "win32"
+		? join(process.env.SystemRoot ?? process.env.WINDIR ?? "C:\\Windows", "System32", "tar.exe")
+		: "tar";
 
 function parseArgs(argv) {
 	const args = { withoutX11: false };
@@ -92,7 +98,7 @@ function packTarGz(sourceDir, outFile) {
 	const entries = readdirSync(sourceDir).sort();
 	if (entries.length === 0) throw new Error(`Cannot pack empty directory: ${sourceDir}`);
 	// BSD tar (macOS/FreeBSD), GNU tar (Linux), and Windows bsdtar all support -czf with -C.
-	execFileSync("tar", ["-czf", outFile, "-C", sourceDir, ...entries], { stdio: "inherit" });
+	execFileSync(TAR, ["-czf", outFile, "-C", sourceDir, ...entries], { stdio: "inherit" });
 	return readFileSync(outFile);
 }
 
@@ -104,7 +110,7 @@ function extractNodeRuntime(runtimeSpec, runtimeBytes, corepackBytes, runtimeDir
 			const zipPath = join(zipStaging, "node.zip");
 			writeFileSync(zipPath, runtimeBytes);
 			if (process.platform === "win32") {
-				execFileSync("tar", ["-xf", zipPath, "-C", zipStaging], { stdio: "inherit" });
+				execFileSync(TAR, ["-xf", zipPath, "-C", zipStaging], { stdio: "inherit" });
 			} else {
 				execFileSync("unzip", ["-q", zipPath, "-d", zipStaging], { stdio: "inherit" });
 			}
@@ -119,7 +125,7 @@ function extractNodeRuntime(runtimeSpec, runtimeBytes, corepackBytes, runtimeDir
 		}
 		const corepackDir = join(runtimeDir, "node_modules/corepack");
 		mkdirSync(corepackDir, { recursive: true });
-		execFileSync("tar", ["-xz", "--strip-components=1", "-C", corepackDir], { input: corepackBytes });
+		execFileSync(TAR, ["-xz", "--strip-components=1", "-C", corepackDir], { input: corepackBytes });
 		writeFileSync(
 			join(runtimeDir, "corepack.cmd"),
 			'@ECHO OFF\r\n"%~dp0node.exe" "%~dp0node_modules\\corepack\\dist\\corepack.js" %*\r\n',
@@ -127,7 +133,7 @@ function extractNodeRuntime(runtimeSpec, runtimeBytes, corepackBytes, runtimeDir
 	} else {
 		try {
 			execFileSync(
-				"tar",
+				TAR,
 				["-xJ", "--strip-components=1", "-C", runtimeDir, "--exclude=*/include", "--exclude=*/share"],
 				{ input: runtimeBytes },
 			);
@@ -153,7 +159,7 @@ function extractNodeRuntime(runtimeSpec, runtimeBytes, corepackBytes, runtimeDir
 		}
 		const corepackDir = join(runtimeDir, "lib/node_modules/corepack");
 		mkdirSync(corepackDir, { recursive: true });
-		execFileSync("tar", ["-xz", "--strip-components=1", "-C", corepackDir], { input: corepackBytes });
+		execFileSync(TAR, ["-xz", "--strip-components=1", "-C", corepackDir], { input: corepackBytes });
 		const corepackBin = join(runtimeDir, "bin/corepack");
 		rmSync(corepackBin, { force: true });
 		symlinkSync("../lib/node_modules/corepack/dist/corepack.js", corepackBin);
@@ -407,7 +413,7 @@ async function main() {
 			// Termux ships no corepack package; use the same pinned registry corepack as other targets.
 			const corepackDir = join(work, "corepack");
 			mkdirSync(corepackDir, { recursive: true });
-			execFileSync("tar", ["-xz", "--strip-components=1", "-C", corepackDir], { input: corepackAsset.bytes });
+			execFileSync(TAR, ["-xz", "--strip-components=1", "-C", corepackDir], { input: corepackAsset.bytes });
 			const assembled = await assembleAndroidRuntime(target.id, runtimeDir, args.cacheDir, corepackDir);
 			console.log(`Assembled Android ${target.id} runtime from Termux nodejs ${assembled.nodeVersion} with ${assembled.libraries.length} bundled libraries`);
 		} else {
