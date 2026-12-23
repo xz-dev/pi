@@ -34,6 +34,7 @@ import { writeSystemNodeVariant } from "./lib/system-node-variant.mjs";
 import { buildFreebsdClipboard } from "./lib/freebsd-clipboard.mjs";
 import { assembleAndroidRuntime } from "./lib/android-termux-runtime.mjs";
 import { androidTarget } from "./lib/android-targets.mjs";
+import { buildAndroidProcward } from "./lib/android-procward.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MAGIC = Buffer.from("PINODE01", "ascii");
@@ -415,11 +416,17 @@ async function main() {
 		if (target.libc === "musl") {
 			await makeMuslRuntimePortable(target.arch, runtimeDir, args.cacheDir);
 		}
+		let procwardDir = args.procwardDir;
+		if (android && !procwardDir) {
+			// Build the matching static helper here so packaging needs no manually built binaries.
+			procwardDir = buildAndroidProcward(target.id, REPO_ROOT, join(work, "procward"));
+			console.log(`Built Android ${target.id} procward helper from vendor/procward`);
+		}
 		await stageAppTree(target, appDir, {
 			muslClipboardDir: args.muslClipboardDir,
 			withoutX11: args.withoutX11,
 			distributionVersion: args.distributionVersion,
-			procwardDir: args.procwardDir,
+			procwardDir,
 		});
 
 		const runtimeTarGz = packTarGz(runtimeDir, join(work, "runtime.tar.gz"));
