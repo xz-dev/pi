@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { BUN_TARGET_IDS, bunTarget, PROCESS_OWNER_ENABLED, smokeLimits } from "./lib/bun-targets.mjs";
+import { BUN_TARGET_IDS, bunTarget, CROSS_PACKAGED_TARGETS, PROCESS_OWNER_ENABLED, smokeLimits } from "./lib/bun-targets.mjs";
 import { muslSmokeLibraries } from "./prepare-musl-smoke.mjs";
 import { assertOwnerLifecycle } from "./smoke-owner-lifecycle.mjs";
 import { assertWindowsOwnerGate } from "./smoke-windows-owner-gate.mjs";
@@ -18,10 +18,33 @@ const byTarget = new Map(records.map((record) => [record.target, record]));
 if (byTarget.size !== BUN_TARGET_IDS.length || BUN_TARGET_IDS.some((id) => !byTarget.has(id))) throw new Error("smoke records do not cover exact authoritative targets");
 const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
 const normalizeRunnerArch = (value) => value === "ARM64" ? "arm64" : value === "X64" ? "x64" : value;
+// Darwin targets are cross-packaged on Linux. Their record states honestly that no native runtime
+// check ran; it must never claim "passed" or a macOS runner, and it must carry passed structural checks.
+const assertCrossPackaged = (id, record) => {
+	if (record.status !== "not_run" || record.reason !== "cross_packaged_on_linux") throw new Error(`${id} must be recorded as not_run (cross_packaged_on_linux)`);
+	if (record.runner != null || record.executor != null || record.commands != null || record.tui != null || record.clipboard != null) throw new Error(`${id} not_run record must not carry native runtime evidence`);
+	if (record.packager?.os !== "Linux" || normalizeRunnerArch(record.packager?.arch) !== "x64") throw new Error(`${id} packager must be an x64 Linux host`);
+	if (record.nativeRuntimeChecks?.status !== "not_run" || record.nativeRuntimeChecks?.reason !== "cross_packaged_on_linux") throw new Error(`${id} native runtime checks must be recorded as not_run`);
+	const structural = record.structuralChecks;
+	if (structural?.status !== "passed" || structural.footer?.embeddedArchiveDigests !== true || structural.nodeRuntime?.byteIdenticalToOfficial !== true || structural.clipboardHelper?.byteIdenticalToCommittedPrebuild !== true) throw new Error(`${id} missing passed structural checks`);
+	if (structural.systemNodeVariant?.unixModes0755 !== true || structural.systemNodeVariant?.emptyPathExitCode !== 127) throw new Error(`${id} missing system-node structural checks`);
+	const descriptor = bunTarget(id);
+	const launcherMinos = descriptor.arch === "arm64" ? "11.0.0" : "10.12.0";
+	for (const [name, minos] of [["launcher", launcherMinos], ["procward", launcherMinos], ["sessionLock", "13.5.0"]]) {
+		if (structural[name]?.arch !== descriptor.arch || structural[name]?.minos !== minos) throw new Error(`${id} ${name} architecture or deployment target mismatch`);
+	}
+	if (structural.clipboardHelper?.arch !== descriptor.arch) throw new Error(`${id} clipboard helper architecture mismatch`);
+	if (descriptor.arch === "arm64") for (const name of ["launcher", "procward", "sessionLock", "clipboardHelper"]) {
+		const signature = structural[name]?.signature;
+		if (signature?.present !== true || signature.endsAtEof !== true || !Number.isSafeInteger(signature.pageHashesVerified) || signature.pageHashesVerified <= 0) throw new Error(`${id} ${name} missing verified arm64 code signature`);
+	}
+};
 const assertLimit = (id, name, actual, maximum) => { if (!Number.isSafeInteger(actual) || actual < 0 || actual > maximum) throw new Error(`${id} ${name} ${actual} exceeds authoritative limit ${maximum}`); };
 for (const id of BUN_TARGET_IDS) {
 	const descriptor = bunTarget(id); const record = byTarget.get(id); const bundle = manifest.bundles?.[id]; const SMOKE_LIMITS = smokeLimits(id);
 	if (!bundle?.executable || record.schemaVersion !== 1 || record.asset?.file !== bundle.executable.file || record.asset.sha256 !== bundle.executable.sha256 || record.asset.bytes !== bundle.executable.bytes) throw new Error(`${id} asset identity mismatch`);
+	if (CROSS_PACKAGED_TARGETS.includes(id)) { assertCrossPackaged(id, record); continue; }
+	if (record.status === "not_run") throw new Error(`${id} requires a native passed acceptance record`);
 	if (record.runner?.os !== descriptor.runnerOs || normalizeRunnerArch(record.runner?.arch) !== descriptor.arch || record.runner?.osArchitecture !== descriptor.arch) throw new Error(`${id} runner OS/architecture does not match authoritative descriptor`);
 	if (record.executor?.kind !== descriptor.executor || record.executor?.emulated !== descriptor.emulated) throw new Error(`${id} executor does not match authoritative descriptor`);
 	if ((record.executor.containerDigest ?? null) !== (descriptor.containerImage ?? null)) throw new Error(`${id} container digest does not match authoritative descriptor`);

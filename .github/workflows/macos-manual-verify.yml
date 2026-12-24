@@ -1,0 +1,138 @@
+name: macOS Manual Verify
+
+# Optional, on-demand native macOS verification of darwin releases that are
+# cross-packaged on Linux. The mandatory Release pipeline does not run this.
+# It runs the same native smoke and signed self-update that used to be mandatory
+# for darwin targets, and uploads its records as evidence only.
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Published xz-dev/pi Release tag to verify (leave empty to use run_id)"
+        required: false
+        type: string
+      run_id:
+        description: "Publish GitHub Release run id whose attested candidate to verify"
+        required: false
+        type: string
+      previous_tag:
+        description: "Older Release tag providing the old pi-<target>.zip for self-update (default: latest Release older than the candidate)"
+        required: false
+        type: string
+
+permissions: {}
+concurrency:
+  group: macos-manual-verify-${{ inputs.release_tag || inputs.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  resolve-source:
+    if: github.repository == 'xz-dev/pi'
+    runs-on: ubuntu-24.04
+    permissions: { contents: read, actions: read }
+    outputs:
+      commit: ${{ steps.resolve.outputs.commit }}
+      matrix: ${{ steps.resolve.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ github.sha }}", fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with: { node-version: "^22.22.2" }
+      - id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$RELEASE_TAG" && -n "$RUN_ID" ]] || [[ -z "$RELEASE_TAG" && -z "$RUN_ID" ]]; then
+            echo "::error::Provide exactly one of release_tag or run_id"; exit 1
+          fi
+          if [[ -n "$RELEASE_TAG" ]]; then
+            [[ "$RELEASE_TAG" =~ ^xz-v[0-9A-Za-z.-]+$ ]] || { echo "::error::Unexpected release tag $RELEASE_TAG"; exit 1; }
+            commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)
+          else
+            [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::run_id must be numeric"; exit 1; }
+            commit=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq .head_sha)
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          matrix=$(node -e 'import("./scripts/lib/bun-targets.mjs").then(({ githubSmokeMatrix, CROSS_PACKAGED_TARGETS }) => console.log(JSON.stringify({ include: githubSmokeMatrix().include.filter(({ target }) => CROSS_PACKAGED_TARGETS.includes(target)) })))')
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  verify-darwin:
+    needs: resolve-source
+    strategy: { fail-fast: false, matrix: "${{ fromJSON(needs.resolve-source.outputs.matrix) }}" }
+    runs-on: ${{ matrix.runner }}
+    permissions: { contents: read, actions: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ github.sha }}", fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with: { node-version: "^22.22.2" }
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with: { bun-version: "1.4.5" }
+      - name: Download the candidate Release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RUN_ID: ${{ inputs.run_id }}
+          SOURCE_COMMIT: ${{ needs.resolve-source.outputs.commit }}
+        run: |
+          set -euo pipefail
+          candidate="$RUNNER_TEMP/pi-github-release"
+          mkdir -p "$candidate"
+          if [[ -n "$RELEASE_TAG" ]]; then
+            gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "$candidate"
+          else
+            gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name "github-release-attested-$SOURCE_COMMIT" --dir "$candidate"
+          fi
+          find "$candidate" -maxdepth 1 -type f -name 'pi-*' ! -name '*.zip' -exec chmod +x {} +
+          test -s "$candidate/release-manifest.json"
+          ls -la "$candidate"
+      - name: Execute native darwin smoke
+        shell: bash
+        env: { PI_XZ_EXECUTOR: native }
+        run: |
+          set -euo pipefail
+          candidate="$RUNNER_TEMP/pi-github-release"
+          version=$(node -p 'require(process.argv[1]).distributionVersion' "$candidate/release-manifest.json")
+          archive=$(node -e 'const m=require(process.argv[1]);console.log(m.bundles[process.argv[2]].executable.file)' "$candidate/release-manifest.json" '${{ matrix.target }}')
+          if [[ ! -f "$candidate/$archive" ]]; then
+            # Published Releases ship only the ZIP; extract its executable for the smoke.
+            unzip -q -o "$candidate/pi-${{ matrix.target }}.zip" -d "$candidate/extract-${{ matrix.target }}"
+            cp "$candidate/extract-${{ matrix.target }}/pi" "$candidate/$archive"
+            chmod +x "$candidate/$archive"
+          fi
+          mkdir -p "$RUNNER_TEMP/macos-manual-verify"
+          node scripts/smoke-binary-release.mjs "$candidate/$archive" '${{ matrix.target }}' "$version" "$RUNNER_TEMP/macos-manual-verify/${{ matrix.target }}-smoke.json"
+      - name: Verify signed darwin self-update
+        shell: bash
+        env:
+          PI_XZ_EXECUTOR: native
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          PREVIOUS_TAG: ${{ inputs.previous_tag }}
+        run: |
+          set -euo pipefail
+          candidate="$RUNNER_TEMP/pi-github-release"
+          version=$(node -p 'require(process.argv[1]).distributionVersion' "$candidate/release-manifest.json")
+          mkdir -p "$candidate/old" "$RUNNER_TEMP/macos-manual-verify"
+          old_asset="pi-${{ matrix.target }}.zip"
+          previous="$PREVIOUS_TAG"
+          if [[ -z "$previous" ]]; then
+            previous=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 20 --json tagName,isDraft --jq '.[] | select(.isDraft | not) | .tagName' | grep -vxF "xz-v$version" | grep -vxF "${{ inputs.release_tag }}" | head -n 1 || true)
+          fi
+          test -n "$previous"
+          echo "old release: $previous"
+          gh release download "$previous" --repo "$GITHUB_REPOSITORY" --pattern "$old_asset" --dir "$candidate/old"
+          export PI_XZ_E2E_ALLOW_NO_OLD=0
+          node scripts/e2e-binary-self-update.mjs "$candidate" '${{ matrix.target }}' "$version" 2>&1 | tee "$RUNNER_TEMP/macos-manual-verify/${{ matrix.target }}-self-update.log"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: "macos-manual-verify-${{ github.run_id }}-${{ matrix.target }}"
+          path: ${{ runner.temp }}/macos-manual-verify
+          if-no-files-found: ignore
+          retention-days: 30
