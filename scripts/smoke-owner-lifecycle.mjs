@@ -164,6 +164,24 @@ export function ownerPrivilegeDropRequired(platform, identity, env) {
 	);
 }
 
+/** The Node single-file distribution ends in a PINODE01 footer and embeds no Bun runtime. */
+export function isNodeDistributionExecutable(executable) {
+	try {
+		const bytes = readFileSync(executable);
+		return bytes.length >= 104 && bytes.subarray(bytes.length - 104, bytes.length - 96).toString("latin1") === "PINODE01";
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Node distribution owner rows carry `bun: null` because the shipped runtime is the private Node.
+ * Every row must agree on that; a row claiming a Bun version fails.
+ */
+export function nodeDistributionRowsReportNoBun(rows) {
+	return rows.length > 0 && rows.every((row) => row.pi !== undefined && (row.pi.bun ?? null) === null);
+}
+
 export function artifactBunFromOwnerRows(rows) {
 	const missing = rows.filter((row) => typeof row.pi?.bun !== "string" || !row.pi.bun.trim()).map(({ name }) => name);
 	const versions = [
@@ -237,7 +255,10 @@ export function assertOwnerLifecycle(evidence, os) {
 				throw new Error(`installed ownership tool chain unconfirmed: ${row.name}`);
 		}
 	}
-	if (os === "windows") {
+	if (os === "windows" && evidence.nodeDistribution === true) {
+		if (!nodeDistributionRowsReportNoBun(evidence.rows) || (evidence.artifactBunVersion ?? null) !== null)
+			throw new Error("owner lifecycle Node distribution rows must all report no embedded Bun");
+	} else if (os === "windows") {
 		const { artifactBunVersion, artifactBunError } = artifactBunFromOwnerRows(evidence.rows);
 		if (!artifactBunVersion || evidence.artifactBunVersion !== artifactBunVersion)
 			throw new Error(`owner lifecycle artifact Bun version invalid: ${artifactBunError ?? "differs from owner rows"}`);
@@ -301,6 +322,7 @@ export async function smokeOwnerLifecycle(
 ) {
 	const started = performance.now();
 	const mark = (phase, detail = "") => ownerLifecycleBreadcrumb(breadcrumbPath, phase, detail);
+	const nodeDistribution = isNodeDistributionExecutable(executable);
 	const evidence = {
 		status: "failed",
 		identity: null,
@@ -465,6 +487,7 @@ export async function smokeOwnerLifecycle(
 			}
 		}
 		Object.assign(evidence, artifactBunFromOwnerRows(evidence.rows));
+		if (nodeDistribution) evidence.nodeDistribution = true;
 		if (target.os === "windows") mark("windows-gate-start");
 		if (target.os === "windows")
 			evidence.windowsRuntimeGate = smokeWindowsOwnerGate(
@@ -472,7 +495,7 @@ export async function smokeOwnerLifecycle(
 				target,
 				evidence.rows[0]?.pi?.owner,
 				evidence.identity,
-				{ work: windowsGateRoot, artifactBunVersion: evidence.artifactBunVersion },
+				{ work: windowsGateRoot, artifactBunVersion: evidence.artifactBunVersion, nodeDistribution },
 			);
 		if (target.os === "windows") mark("windows-gate-done", evidence.windowsRuntimeGate?.status ?? "missing");
 		evidence.status = "passed";
@@ -489,7 +512,17 @@ export async function smokeOwnerLifecycle(
 	} finally {
 		mark("child-cleanup");
 		peer.kill("SIGKILL");
-		rmSync(work, { recursive: true, force: true });
+		try {
+			// Windows refuses to remove a directory that a leaked descendant still uses.
+			// That cleanup error must not replace the evidence (or the original failure).
+			rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		} catch (error) {
+			evidence.cleanupError = error.message;
+			if (evidence.status === "passed") {
+				evidence.status = "failed";
+				evidence.error ??= "owner smoke scratch cleanup failed: " + error.message;
+			}
+		}
 		mark("child-end", evidence.status);
 	}
 }
@@ -759,6 +792,7 @@ export async function smokeOwnerLifecycleAsNonadmin(
 				createHash("sha256").update(readFileSync(executable)).digest("hex"),
 				evidence.identity,
 				evidence.artifactBunVersion,
+				{ nodeDistribution: isNodeDistributionExecutable(executable) },
 			);
 	} catch (error) {
 		evidence.status = "failed";
