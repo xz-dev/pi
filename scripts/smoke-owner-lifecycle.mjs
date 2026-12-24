@@ -12,6 +12,7 @@ import {
 	realpathSync,
 	rmSync,
 	writeFileSync,
+	appendFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
@@ -244,12 +245,62 @@ export function assertOwnerLifecycle(evidence, os) {
 	if (evidence.status !== "passed") throw new Error("owner lifecycle did not pass");
 }
 
+/** Resolve with the completion value, or undefined when it does not settle within `ms`. */
+async function waitForCompletion(completion, isExited, ms) {
+	let timer;
+	const expired = new Promise((resolve) => {
+		timer = setTimeout(resolve, ms);
+	});
+	try {
+		const value = await Promise.race([completion, expired]);
+		return isExited() ? value : undefined;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/**
+ * Append one immediately flushed phase marker. A hung child never writes its evidence JSON, so the
+ * parent reads this trail after its own timeout to learn which phase the child was in.
+ */
+export function ownerLifecycleBreadcrumb(path, phase, detail = "") {
+	if (!path) return;
+	try {
+		appendFileSync(path, `${new Date().toISOString()} pid=${process.pid} ${phase}${detail ? ` ${detail}` : ""}
+`);
+	} catch {
+		// Diagnostics must never change the smoke outcome.
+	}
+}
+
+/**
+ * Windows: TerminateProcess on the direct child leaves procward/Node descendants alive, and any
+ * descendant that inherited the stdout/stderr pipes keeps the child's "close" event pending.
+ * Terminate the whole tree so teardown cannot wait forever on those pipes.
+ */
+function terminateChildTree(child) {
+	if (process.platform === "win32" && Number.isSafeInteger(child.pid) && child.pid > 0) {
+		spawnSync(windowsTool("taskkill.exe"), ["/PID", String(child.pid), "/T", "/F"], {
+			stdio: "ignore",
+			timeout: 30_000,
+		});
+	}
+	try {
+		child.kill("SIGKILL");
+	} catch {}
+}
+
 export async function smokeOwnerLifecycle(
 	executable,
 	target,
-	{ timeoutMs = 60_000, windowsGateRoot = process.env.PI_WINDOWS_GATE_ROOT } = {},
+	{
+		timeoutMs = 60_000,
+		windowsGateRoot = process.env.PI_WINDOWS_GATE_ROOT,
+		breadcrumbPath = process.env.PI_OWNER_BREADCRUMBS,
+	} = {},
 ) {
 	const started = performance.now();
+	const mark = (phase, detail = "") => ownerLifecycleBreadcrumb(breadcrumbPath, phase, detail);
 	const evidence = {
 		status: "failed",
 		identity: null,
@@ -265,6 +316,7 @@ export async function smokeOwnerLifecycle(
 		evidence.error = error.message;
 		return evidence;
 	}
+	mark("child-start", `platform=${process.platform}`);
 	const work = mkdtempSync(join(tmpdir(), "pi-owner-smoke-"));
 	const fixtures = fileURLToPath(new URL("./fixtures/owner/", import.meta.url));
 	const peer = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
@@ -288,6 +340,7 @@ export async function smokeOwnerLifecycle(
 			const release = join(work, `${name}.release`);
 			const row = { name, status: "failed", immediateChecks: 0 };
 			evidence.rows.push(row);
+			mark("case-start", name);
 			const installedTask = name.endsWith("installed-task");
 			const env = {
 				...ownerLifecycleEnvironment(process.env),
@@ -343,7 +396,7 @@ export async function smokeOwnerLifecycle(
 			let guardExpired = false;
 			const guard = setTimeout(() => {
 				guardExpired = true;
-				child.kill("SIGKILL");
+				terminateChildTree(child);
 			}, timeoutMs);
 			let pid;
 			try {
@@ -353,6 +406,7 @@ export async function smokeOwnerLifecycle(
 					throw new Error(`fixture not ready: stderr: ${stderr} stdout: ${stdout}`);
 					await delay(10);
 				}
+				mark("case-ready", name);
 				pid = Number(readFileSync(pidFile, "utf8").trim());
 				row.descendantPid = pid;
 				row.pi = JSON.parse(readFileSync(ready, "utf8"));
@@ -364,7 +418,11 @@ export async function smokeOwnerLifecycle(
 					row.termination = process.platform === "win32" ? "SIGTERM (TerminateProcess)" : "SIGTERM";
 					child.kill("SIGTERM");
 				} else writeFileSync(release, "exit");
-				row.exit = await completion;
+				// Evidence path: never tree-kill here, surviving descendants are what aliveAfter checks.
+				// A bounded wait turns a close held open by inherited pipes into a failed row, not a hang.
+				row.exit = (await waitForCompletion(completion, () => exited, timeoutMs)) ?? { closeTimedOut: true };
+				if (row.exit.closeTimedOut) row.error = "pi did not close its stdio after exit within the case budget";
+				mark("case-exited", `${name} code=${row.exit.code ?? "null"} signal=${row.exit.signal ?? "null"}`);
 				row.guardExpired = guardExpired;
 				row.aliveAfter = ownerProcessAlive(pid);
 				row.immediateChecks = 1;
@@ -378,6 +436,7 @@ export async function smokeOwnerLifecycle(
 					row.peerAlive &&
 					!guardExpired &&
 					!row.exit.error &&
+					!row.exit.closeTimedOut &&
 					(name.startsWith("kill-") || row.exit.code === 0)
 				)
 					row.status = "passed";
@@ -387,9 +446,12 @@ export async function smokeOwnerLifecycle(
 				row.peerAlive ??= ownerProcessAlive(peer.pid);
 				clearTimeout(guard);
 				if (!exited) {
-					child.kill("SIGKILL");
-					await completion;
+					mark("case-teardown", name);
+					terminateChildTree(child);
+					if (!(await waitForCompletion(completion, () => exited, 30_000)))
+						row.error ??= "pi stdio stayed open after terminating its process tree";
 				}
+				mark("case-done", `${name} status=${row.status}`);
 				// On the failure path exit evidence is as decisive as output: a child gone
 				// before ready tells a different story than one still running when killed.
 				row.exit ??= await completion;
@@ -403,6 +465,7 @@ export async function smokeOwnerLifecycle(
 			}
 		}
 		Object.assign(evidence, artifactBunFromOwnerRows(evidence.rows));
+		if (target.os === "windows") mark("windows-gate-start");
 		if (target.os === "windows")
 			evidence.windowsRuntimeGate = smokeWindowsOwnerGate(
 				executable,
@@ -411,6 +474,7 @@ export async function smokeOwnerLifecycle(
 				evidence.identity,
 				{ work: windowsGateRoot, artifactBunVersion: evidence.artifactBunVersion },
 			);
+		if (target.os === "windows") mark("windows-gate-done", evidence.windowsRuntimeGate?.status ?? "missing");
 		evidence.status = "passed";
 		try {
 			assertOwnerLifecycle(evidence, target.os);
@@ -423,8 +487,10 @@ export async function smokeOwnerLifecycle(
 		evidence.elapsedMs = Math.round(performance.now() - started);
 		return evidence;
 	} finally {
+		mark("child-cleanup");
 		peer.kill("SIGKILL");
 		rmSync(work, { recursive: true, force: true });
+		mark("child-end", evidence.status);
 	}
 }
 
@@ -566,6 +632,8 @@ export async function smokeOwnerLifecycleAsNonadmin(
 			PI_OFFLINE: "1",
 		};
 		if (platform === "win32") childEnv.PI_WINDOWS_GATE_ROOT = work;
+		const breadcrumbs = join(work, "owner-breadcrumbs.log");
+		childEnv.PI_OWNER_BREADCRUMBS = breadcrumbs;
 		privilegeDrop.path = childEnv.PATH;
 		const args = [join(scripts, "smoke-owner-lifecycle.mjs"), staged, target.id, join(work, "child-evidence.json")];
 		let result;
@@ -648,7 +716,15 @@ export async function smokeOwnerLifecycleAsNonadmin(
 						{ encoding: "utf8", timeout, cwd: work },
 					);
 		}
+		const readBreadcrumbs = () => {
+			try {
+				return existsSync(breadcrumbs) ? tail(readFileSync(breadcrumbs, "utf8")) : null;
+			} catch (error) {
+				return `breadcrumb read failed: ${error.message}`;
+			}
+		};
 		privilegeDrop.diagnostics.child = {
+			breadcrumbs: readBreadcrumbs(),
 			status: result.status ?? null,
 			signal: result.signal ?? null,
 			error: result.error?.message ?? null,
