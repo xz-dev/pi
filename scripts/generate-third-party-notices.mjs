@@ -96,5 +96,33 @@ const inventory = packages.map((entry) => {
 	].join("\n"));
 	return [`## ${entry.path}@${entry.version}`, `License: ${entry.license}${entry.packagedNative ? " (packaged native)" : ""}`, ...(entry.packagedNative ? [`Component: ${entry.name}`, ...entry.helpers.map((helper) => `Helper SHA-256: ${helper}`)] : []), "", ...sections].join("\n");
 }).join("\n\n");
-writeFileSync(output, `# Third-Party Notices\n\nGenerated deterministically from package-lock.json's complete production dependency closure rooted at @earendil-works/pi-coding-agent, plus packaged native modules.\n\n## Dependency inventory and included license texts\n\n${inventory}\n`);
+const portableLicenseDir = join(repoRoot, "scripts", "vendor", "licenses");
+const portableRuntimeEntries = [
+	{
+		heading: "portable-linux-glibc (Debian 13 trixie)",
+		license: "LGPL-2.1-or-later (glibc); GPL-3.0-or-later WITH GCC-exception-3.1 (libstdc++/libgcc_s/libatomic); MIT (libxcb/libXau/libXdmcp)",
+		notes: [
+			"Dynamically linked shared libraries bundled under runtime/lib/ for linux-*-gnu targets so official Node.js glibc builds run portably on musl and older glibc hosts without gcompat.",
+			"Bundled .so files are replaceable in the extracted runtime lib/ directory. Corresponding source packages are archived at https://snapshot.debian.org/package/<source>/ (glibc, gcc-14, libxcb, libxau, libxdmcp).",
+		],
+		files: ["LGPL-2.1.txt", "GPL-3.0.txt", "GCC-Runtime-Library-Exception-3.1.txt", "MIT.txt"],
+	},
+	{
+		heading: "portable-linux-musl (Alpine 3.25.1)",
+		license: "MIT (musl); GPL-3.0-or-later WITH GCC-exception-3.1 (libstdc++/libgcc_s/libatomic)",
+		notes: [
+			"Dynamically linked shared libraries bundled under runtime/lib/ for linux-*-musl targets so musl Node.js builds run portably on glibc hosts.",
+			"Full per-package digests and source URLs are bundled inside each extracted runtime under THIRD_PARTY_NOTICES/portable-musl/NOTICE.md.",
+		],
+		files: ["MIT.txt", "GPL-3.0.txt", "GCC-Runtime-Library-Exception-3.1.txt"],
+	},
+].filter((entry) => entry.files.every((file) => existsSync(join(portableLicenseDir, file))));
+const portableSection = portableRuntimeEntries.length === 0 ? "" : "\n\n## Bundled portable Linux runtime libraries\n\n" + portableRuntimeEntries.map((entry) => {
+	const sections = entry.files.map((file) => {
+		const bytes = readFileSync(join(portableLicenseDir, file));
+		return ["### " + file, "License SHA-256: " + sha256(bytes), "", "```text", bytes.toString("utf8").trimEnd(), "```"].join("\n");
+	});
+	return ["## " + entry.heading, "License: " + entry.license, ...entry.notes, "", ...sections].join("\n");
+}).join("\n\n");
+writeFileSync(output, `# Third-Party Notices\n\nGenerated deterministically from package-lock.json's complete production dependency closure rooted at @earendil-works/pi-coding-agent, plus packaged native modules and bundled portable Linux runtime libraries.\n\n## Dependency inventory and included license texts\n\n${inventory}${portableSection}\n`);
 console.log(`${packages.length} dependency notices: ${sha256(readFileSync(output))}`);
