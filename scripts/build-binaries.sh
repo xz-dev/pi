@@ -100,8 +100,19 @@ for target in "${PLATFORMS_REQUESTED[@]}"; do
 	# The resource basename is the resolver's existing process-owner contract.
 	owner_assets=()
 	if [[ "$PROCWARD_INCLUDED" == true ]]; then
-		cargo_target=$(node ../../scripts/lib/bun-targets.mjs --get "$target" cargoTarget)
-		node scripts/build-procward.mjs --stage-only --triple "$cargo_target" --out "$build_dir/process-owner"
+		cargo_target=$(node ../../scripts/lib/bun-targets.mjs --portable-rust-target "$target")
+		if [[ "$target" == linux-* ]]; then
+			# Link Linux procward statically against musl so bundled and system-node variants work on both glibc and musl hosts.
+			RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C target-feature=+crt-static -C linker=rust-lld" \
+				node scripts/build-procward.mjs --stage-only --triple "$cargo_target" --out "$build_dir/process-owner"
+			program_headers=$(readelf -l "$build_dir/process-owner/procward")
+			if printf '%s\n' "$program_headers" | awk '$1 == "INTERP" { found=1 } END { exit !found }'; then
+				echo "Linux process-owner helper is dynamically linked: $build_dir/process-owner/procward" >&2
+				exit 1
+			fi
+		else
+			node scripts/build-procward.mjs --stage-only --triple "$cargo_target" --out "$build_dir/process-owner"
+		fi
 		owner_assets=(--asset="$build_dir/process-owner")
 	fi
 	if [[ $target == freebsd-* && ${#owner_assets[@]} -gt 0 ]]; then

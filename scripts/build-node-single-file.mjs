@@ -20,7 +20,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { binaryArchiveName, bunTarget, SMOKE_LIMITS } from "./lib/bun-targets.mjs";
+import { binaryArchiveName, bunTarget, portableLinuxRustTarget, SMOKE_LIMITS } from "./lib/bun-targets.mjs";
 import {
 	COREPACK_ARCHIVE,
 	COREPACK_SHA512_BASE64,
@@ -29,6 +29,7 @@ import {
 	nodeRuntimeForTarget,
 } from "./lib/node-runtimes.mjs";
 import { assembleFreebsdRuntime } from "./lib/freebsd-pkg-runtime.mjs";
+import { makeGlibcRuntimePortable } from "./lib/glibc-portable-runtime.mjs";
 import { makeMuslRuntimePortable } from "./lib/musl-portable-runtime.mjs";
 import { writeSystemNodeVariant } from "./lib/system-node-variant.mjs";
 import { deferPosixBundledTools, deferWindowsBundledTools } from "./lib/lazy-node-tools.mjs";
@@ -93,10 +94,12 @@ function buildLauncherStub(target) {
 	if (darwinCross && env.MACOSX_DEPLOYMENT_TARGET === undefined) {
 		env.MACOSX_DEPLOYMENT_TARGET = target.arch === "arm64" ? "11.0" : "10.12";
 	}
-	const cargoArgs = [darwinCross ? "zigbuild" : "build", "--release", "--locked", "--manifest-path", manifestPath, "--target", target.cargoTarget];
+	// Linux launchers always compile as static musl so linux-*-gnu executables also start on Alpine/musl hosts.
+	const launcherTarget = portableLinuxRustTarget(target);
+	const cargoArgs = [darwinCross ? "zigbuild" : "build", "--release", "--locked", "--manifest-path", manifestPath, "--target", launcherTarget];
 	execFileSync("cargo", cargoArgs, { cwd: REPO_ROOT, env, stdio: "inherit" });
 	const ext = target.os === "windows" ? ".exe" : "";
-	const built = join(REPO_ROOT, "native/node-launcher/target", target.cargoTarget, "release", `pi-node-launcher${ext}`);
+	const built = join(REPO_ROOT, "native/node-launcher/target", launcherTarget, "release", `pi-node-launcher${ext}`);
 	if (!existsSync(built)) throw new Error(`Built launcher stub not found: ${built}`);
 	return built;
 }
@@ -434,6 +437,9 @@ async function main() {
 		}
 		if (target.libc === "musl") {
 			await makeMuslRuntimePortable(target.arch, runtimeDir, args.cacheDir);
+		} else if (target.os === "linux" && target.libc === "gnu") {
+			const glibc = await makeGlibcRuntimePortable(target.arch, runtimeDir, args.cacheDir);
+			console.log(`Made Linux ${target.id} runtime portable with Debian 13 glibc (${glibc.loader}, min kernel ${glibc.minKernel}, ${glibc.rpath})`);
 		}
 		let procwardDir = args.procwardDir;
 		if (android && !procwardDir) {
