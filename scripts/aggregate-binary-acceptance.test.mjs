@@ -14,7 +14,35 @@ const ownerGate = { skip: !PROCESS_OWNER_ENABLED && "patch/process-ownership is 
 const nativeBytes = Buffer.from("native helper fixture");
 const nativeDigest = createHash("sha256").update(nativeBytes).digest("hex");
 
+function crossPackagedRecord(target, assetIdentity) {
+	const signature = target.arch === "arm64"
+		? { present: true, endsAtEof: true, pageHashesVerified: 4, codeDirectoryFlags: "0x20002", adhoc: true }
+		: { present: false };
+	const launcherMinos = target.arch === "arm64" ? "11.0.0" : "10.12.0";
+	return {
+		schemaVersion: 1,
+		target: target.id,
+		version: "1.0.0-xz.1.1.gbbbbbbbb",
+		status: "not_run",
+		reason: "cross_packaged_on_linux",
+		asset: { file: binaryArchiveName(target.id), ...assetIdentity },
+		packager: { os: "Linux", arch: "X64", name: "fixture", imageOs: null, imageVersion: null },
+		nativeRuntimeChecks: { status: "not_run", reason: "cross_packaged_on_linux", notRun: ["native smoke", "signed self-update"] },
+		structuralChecks: {
+			status: "passed",
+			footer: { magic: "PINODE01", embeddedArchiveDigests: true },
+			launcher: { arch: target.arch, minos: launcherMinos, signature },
+			nodeRuntime: { byteIdenticalToOfficial: true },
+			sessionLock: { arch: target.arch, minos: "13.5.0", signature },
+			procward: { arch: target.arch, minos: launcherMinos, signature },
+			clipboardHelper: { arch: target.arch, signature, byteIdenticalToCommittedPrebuild: true },
+			systemNodeVariant: { unixModes0755: true, emptyPathExitCode: 127 },
+		},
+	};
+}
+
 function record(target, assetIdentity) {
+	if (target.os === "darwin") return crossPackagedRecord(target, assetIdentity);
 	return {
 		schemaVersion: 1,
 		target: target.id,
@@ -313,3 +341,62 @@ for (const [label, mutate] of [
 	} finally { rmSync(value.root, { recursive: true, force: true }); }
 });
 
+
+test("cross-packaged darwin records must be honest not_run records with passed structural checks", () => {
+	const cases = [
+		["claims passed", (r) => { r.status = "passed"; }, /must be recorded as not_run/],
+		["claims a macOS runner", (r) => { r.runner = { os: "macOS", arch: "ARM64", osArchitecture: "arm64" }; }, /must not carry native runtime evidence/],
+		["packaged on macOS", (r) => { r.packager.os = "macOS"; }, /packager must be an x64 Linux host/],
+		["wrong reason", (r) => { r.reason = "skipped"; }, /must be recorded as not_run/],
+		["structural checks missing", (r) => { delete r.structuralChecks; }, /missing passed structural checks/],
+		["session-lock deployment target differs", (r) => { r.structuralChecks.sessionLock.minos = "15.0.0"; }, /sessionLock architecture or deployment target mismatch/],
+		["system-node empty PATH differs", (r) => { r.structuralChecks.systemNodeVariant.emptyPathExitCode = 0; }, /missing system-node structural checks/],
+	];
+	for (const [label, mutate, pattern] of cases) {
+		const value = fixture();
+		try {
+			const path = join(value.records, "darwin-arm64.json");
+			const changed = JSON.parse(readFileSync(path, "utf8"));
+			mutate(changed);
+			writeFileSync(path, JSON.stringify(changed));
+			const result = runAggregator(value);
+			assert.notEqual(result.status, 0, label);
+			assert.match(result.stderr, pattern, label);
+			assert.ok(!existsSync(value.output), label);
+		} finally {
+			rmSync(value.root, { recursive: true, force: true });
+		}
+	}
+});
+
+test("cross-packaged darwin arm64 records require verified code signatures", () => {
+	const value = fixture();
+	try {
+		const path = join(value.records, "darwin-arm64.json");
+		const changed = JSON.parse(readFileSync(path, "utf8"));
+		changed.structuralChecks.launcher.signature = { present: true, endsAtEof: false };
+		writeFileSync(path, JSON.stringify(changed));
+		const result = runAggregator(value);
+		assert.notEqual(result.status, 0);
+		assert.match(result.stderr, /darwin-arm64 launcher missing verified arm64 code signature/);
+	} finally {
+		rmSync(value.root, { recursive: true, force: true });
+	}
+});
+
+test("non-darwin targets cannot be recorded as not_run", () => {
+	for (const target of BUN_TARGETS.filter(({ os }) => os !== "darwin")) {
+		const value = fixture();
+		try {
+			const path = join(value.records, target.id + ".json");
+			const changed = JSON.parse(readFileSync(path, "utf8"));
+			changed.status = "not_run";
+			writeFileSync(path, JSON.stringify(changed));
+			const result = runAggregator(value);
+			assert.notEqual(result.status, 0, target.id);
+			assert.match(result.stderr, /requires a native passed acceptance record/, target.id);
+		} finally {
+			rmSync(value.root, { recursive: true, force: true });
+		}
+	}
+});
