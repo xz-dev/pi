@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fauxAssistantMessage, fauxToolCall, registerFauxProvider } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
-import { inspectOwnerArtifact } from "./extension.mjs";
+import { inspectNodeDistributionOwner, inspectOwnerArtifact, nodeDistributionAppDir } from "./extension.mjs";
 import { runInstalledOwnerContract } from "./installed-contract.mjs";
 
 // The existing faux provider produces one real tool call, with no network or paid API.
@@ -51,7 +51,12 @@ export default function (pi) {
 			} catch {
 				user = process.env.USER || process.env.USERNAME || "unknown";
 			}
-			const artifact = inspectOwnerArtifact(embedded, join(tmpdir(), `pi-resources-${user}`));
+			// Same attestation as extension.mjs: the Node distribution ships procward as a
+			// real file under its app directory instead of a Bun embedded asset.
+			const nodeApp = nodeDistributionAppDir();
+			const artifact = nodeApp
+				? inspectNodeDistributionOwner(nodeApp)
+				: inspectOwnerArtifact(embedded, join(tmpdir(), `pi-resources-${user}`));
 			if (process.env.PI_PROCWARD_BIN) {
 				artifact.developmentNativeOverride = true;
 				artifact.developmentOwner = process.env.PI_PROCWARD_BIN;

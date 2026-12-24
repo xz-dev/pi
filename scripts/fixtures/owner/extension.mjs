@@ -18,7 +18,7 @@ export function inspectOwnerArtifact(embeddedRoot, resourcesRoot) {
 	return { owner, ownerSha256: createHash("sha256").update(embedded).digest("hex"), artifactVersion: pkg.version, artifactTarget: target.id };
 }
 
-function nodeDistributionAppDir() {
+export function nodeDistributionAppDir() {
 	const entry = process.argv[1];
 	if (!entry) return undefined;
 	const marker = `${sep}dist${sep}bundle${sep}`;
