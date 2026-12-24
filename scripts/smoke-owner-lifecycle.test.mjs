@@ -182,7 +182,7 @@ for (const platform of ["darwin", "win32"]) {
 		const { evidence, calls } = await dropped(platform, { silentChild: true });
 		assert.equal(evidence.status, "failed");
 		assert.equal(evidence.privilegeDrop.verifiedNonadmin, false);
-		assert.match(evidence.error, /child produced no identity evidence: \{"status":0/);
+		assert.match(evidence.error, /child produced no identity evidence: \{"breadcrumbs":(?:null|"[^"]*"),"status":0/);
 		assert.match(evidence.error, /child stderr tail/);
 		const { child, steps } = evidence.privilegeDrop.diagnostics;
 		assert.equal(child.stdout, "");
