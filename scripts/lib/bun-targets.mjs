@@ -166,6 +166,12 @@ export const BUN_TARGETS = Object.freeze([
 export const BUN_TARGET_IDS = Object.freeze(BUN_TARGETS.map(({ id }) => id));
 export function bunTarget(id) { const found = BUN_TARGETS.find((entry) => entry.id === id); if (!found) throw new Error(`Unknown Bun Release target: ${id}`); return found; }
 export function binaryArchiveName(id) { const entry = bunTarget(id); return `pi-${id}${entry.os === "windows" ? ".exe" : ""}`; }
+/** Static musl Rust target used for Linux launchers and procward helpers so they run on both glibc and musl hosts. */
+export function portableLinuxRustTarget(targetOrId) {
+	const entry = typeof targetOrId === "string" ? bunTarget(targetOrId) : targetOrId;
+	if (entry.os !== "linux") return entry.cargoTarget;
+	return `${entry.arch === "x64" ? "x86_64" : "aarch64"}-unknown-linux-musl`;
+}
 /** Release asset for a target: a ZIP holding only the executable, named `pi` (`pi.exe` on Windows). */
 export function releaseArchiveName(id) { bunTarget(id); return `pi-${id}.zip`; }
 export function releaseEntryName(id) { return bunTarget(id).executable; }
@@ -197,6 +203,7 @@ if (process.argv[1] && isMainModulePath(fileURLToPath(import.meta.url), process.
 	else if (command === "--acceptance-matrix") process.stdout.write(JSON.stringify({ include: githubSmokeMatrix().include.filter(({ target }) => !SMOKE_IN_BUILD.has(target) && !CROSS_PACKAGED_TARGETS.includes(target)) }));
 	else if (command === "--update-matrix") process.stdout.write(JSON.stringify({ include: githubSmokeMatrix().include.filter(({ target }) => !CROSS_PACKAGED_TARGETS.includes(target)) }));
 	else if (command === "--build-flags") process.stdout.write(`${bunBuildFlags(id).join("\n")}\n`);
+	else if (command === "--portable-rust-target" && id) process.stdout.write(portableLinuxRustTarget(id));
 	else if (command === "--get" && id && field) { const value = bunTarget(id)[field]; if (value === undefined) process.exitCode = 2; else process.stdout.write(String(value)); }
-	else throw new Error("Usage: bun-targets.mjs --ids | --matrix | --smoke-matrix | --acceptance-matrix | --update-matrix | --build-flags [target] | --get <target> <field>");
+	else throw new Error("Usage: bun-targets.mjs --ids | --matrix | --smoke-matrix | --acceptance-matrix | --update-matrix | --build-flags [target] | --portable-rust-target <target> | --get <target> <field>");
 }
