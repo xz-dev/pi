@@ -10,7 +10,10 @@ import { readDecodedRequestBody } from "./lib/request-body.mjs";
 const WORKER_MARKER = "PI_CODEMODE_WORKER_OK";
 const SUCCESS_MARKER = "PI_CODEMODE_BINARY_SMOKE_OK";
 const FAILURE_MARKER = "PI_CODEMODE_BINARY_SMOKE_FAILED";
-const TIMEOUT_MS = 30_000;
+const DEFAULT_TIMEOUT_MS = 30_000;
+const configuredTimeout = Number(process.env.PI_CODEMODE_SMOKE_TIMEOUT_MS);
+const TIMEOUT_MS =
+	Number.isSafeInteger(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : DEFAULT_TIMEOUT_MS;
 
 function completionChunk(id, delta, finishReason = null, usage) {
 	return {
