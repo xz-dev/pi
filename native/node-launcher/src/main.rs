@@ -753,6 +753,84 @@ fn build_isolated_command(
     cmd
 }
 
+
+/// Windows does not end child processes when their parent is terminated, and the
+/// launcher (unlike Unix, which execs Node) stays alive as Node's parent. Put the
+/// launcher in a Job Object with KILL_ON_JOB_CLOSE before it starts Node, so the
+/// Node runtime and everything it owns inherit that job and the kernel ends them
+/// when the launcher exits or is terminated. The job handle is deliberately kept
+/// open until the launcher process ends.
+#[cfg(windows)]
+fn bind_runtime_lifetime_to_launcher() -> io::Result<()> {
+    use std::ffi::c_void;
+    type Handle = *mut c_void;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: i32 = 9;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct BasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        counters: [u64; 6],
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct ExtendedLimitInformation {
+        basic: BasicLimitInformation,
+        io: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> Handle;
+        fn SetInformationJobObject(job: Handle, class: i32, info: *const c_void, length: u32) -> i32;
+        fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
+        fn GetCurrentProcess() -> Handle;
+        fn CloseHandle(handle: Handle) -> i32;
+    }
+
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+        if job.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let mut info = ExtendedLimitInformation::default();
+        info.basic.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = SetInformationJobObject(
+            job,
+            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+            &info as *const ExtendedLimitInformation as *const c_void,
+            std::mem::size_of::<ExtendedLimitInformation>() as u32,
+        );
+        if ok == 0 || AssignProcessToJobObject(job, GetCurrentProcess()) == 0 {
+            let error = io::Error::last_os_error();
+            CloseHandle(job);
+            return Err(error);
+        }
+    }
+    // Do not close `job`: the kernel closes it when this process ends, which is
+    // exactly when the bound runtime tree must end too.
+    Ok(())
+}
+
 fn run() -> io::Result<i32> {
     let timing = Timing::from_env();
     timing.mark("entry");
@@ -835,6 +913,8 @@ fn run() -> io::Result<i32> {
 
     #[cfg(all(unix, not(target_os = "freebsd")))]
     relocate_musl_interpreter(&runtime_dir)?;
+    #[cfg(windows)]
+    bind_runtime_lifetime_to_launcher()?;
     let node_path = node_binary_path(&runtime_dir);
     let entry_path = app_dir.join("dist").join("bundle").join("node-runtime.js");
     let mut cmd = build_isolated_command(&node_path, &entry_path, &current_exe, &runtime_dir);
