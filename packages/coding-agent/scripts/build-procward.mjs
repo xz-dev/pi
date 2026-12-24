@@ -66,11 +66,17 @@ export function buildProcward({ root = repoRoot, directory = packageDir, target,
 		const targetDir = resolve(root, env.CARGO_TARGET_DIR || join(vendor, "target"));
 		// Use the size-optimized profile maintained by the pinned procward source.
 		const profile = "dist";
-		const args = ["build", "--manifest-path", join(vendor, "Cargo.toml"), "--profile", profile, "--locked", "--target-dir", targetDir];
+		// Darwin helpers for Linux-packaged darwin releases are cross-linked with zig (cargo-zigbuild).
+		// Keep the deployment targets of the previously native macOS builds.
+		const darwinCross = process.platform === "linux" && Boolean(triple?.endsWith("-apple-darwin"));
+		const args = [...(darwinCross ? ["zigbuild"] : ["build"]), "--manifest-path", join(vendor, "Cargo.toml"), "--profile", profile, "--locked", "--target-dir", targetDir];
 		if (triple) args.push("--target", triple);
 		if (offline) args.push("--offline");
+		const buildEnv = darwinCross
+			? { ...env, MACOSX_DEPLOYMENT_TARGET: env.MACOSX_DEPLOYMENT_TARGET ?? (triple.startsWith("aarch64-") ? "11.0" : "10.12") }
+			: env;
 		// Cargo owns incremental validation of current sources/target; never reuse staged binaries.
-		const result = spawnSync("cargo", args, { cwd: vendor, env, stdio: "inherit" });
+		const result = spawnSync("cargo", args, { cwd: vendor, env: buildEnv, stdio: "inherit" });
 		if (result.error || result.status !== 0) {
 			throw new Error("procward build failed: Cargo and vendored sources are required; use PROCWARD=0 to omit ownership", { cause: result.error });
 		}
