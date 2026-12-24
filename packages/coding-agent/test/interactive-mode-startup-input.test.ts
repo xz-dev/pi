@@ -192,6 +192,107 @@ describe("InteractiveMode startup input", () => {
 		}
 	});
 
+	describe("slash command autocomplete during startup", () => {
+		const MENU_ITEM = "Select model (opens selector UI)";
+
+		async function startWithGatedSessionStart() {
+			let allowSessionStart: () => void = () => {};
+			let sessionStartEntered: () => void = () => {};
+			const sessionStartReady = new Promise<void>((resolve) => {
+				sessionStartEntered = resolve;
+			});
+			const sessionStartGate = new Promise<void>((resolve) => {
+				allowSessionStart = resolve;
+			});
+			const harness = await createHarness({
+				settings: { theme: "dark", quietStartup: true },
+				extensionFactories: [
+					(pi) => {
+						pi.on("session_start", async () => {
+							sessionStartEntered();
+							await sessionStartGate;
+						});
+					},
+				],
+			});
+			const terminal = new VirtualTerminal(100, 30);
+			const runtime = {
+				session: harness.session,
+				setBeforeSessionInvalidate: () => {},
+				setRebindSession: () => {},
+			} as unknown as AgentSessionRuntime;
+			const mode = new InteractiveMode(runtime, { terminal, tuiMode: "regular", initialThemeSetting: "dark" });
+			const initializing = mode.init();
+			await sessionStartReady;
+			return {
+				mode,
+				terminal,
+				initializing,
+				allowSessionStart,
+				editor: Reflect.get(mode, "editor") as CustomEditor,
+				cleanup: async () => {
+					allowSessionStart();
+					await initializing.catch(() => {});
+					mode.stop();
+					stopThemeWatcher();
+					harness.cleanup();
+				},
+			};
+		}
+
+		// VirtualTerminal hands a whole chunk to the editor, unlike a real terminal whose StdinBuffer splits it into
+		// single key sequences, so type one key at a time.
+		function typeKeys(terminal: VirtualTerminal, keys: string): void {
+			for (const key of keys) terminal.sendInput(key);
+		}
+
+		async function viewportText(terminal: VirtualTerminal): Promise<string> {
+			await terminal.waitForRender();
+			return (await terminal.flushAndGetViewport()).join("\n");
+		}
+
+		it("opens the slash command menu for /mode typed while the session is still binding", async () => {
+			const t = await startWithGatedSessionStart();
+			try {
+				typeKeys(t.terminal, "/mode");
+				expect(await viewportText(t.terminal)).toContain(MENU_ITEM);
+				expect(t.editor.getText()).toBe("/mode");
+			} finally {
+				await t.cleanup();
+			}
+		});
+
+		it("keeps /mode and shows its menu once startup finishes after an early gated submit", async () => {
+			const t = await startWithGatedSessionStart();
+			try {
+				typeKeys(t.terminal, "/mode\r");
+				const duringStartup = await viewportText(t.terminal);
+				expect(duringStartup).toContain("Session is still starting");
+				expect(t.editor.getText()).toBe("/mode");
+
+				t.allowSessionStart();
+				await t.initializing;
+				expect(await viewportText(t.terminal)).toContain(MENU_ITEM);
+				expect(t.editor.getText()).toBe("/mode");
+			} finally {
+				await t.cleanup();
+			}
+		});
+
+		it("opens the slash command menu for /mode typed after startup", async () => {
+			const t = await startWithGatedSessionStart();
+			try {
+				t.allowSessionStart();
+				await t.initializing;
+				typeKeys(t.terminal, "/mode");
+				expect(await viewportText(t.terminal)).toContain(MENU_ITEM);
+				expect(t.editor.getText()).toBe("/mode");
+			} finally {
+				await t.cleanup();
+			}
+		});
+	});
+
 	it("restores a prompt submitted while managed-tool setup is running", () => {
 		const context: StartupSubmitContext = {
 			editor: { setText: vi.fn() },
