@@ -52,7 +52,7 @@ fs.writeFileSync(args[args.indexOf("--outfile")+1],JSON.stringify(inventory));
 	put(join(bin, "readelf"), `#!${process.execPath}
 require("node:fs").appendFileSync(process.env.CALL_LOG,JSON.stringify({command:"readelf",args:process.argv.slice(2)})+"\\n");
 if(process.env.FAIL_READELF) process.exit(9);
-console.log("(NEEDED) [libc.so.7]\\n(NEEDED) [libthr.so.3]"+(process.env.BAD_NEEDED ? "\\n(NEEDED) [libutil.so.10]" : ""));
+if(process.argv.includes("-l")){console.log(process.env.DYNAMIC_PROCWARD?"  INTERP  0x318":"  LOAD  0x0");}else{console.log("(NEEDED) [libc.so.7]\\n(NEEDED) [libthr.so.3]"+(process.env.BAD_NEEDED ? "\\n(NEEDED) [libutil.so.10]" : ""));}
 `);
 	for (const command of ["cargo", "rustc", "rustup", "procward"]) put(join(bin, command), `#!${process.execPath}\nrequire("node:fs").appendFileSync(process.env.CALL_LOG,"UNEXPECTED EXECUTION\\n");process.exit(99);\n`);
 	for (const command of ["bun", "readelf", "cargo", "rustc", "rustup", "procward"]) chmodSync(join(bin, command), 0o755);
@@ -84,7 +84,7 @@ test("real CI packer requests canonical Cargo target and embeds process-owner pl
 	assert.equal(result.status, 0, result.stderr);
 	const events = calls(f);
 	assert.deepEqual(events[0], {command:"builder",args:["--check"]});
-	assert.deepEqual(events[1].args.slice(0,3), ["--stage-only", "--triple", "x86_64-unknown-linux-gnu"]);
+	assert.deepEqual(events[1].args.slice(0,3), ["--stage-only", "--triple", "x86_64-unknown-linux-musl"]);
 	const bun = events.at(-1);
 	assert.equal(bun.command, "bun");
 	assert.ok(bun.args.includes("--define=PI_PROCWARD_INCLUDED=true"));
@@ -139,5 +139,14 @@ test("FreeBSD checks procward ELF dependencies and retains readelf/portability f
 		rmSync(f.log);
 		assert.notEqual(run(f, "freebsd-x64", { ...f.env, ...env }).status, 0);
 		assert.equal(calls(f).some(x=>x.command === "bun"), false);
+	}
+});
+
+test("Linux rejects dynamically linked procward or readelf failure before Bun", { skip: process.platform === "win32" }, t => {
+	const f = fixture(t, true);
+	for (const env of [{ DYNAMIC_PROCWARD: "1" }, { FAIL_READELF: "1" }]) {
+		rmSync(f.log, { force: true });
+		assert.notEqual(run(f, "linux-x64-gnu-baseline", { ...f.env, ...env }).status, 0);
+		assert.equal(calls(f).some(x => x.command === "bun"), false);
 	}
 });
