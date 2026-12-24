@@ -1070,6 +1070,9 @@ test("upstream sync smoke packages and executes only the hydrated Linux host tar
   assert.match(smokeStep.run, /"-xz\." \+ process\.env\.GITHUB_RUN_NUMBER \+ "\.1\.g"/);
   assert.doesNotMatch(smokeStep.run, /RUN_ATTEMPT|run_attempt/);
   assert.doesNotMatch(smokeStep.run, /process\.env\.GITHUB_SHA/);
+  const rustTarget = syncSteps.find((step) => step.name === "Install the host smoke musl Rust target");
+  assert.match(rustTarget?.run ?? "", /--portable-rust-target linux-x64-gnu-modern/);
+  assert.ok(syncSteps.indexOf(rustTarget) < syncSteps.indexOf(smokeStep));
   assert.match(smokeStep.run, /scripts\/build-binaries\.sh/);
   for (const argument of [
     "--skip-install",
