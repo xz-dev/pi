@@ -4881,4 +4881,45 @@ describe("Editor component", () => {
 			assert.deepStrictEqual(editor.getCursor(), { line: 0, col: 19 });
 		});
 	});
+
+	it("offers slash command completion for existing text when a provider is attached", async () => {
+		const editor = new Editor(createTestTUI(), defaultEditorTheme);
+		const provider: AutocompleteProvider = {
+			getSuggestions: async (lines, _cursorLine, cursorCol) => {
+				const prefix = (lines[0] ?? "").slice(0, cursorCol);
+				if (!prefix.startsWith("/")) return null;
+				const items = [{ value: "model", label: "model" }].filter((item) => item.value.startsWith(prefix.slice(1)));
+				return items.length > 0 ? { items, prefix } : null;
+			},
+			applyCompletion,
+		};
+
+		for (const key of "/mo") editor.handleInput(key);
+		assert.strictEqual(editor.isShowingAutocomplete(), false);
+
+		editor.setAutocompleteProvider(provider);
+		await flushAutocomplete();
+		assert.strictEqual(editor.isShowingAutocomplete(), true);
+		assert.strictEqual(editor.getText(), "/mo");
+	});
+
+	it("does not open completion when a provider is attached to empty or plain text", async () => {
+		let suggestionCalls = 0;
+		const provider: AutocompleteProvider = {
+			getSuggestions: async () => {
+				suggestionCalls += 1;
+				return { items: [{ value: "model", label: "model" }], prefix: "" };
+			},
+			applyCompletion,
+		};
+
+		for (const text of ["", "hello", "see /mo"]) {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			editor.setText(text);
+			editor.setAutocompleteProvider(provider);
+			await flushAutocomplete();
+			assert.strictEqual(editor.isShowingAutocomplete(), false, JSON.stringify(text));
+		}
+		assert.strictEqual(suggestionCalls, 0);
+	});
 });
