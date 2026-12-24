@@ -640,6 +640,31 @@ fn replace_node_interpreter(node: &Path, updated: &[u8]) -> io::Result<()> {
     result
 }
 
+/// Read the current PT_INTERP slot of `bin/node` and the padded slot it should contain.
+#[cfg(all(unix, not(target_os = "freebsd")))]
+fn read_interpreter_state(node: &Path, loader_bytes: &[u8]) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let mut file = File::open(node)?;
+    let (p_offset, p_filesz) = read_interpreter_slot(&mut file)?;
+    let updated = padded_interpreter(loader_bytes, p_filesz)?;
+    let mut current = vec![0u8; p_filesz];
+    file.seek(SeekFrom::Start(p_offset))?;
+    file.read_exact(&mut current)?;
+    Ok((current, updated))
+}
+
+/// Take the runtime's exclusive relocation lock. The returned handle releases it on drop.
+#[cfg(all(unix, not(target_os = "freebsd")))]
+fn lock_interpreter_relocation(runtime_dir: &Path) -> io::Result<File> {
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(runtime_dir.join(".node-interp.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 /// Point the bundled musl Node at the bundled musl loader by absolute path.
 ///
 /// The official musl builds request `/lib/ld-musl-<arch>.so.1`, which does not exist on glibc
@@ -663,15 +688,16 @@ fn relocate_musl_interpreter(runtime_dir: &Path) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "bundled musl loader path contains NUL"));
     }
     loader_bytes.push(0);
-    let (current, updated) = {
-        let mut file = File::open(&node)?;
-        let (p_offset, p_filesz) = read_interpreter_slot(&mut file)?;
-        let updated = padded_interpreter(&loader_bytes, p_filesz)?;
-        let mut current = vec![0u8; p_filesz];
-        file.seek(SeekFrom::Start(p_offset))?;
-        file.read_exact(&mut current)?;
-        (current, updated)
-    };
+    let (current, updated) = read_interpreter_state(&node, &loader_bytes)?;
+    if current == updated {
+        return Ok(());
+    }
+    // Two cold starts can both observe the original interpreter. Replacing `bin/node` a second
+    // time would unlink the inode that the first start may already be executing, and that
+    // process then sees `process.execPath` as `.../bin/node (deleted)`, which procward cannot
+    // exec. Serialize rewrites and re-read under the lock so only the first start replaces.
+    let _lock = lock_interpreter_relocation(runtime_dir)?;
+    let (current, updated) = read_interpreter_state(&node, &loader_bytes)?;
     if current == updated {
         return Ok(());
     }
@@ -1106,6 +1132,38 @@ mod tests {
             } else {
                 fs::copy(entry.path(), &dest).unwrap();
             }
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "freebsd")))]
+    #[test]
+    fn relocate_musl_interpreter_concurrent_cold_starts_replace_node_once() {
+        use std::os::unix::fs::MetadataExt;
+        use std::sync::{Arc, Barrier};
+        for round in 0..20 {
+            let runtime = fake_musl_runtime(&format!("reloc-concurrent-{round}"), b"/lib/ld-musl-x86_64.so.1\0");
+            let node = runtime.join("bin/node");
+            let barrier = Arc::new(Barrier::new(8));
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    let runtime = runtime.clone();
+                    let barrier = Arc::clone(&barrier);
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        relocate_musl_interpreter(&runtime).unwrap();
+                        // Inode observed once this start may exec `bin/node`.
+                        fs::metadata(runtime.join("bin/node")).unwrap().ino()
+                    })
+                })
+                .collect();
+            let inodes: Vec<u64> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+            let published = fs::metadata(&node).unwrap().ino();
+            assert!(
+                inodes.iter().all(|&ino| ino == published),
+                "a later relocation replaced the inode another start could be executing: {inodes:?} vs {published}"
+            );
+            assert_eq!(interp_of(&node), expected_interp(&runtime));
+            let _ = fs::remove_dir_all(&runtime);
         }
     }
 
