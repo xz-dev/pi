@@ -605,8 +605,13 @@ async function toolchainCase() {
 		join(ext, "index.js"),
 		`import { spawnSync } from "node:child_process";
 function run(label, cmd, args) {
-	const child = spawnSync(cmd, args, { encoding: "utf8" });
-	console.error("TOOL " + label + " status=" + child.status + " out=" + JSON.stringify((child.stdout || "").trim()));
+	// On Windows, official Node refuses to spawn .cmd shims (npm.cmd/npx.cmd) without a shell (EINVAL).
+	const child = spawnSync(cmd, args, {
+		encoding: "utf8",
+		shell: process.platform === "win32" && (cmd === "npm" || cmd === "npx"),
+	});
+	const error = child.error ? " err=" + (child.error.code || child.error.message) : "";
+	console.error("TOOL " + label + " status=" + child.status + " out=" + JSON.stringify((child.stdout || "").trim()) + error);
 }
 export default function () {
 	run("node", "node", ["-e", "process.stdout.write(process.versions.node)"]);
@@ -642,6 +647,7 @@ async function fabricCase() {
 		cwd: ext,
 		encoding: "utf8",
 		timeout: 180000,
+		shell: isWindows,
 	});
 	assert.equal(install.status, 0, install.stderr);
 	writeFileSync(
@@ -748,8 +754,20 @@ function project(name) {
 }
 
 function run(cmd, args, options) {
-	const child = spawnSync(cmd, args, { encoding: "utf8", input: "", timeout: 60000, ...options });
-	return { status: child.status, stdout: child.stdout || "", stderr: child.stderr || "" };
+	// On Windows, official Node refuses to spawn .cmd shims (npm.cmd/npx.cmd) without a shell (EINVAL).
+	const child = spawnSync(cmd, args, {
+		encoding: "utf8",
+		input: "",
+		timeout: 60000,
+		shell: process.platform === "win32" && (cmd === "npm" || cmd === "npx"),
+		...options,
+	});
+	return {
+		status: child.status,
+		stdout: child.stdout || "",
+		stderr: child.stderr || "",
+		...(child.error ? { error: child.error.code || child.error.message } : {}),
+	};
 }
 
 const withNode = { env: { ...process.env, PATH: process.env.PATH + delimiter + nodeDir } };
