@@ -3,6 +3,8 @@
 // host into prebuilds/<platform>-<arch>. Release passes --target and --out.
 // POSIX uses the host C compiler (flock). musl is cross-compiled with zig because
 // that binary is built on a glibc host. FreeBSD is cross-compiled with zig on Linux hosts. Windows uses zig cc (LockFileEx).
+// Darwin release targets are cross-compiled with zig on Linux hosts, including arm64, with deployment target 13.5
+// (the minimum macOS of the official Node.js runtime they ship beside).
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
@@ -36,8 +38,9 @@ function targetArch() {
 }
 
 const freebsd = targetId.startsWith("freebsd-");
+const darwinCross = targetId.startsWith("darwin-") && process.platform === "linux";
 // FreeBSD artifacts are cross-compiled with zig on the Linux release hosts, including arm64.
-if (targetArch() !== hostArch() && !(freebsd && process.platform === "linux")) {
+if (targetArch() !== hostArch() && !(freebsd && process.platform === "linux") && !darwinCross) {
 	throw new Error(`session-lock for ${targetId} must be built on ${targetArch()}, this host is ${hostArch()}`);
 }
 
@@ -52,7 +55,11 @@ function run(command, args) {
 }
 
 const zig = process.env.ZIG ?? "zig";
-if (freebsd && process.platform === "linux") {
+if (darwinCross) {
+	const triple = `${targetArch() === "arm64" ? "aarch64" : "x86_64"}-macos.13.5`;
+	// Fixed install name: the linker's default records the output path, which leaks the build temp directory.
+	run(zig, ["cc", "-target", triple, "-dynamiclib", "-undefined", "dynamic_lookup", "-O2", "-fno-sanitize=undefined", "-install_name", "@rpath/session-lock.node", "-I", include, "-o", out, source]);
+} else if (freebsd && process.platform === "linux") {
 	const triple = targetArch() === "arm64" ? "aarch64-freebsd" : "x86_64-freebsd";
 	run(zig, ["cc", "-target", triple, "-shared", "-fPIC", "-I", include, "-o", out, source]);
 } else if (musl) {
@@ -66,7 +73,7 @@ if (freebsd && process.platform === "linux") {
 	run("cc", ["-shared", "-fPIC", "-I", include, "-o", out, source]);
 }
 
-if (process.platform === "linux" || process.platform === "freebsd") {
+if (!darwinCross && (process.platform === "linux" || process.platform === "freebsd")) {
 	const dynamic = execFileSync("readelf", ["-d", out], { encoding: "utf8" });
 	const needed = [];
 	for (const line of dynamic.split("\n")) {
