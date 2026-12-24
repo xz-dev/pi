@@ -5,6 +5,7 @@ import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, re
 import { cpus, platform, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { bunTarget, EMULATED_SMOKE_SLOWDOWN, PROCESS_OWNER_ENABLED, smokeLimits } from "./lib/bun-targets.mjs";
+import { runConcurrentSessionSmoke } from "./lib/concurrent-session-smoke.mjs";
 import { cpuFeatures } from "./lib/cpu-features.mjs";
 import { collectMacosCrashReports } from "./lib/macos-crash-reports.mjs";
 import { operatingSystemArchitecture } from "./lib/runtime-architecture.mjs";
@@ -24,6 +25,7 @@ const diagnosticsPath = `${recordPath}.diagnostics`;
 const tuiEvidencePath = join(work, "tui-diagnostics.json");
 const ownerEvidencePath = join(work, "owner-lifecycle.json");
 let ownerLifecycle = null;
+let concurrentSession = null;
 // Filled in once the staged executable exists so the outer catch can record the
 // exact launch context even for failures after staging.
 let stagedExecutable = null;
@@ -61,6 +63,7 @@ function writeFailureDiagnostics(error, context) {
 			bunRevision: spawnSync("bun", ["--revision"], { encoding: "utf8" }).stdout?.trim() ?? null,
 			commands,
 			ownerLifecycle: ownerLifecycle ?? (existsSync(ownerEvidencePath) ? JSON.parse(readFileSync(ownerEvidencePath, "utf8")) : null),
+			...(concurrentSession ? { concurrentSession } : {}),
 			...extra,
 		};
 		writeFileSync(diagnosticsPath, `${JSON.stringify(diagnostics, null, 2)}\n`);
@@ -187,16 +190,16 @@ try {
 	{
 		const started = performance.now();
 		const sessionDeadline = 20_000 * hangGuardScale;
-		const result = spawnSync(process.execPath, [sessionSmoke, executable], {
-			encoding: "utf8",
-			timeout: sessionDeadline + 15_000 * hangGuardScale,
+		const evidence = await runConcurrentSessionSmoke(executable, {
+			deadlineMs: sessionDeadline,
+			closeTimeoutMs: 15_000 * hangGuardScale,
 			env: { ...process.env, PI_CONCURRENT_SESSION_DEADLINE_MS: String(sessionDeadline) },
 		});
-		let evidence;
-		try { evidence = JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1)); } catch {}
-		commands.push({ name: "concurrent-session", command: `${process.execPath} smoke-concurrent-session.mjs ${executable}`, status: result.status, elapsedMs: Math.round(performance.now() - started) });
-		if (result.status !== 0 || evidence?.status !== "passed") {
-			throw new Error(`concurrent session e2e failed: ${evidence?.error || result.stderr || result.error?.message || "missing evidence"}`);
+		commands.push({ name: "concurrent-session", command: `${process.execPath} smoke-concurrent-session.mjs ${executable}`, status: evidence?.status === "passed" ? 0 : 1, elapsedMs: Math.round(performance.now() - started) });
+		if (evidence?.status !== "passed") {
+			concurrentSession = evidence;
+			console.error(`concurrent session diagnostics: ${JSON.stringify(evidence)}`);
+			throw new Error(`concurrent session e2e failed: ${evidence?.error || "missing evidence"}`);
 		}
 	}
 	// Resource materialization: the paste-probed TUI session below unfolds the
