@@ -82,7 +82,9 @@ function target({ id, bunTarget, os, arch, libc, cpu, runner, buildRunner = runn
 	if (!GITHUB_HOSTED_RUNNERS.includes(runner)) throw new Error(`Unsupported GitHub-hosted runner label: ${runner}`);
 	if (!GITHUB_HOSTED_RUNNERS.includes(buildRunner)) throw new Error(`Unsupported GitHub-hosted build runner label: ${buildRunner}`);
 	const buildPlatform = GITHUB_RUNNER_PLATFORMS[buildRunner];
-	if (os !== "freebsd" && (buildPlatform.os !== os || buildPlatform.arch !== arch)) throw new Error(`Build runner ${buildRunner} does not natively match ${id}`);
+	// Darwin releases are cross-packaged on an x64 Linux host; their native runtime checks are not run.
+	if (os === "darwin" && (buildPlatform.os !== "linux" || buildPlatform.arch !== "x64")) throw new Error(`Darwin requires an x64 Linux packaging host: ${id}`);
+	if (os !== "freebsd" && os !== "darwin" && (buildPlatform.os !== os || buildPlatform.arch !== arch)) throw new Error(`Build runner ${buildRunner} does not natively match ${id}`);
 	if (os === "freebsd" && (buildPlatform.os !== "linux" || buildPlatform.arch !== "x64")) throw new Error(`FreeBSD requires an x64 KVM host: ${id}`);
 	const emulated = os === "freebsd" && arch !== "x64";
 	const executor = os === "freebsd" ? "freebsd-vm" : libc === "musl" ? "pinned-musl-container" : "native";
@@ -148,9 +150,9 @@ const windowsHelper = (arch) => ({
 export const BUN_TARGETS = Object.freeze([
 	target({ id: "freebsd-x64", bunTarget: "bun-freebsd-x64", os: "freebsd", arch: "x64", cpu: "baseline", runner: "ubuntu-24.04", clipboardNativePackage: "native-freebsd-x64", clipboardNativeFile: "freebsd-platform-x11.node", ...freebsdHelper("x64") }),
 	target({ id: "freebsd-arm64", bunTarget: "bun-freebsd-arm64", os: "freebsd", arch: "arm64", cpu: "arm64", runner: "ubuntu-24.04", clipboardNativePackage: "native-freebsd-arm64", clipboardNativeFile: "freebsd-platform-x11.node", ...freebsdHelper("arm64") }),
-	target({ id: "darwin-x64-baseline", bunTarget: "bun-darwin-x64", os: "darwin", arch: "x64", cpu: "baseline", runner: "macos-15-intel", clipboardNativePackage: "clipboard-darwin-x64", clipboardNativeFile: "clipboard.darwin-x64.node", ...darwinHelper("x64") }),
-	target({ id: "darwin-x64-modern", bunTarget: "bun-darwin-x64", os: "darwin", arch: "x64", cpu: "modern", runner: "macos-15-intel", clipboardNativePackage: "clipboard-darwin-x64", clipboardNativeFile: "clipboard.darwin-x64.node", ...darwinHelper("x64") }),
-	target({ id: "darwin-arm64", bunTarget: "bun-darwin-arm64", os: "darwin", arch: "arm64", cpu: "arm64", runner: "macos-15", clipboardNativePackage: "clipboard-darwin-arm64", clipboardNativeFile: "clipboard.darwin-arm64.node", ...darwinHelper("arm64") }),
+	target({ id: "darwin-x64-baseline", bunTarget: "bun-darwin-x64", os: "darwin", arch: "x64", cpu: "baseline", runner: "macos-15-intel", buildRunner: "ubuntu-24.04", clipboardNativePackage: "clipboard-darwin-x64", clipboardNativeFile: "clipboard.darwin-x64.node", ...darwinHelper("x64") }),
+	target({ id: "darwin-x64-modern", bunTarget: "bun-darwin-x64", os: "darwin", arch: "x64", cpu: "modern", runner: "macos-15-intel", buildRunner: "ubuntu-24.04", clipboardNativePackage: "clipboard-darwin-x64", clipboardNativeFile: "clipboard.darwin-x64.node", ...darwinHelper("x64") }),
+	target({ id: "darwin-arm64", bunTarget: "bun-darwin-arm64", os: "darwin", arch: "arm64", cpu: "arm64", runner: "macos-15", buildRunner: "ubuntu-24.04", clipboardNativePackage: "clipboard-darwin-arm64", clipboardNativeFile: "clipboard.darwin-arm64.node", ...darwinHelper("arm64") }),
 	target({ id: "linux-x64-gnu-baseline", bunTarget: "bun-linux-x64", os: "linux", arch: "x64", libc: "gnu", cpu: "baseline", runner: "ubuntu-24.04", clipboardNativePackage: "clipboard-linux-x64-gnu", clipboardNativeFile: "clipboard.linux-x64-gnu.node", ...linuxHelper("x64") }),
 	target({ id: "linux-x64-gnu-modern", bunTarget: "bun-linux-x64", os: "linux", arch: "x64", libc: "gnu", cpu: "modern", runner: "ubuntu-24.04", clipboardNativePackage: "clipboard-linux-x64-gnu", clipboardNativeFile: "clipboard.linux-x64-gnu.node", ...linuxHelper("x64") }),
 	target({ id: "linux-arm64-gnu", bunTarget: "bun-linux-arm64", os: "linux", arch: "arm64", libc: "gnu", cpu: "arm64", runner: "ubuntu-24.04-arm", clipboardNativePackage: "clipboard-linux-arm64-gnu", clipboardNativeFile: "clipboard.linux-arm64-gnu.node", ...linuxHelper("arm64") }),
@@ -168,7 +170,10 @@ export function binaryArchiveName(id) { const entry = bunTarget(id); return `pi-
 export function releaseArchiveName(id) { bunTarget(id); return `pi-${id}.zip`; }
 export function releaseEntryName(id) { return bunTarget(id).executable; }
 // Only targets that run full smoke in their matching native build job belong here.
-const SMOKE_IN_BUILD = new Set(["darwin-arm64", "darwin-x64-baseline", "darwin-x64-modern"]);
+// Darwin targets are cross-packaged on Linux and get a structural record instead of a native smoke.
+const SMOKE_IN_BUILD = new Set();
+/** Darwin targets are cross-packaged on Linux; no mandatory job runs them on macOS. */
+export const CROSS_PACKAGED_TARGETS = Object.freeze(BUN_TARGETS.filter(({ os }) => os === "darwin").map(({ id }) => id));
 
 export function githubBuildMatrix() { return { include: BUN_TARGETS.filter(({ os }) => os !== "freebsd").map(({ id, buildRunner, arch, buildRunnerOs, buildRunnerArch }) => ({ id, runner: buildRunner, arch, runnerOs: buildRunnerOs, runnerArch: buildRunnerArch, smokeInBuild: SMOKE_IN_BUILD.has(id) })) }; }
 export function githubSmokeMatrix() {
@@ -189,8 +194,9 @@ if (process.argv[1] && isMainModulePath(fileURLToPath(import.meta.url), process.
 	else if (command === "--ids") process.stdout.write(`${BUN_TARGET_IDS.join("\n")}\n`);
 	else if (command === "--matrix") process.stdout.write(JSON.stringify(githubBuildMatrix()));
 	else if (command === "--smoke-matrix") process.stdout.write(JSON.stringify(githubSmokeMatrix()));
-	else if (command === "--acceptance-matrix") process.stdout.write(JSON.stringify({ include: githubSmokeMatrix().include.filter(({ target }) => !SMOKE_IN_BUILD.has(target)) }));
+	else if (command === "--acceptance-matrix") process.stdout.write(JSON.stringify({ include: githubSmokeMatrix().include.filter(({ target }) => !SMOKE_IN_BUILD.has(target) && !CROSS_PACKAGED_TARGETS.includes(target)) }));
+	else if (command === "--update-matrix") process.stdout.write(JSON.stringify({ include: githubSmokeMatrix().include.filter(({ target }) => !CROSS_PACKAGED_TARGETS.includes(target)) }));
 	else if (command === "--build-flags") process.stdout.write(`${bunBuildFlags(id).join("\n")}\n`);
 	else if (command === "--get" && id && field) { const value = bunTarget(id)[field]; if (value === undefined) process.exitCode = 2; else process.stdout.write(String(value)); }
-	else throw new Error("Usage: bun-targets.mjs --ids | --matrix | --smoke-matrix | --acceptance-matrix | --build-flags [target] | --get <target> <field>");
+	else throw new Error("Usage: bun-targets.mjs --ids | --matrix | --smoke-matrix | --acceptance-matrix | --update-matrix | --build-flags [target] | --get <target> <field>");
 }
