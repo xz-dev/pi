@@ -466,3 +466,42 @@ test("aggregation rejects missing, failed, skipped, todo, incomplete and wrong i
 	skipped.runtimes[0].tests[0].status = "skipped";
 	assert.equal(parseWindowsOwnerGate(output(skipped)).counts.skipped, 1);
 });
+
+test("Node distribution gate accepts rows without embedded Bun but still requires the staged runner Bun", () => {
+	const work = mkdtempSync(join(tmpdir(), "pi-gate-node-dist-"));
+	try {
+		const runtime = join(work, "bun.exe");
+		copyFileSync(process.execPath, runtime);
+		writeFileSync(join(work, "windows-gate-dependencies.json"), JSON.stringify(dependencies));
+		const stage = (runnerBunVersion) =>
+			writeFileSync(
+				join(work, "windows-gate-runtime-inputs.json"),
+				JSON.stringify({ runnerBunVersion, runnerBunError: null, runnerBunPath: runtime, runnerBunSha256: digest }),
+			);
+		const run = (file, args) => {
+			if (file === process.execPath) return { status: 0, stdout: output(), stderr: "" };
+			const gate = passedWindowsOwnerGate(target.id, digest);
+			writeFileSync(join(work, "bun-junit.xml"), junit(gate, args.at(-1)));
+			return {
+				status: 0,
+				stdout: JSON.stringify(gate.runtimes[1].artifact) + String.fromCharCode(10) + JSON.stringify({ gateIdentity: gate.runtimes[1].identity }) + String.fromCharCode(10),
+				stderr: "",
+			};
+		};
+		const gateFor = (options) =>
+			smokeWindowsOwnerGate(process.execPath, target, "C:/materialized/process-owner/procward.exe", identity, { work, env: {}, run, ...options });
+		stage("1.3.14");
+		const passed = gateFor({ artifactBunVersion: null, nodeDistribution: true });
+		assert.equal(passed.status, "passed", JSON.stringify(passed));
+		assert.equal(passed.runtimes[1].match, true);
+		// Without the Node distribution contract, missing embedded Bun still fails.
+		assert.equal(gateFor({ artifactBunVersion: null }).status, "failed");
+		// A Node distribution claiming an embedded Bun version is rejected.
+		assert.equal(gateFor({ artifactBunVersion: "1.3.14", nodeDistribution: true }).status, "failed");
+		// A missing staged runner Bun is rejected.
+		stage(null);
+		assert.equal(gateFor({ artifactBunVersion: null, nodeDistribution: true }).status, "failed");
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
