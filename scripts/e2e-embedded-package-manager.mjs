@@ -49,7 +49,12 @@ async function run(label, args, options = {}) {
   let childEnv = { ...env, ...options.env };
   if (options.privateNpm) {
     // Replay the native npm lock with the npm shipped in the extracted private Node runtime.
-    const runtimeRoot = join(env.HOME, ".local", "share", "pi", "node-distribution", "runtime");
+    // Mirror native/node-launcher cache_root(): macOS extracts under ~/Library/Application Support,
+    // other POSIX systems under ~/.local/share (the acceptance env leaves XDG_DATA_HOME unset).
+    const distributionRoot = process.platform === "darwin"
+      ? join(env.HOME, "Library", "Application Support", "pi", "node-distribution")
+      : join(env.HOME, ".local", "share", "pi", "node-distribution");
+    const runtimeRoot = join(distributionRoot, "runtime");
     const runtime = readdirSync(runtimeRoot).find((name) => existsSync(join(runtimeRoot, name, "bin", "npm")));
     assert.ok(runtime, "private Node runtime with npm not found");
     executable = join(runtimeRoot, runtime, "bin", "npm");
