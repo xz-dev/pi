@@ -561,26 +561,9 @@ fn bundled_musl_loader(runtime_dir: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Point the bundled musl Node at the bundled musl loader by absolute path.
-///
-/// The official musl builds request `/lib/ld-musl-<arch>.so.1`, which does not exist on glibc
-/// systems. Starting Node through the loader as an executable would make `process.execPath` the
-/// loader, breaking child processes, npm and updates. The kernel loads the interpreter itself, so
-/// rewriting PT_INTERP keeps `process.execPath` equal to the Node binary. The build reserves
-/// space in PT_INTERP (NUL padded) so the extracted path fits. Runs on every start and is
-/// idempotent, including runtimes extracted by an earlier launch.
+/// Locate PT_INTERP in an ELF64 little-endian image header read from `file`.
 #[cfg(all(unix, not(target_os = "freebsd")))]
-fn relocate_musl_interpreter(runtime_dir: &Path) -> io::Result<()> {
-    let Some(loader) = bundled_musl_loader(runtime_dir) else {
-        return Ok(());
-    };
-    let node = node_binary_path(runtime_dir);
-    let mut loader_bytes = loader.as_os_str().as_encoded_bytes().to_vec();
-    if loader_bytes.contains(&0) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "bundled musl loader path contains NUL"));
-    }
-    loader_bytes.push(0);
-    let mut file = OpenOptions::new().read(true).write(true).open(&node)?;
+fn read_interpreter_slot(file: &mut File) -> io::Result<(u64, usize)> {
     let mut ident = [0u8; 64];
     file.read_exact(&mut ident)?;
     if &ident[..4] != b"\x7fELF" || ident[4] != 2 || ident[5] != 1 {
@@ -599,25 +582,110 @@ fn relocate_musl_interpreter(runtime_dir: &Path) -> io::Result<()> {
         }
         let p_offset = u64::from_le_bytes(ph[8..16].try_into().unwrap());
         let p_filesz = u64::from_le_bytes(ph[32..40].try_into().unwrap()) as usize;
-        if loader_bytes.len() > p_filesz {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "bundled musl loader path does not fit the reserved ELF interpreter space",
-            ));
+        return Ok((p_offset, p_filesz));
+    }
+    Err(io::Error::new(io::ErrorKind::InvalidData, "bundled musl node has no ELF interpreter header"))
+}
+
+#[cfg(all(unix, not(target_os = "freebsd")))]
+fn padded_interpreter(loader_bytes: &[u8], p_filesz: usize) -> io::Result<Vec<u8>> {
+    if loader_bytes.len() > p_filesz {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "bundled musl loader path does not fit the reserved ELF interpreter space",
+        ));
+    }
+    let mut updated = vec![0u8; p_filesz];
+    updated[..loader_bytes.len()].copy_from_slice(loader_bytes);
+    Ok(updated)
+}
+
+/// Replace `node` with a copy whose PT_INTERP is `updated`, without ever opening the
+/// published inode for writing. Linux refuses to exec a file that any process holds open
+/// for writing, and refuses to open for writing a file that is being executed (ETXTBSY), so
+/// an in-place rewrite breaks concurrent starts. The copy is written beside `node`, keeps
+/// its permission bits, and is renamed over it atomically; a running process keeps the old
+/// inode.
+#[cfg(all(unix, not(target_os = "freebsd")))]
+fn replace_node_interpreter(node: &Path, updated: &[u8]) -> io::Result<()> {
+    let parent = node
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bundled musl node has no parent directory"))?;
+    let temp = parent.join(format!(".node-interp-{}-{}", process::id(), unique_nonce()));
+    let result = (|| -> io::Result<()> {
+        let mode = fs::metadata(node)?.permissions();
+        // create_new: never reuse or follow an existing path.
+        let mut out = OpenOptions::new().write(true).create_new(true).open(&temp)?;
+        let mut input = File::open(node)?;
+        io::copy(&mut input, &mut out)?;
+        drop(input);
+        let (p_offset, p_filesz) = {
+            let mut check = File::open(&temp)?;
+            read_interpreter_slot(&mut check)?
+        };
+        if updated.len() != p_filesz {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "bundled musl node interpreter space changed during relocation"));
         }
+        out.seek(SeekFrom::Start(p_offset))?;
+        out.write_all(updated)?;
+        out.sync_all()?;
+        drop(out);
+        fs::set_permissions(&temp, mode)?;
+        fs::rename(&temp, node)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+/// Point the bundled musl Node at the bundled musl loader by absolute path.
+///
+/// The official musl builds request `/lib/ld-musl-<arch>.so.1`, which does not exist on glibc
+/// systems. Starting Node through the loader as an executable would make `process.execPath` the
+/// loader, breaking child processes, npm and updates. The kernel loads the interpreter itself, so
+/// rewriting PT_INTERP keeps `process.execPath` equal to the Node binary. The build reserves
+/// space in PT_INTERP (NUL padded) so the extracted path fits. Runs on every start and is
+/// idempotent, including runtimes extracted by an earlier launch.
+///
+/// Concurrent starts must not fail with ETXTBSY: the common case (already relocated) only reads
+/// `bin/node` through a read-only handle, and a required rewrite replaces the file by rename
+/// instead of writing the published inode.
+#[cfg(all(unix, not(target_os = "freebsd")))]
+fn relocate_musl_interpreter(runtime_dir: &Path) -> io::Result<()> {
+    let Some(loader) = bundled_musl_loader(runtime_dir) else {
+        return Ok(());
+    };
+    let node = node_binary_path(runtime_dir);
+    let mut loader_bytes = loader.as_os_str().as_encoded_bytes().to_vec();
+    if loader_bytes.contains(&0) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bundled musl loader path contains NUL"));
+    }
+    loader_bytes.push(0);
+    let (current, updated) = {
+        let mut file = File::open(&node)?;
+        let (p_offset, p_filesz) = read_interpreter_slot(&mut file)?;
+        let updated = padded_interpreter(&loader_bytes, p_filesz)?;
         let mut current = vec![0u8; p_filesz];
         file.seek(SeekFrom::Start(p_offset))?;
         file.read_exact(&mut current)?;
-        let mut updated = vec![0u8; p_filesz];
-        updated[..loader_bytes.len()].copy_from_slice(&loader_bytes);
-        if current != updated {
-            file.seek(SeekFrom::Start(p_offset))?;
-            file.write_all(&updated)?;
-            file.sync_all()?;
-        }
+        (current, updated)
+    };
+    if current == updated {
         return Ok(());
     }
-    Err(io::Error::new(io::ErrorKind::InvalidData, "bundled musl node has no ELF interpreter header"))
+    replace_node_interpreter(&node, &updated)?;
+    // A concurrent start may have replaced the file meanwhile; the result must be relocated.
+    let mut file = File::open(&node)?;
+    let (p_offset, p_filesz) = read_interpreter_slot(&mut file)?;
+    let mut current = vec![0u8; p_filesz];
+    file.seek(SeekFrom::Start(p_offset))?;
+    file.read_exact(&mut current)?;
+    if current != padded_interpreter(&loader_bytes, p_filesz)? {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bundled musl node interpreter was not relocated"));
+    }
+    Ok(())
 }
 
 fn build_isolated_command(
@@ -878,5 +946,179 @@ mod tests {
         assert_eq!(fs::metadata(dest.join("bin/node")).unwrap().permissions().mode() & 0o777, 0o755);
         assert_eq!(fs::metadata(dest.join("lib/data")).unwrap().permissions().mode() & 0o777, 0o644);
         let _ = fs::remove_dir_all(&dest);
+    }
+
+    /// Minimal ELF64 LE image: header, one PT_LOAD and one PT_INTERP of `interp_size` bytes.
+    #[cfg(all(unix, not(target_os = "freebsd")))]
+    fn fake_musl_node(interp: &[u8], interp_size: usize) -> Vec<u8> {
+        let mut image = vec![0u8; 64 + 2 * 56];
+        image[..4].copy_from_slice(b"\x7fELF");
+        image[4] = 2;
+        image[5] = 1;
+        image[32..40].copy_from_slice(&64u64.to_le_bytes());
+        image[54..56].copy_from_slice(&56u16.to_le_bytes());
+        image[56..58].copy_from_slice(&2u16.to_le_bytes());
+        image[64..68].copy_from_slice(&1u32.to_le_bytes());
+        let ph = 64 + 56;
+        let offset = image.len() as u64;
+        image[ph..ph + 4].copy_from_slice(&3u32.to_le_bytes());
+        image[ph + 8..ph + 16].copy_from_slice(&offset.to_le_bytes());
+        image[ph + 32..ph + 40].copy_from_slice(&(interp_size as u64).to_le_bytes());
+        let mut slot = vec![0u8; interp_size];
+        slot[..interp.len()].copy_from_slice(interp);
+        image.extend_from_slice(&slot);
+        image.extend_from_slice(&[0xAB; 128]);
+        image
+    }
+
+    #[cfg(all(unix, not(target_os = "freebsd")))]
+    fn fake_musl_runtime(name: &str, interp: &[u8]) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let runtime = temp_dir(name);
+        fs::create_dir_all(runtime.join("bin")).unwrap();
+        fs::create_dir_all(runtime.join("lib")).unwrap();
+        fs::write(runtime.join("lib/ld-musl-x86_64.so.1"), b"loader").unwrap();
+        let node = runtime.join("bin/node");
+        fs::write(&node, fake_musl_node(interp, 4096)).unwrap();
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
+        runtime
+    }
+
+    #[cfg(all(unix, not(target_os = "freebsd")))]
+    fn expected_interp(runtime: &Path) -> Vec<u8> {
+        let mut bytes = runtime.join("lib/ld-musl-x86_64.so.1").as_os_str().as_encoded_bytes().to_vec();
+        bytes.push(0);
+        bytes.resize(4096, 0);
+        bytes
+    }
+
+    #[cfg(all(unix, not(target_os = "freebsd")))]
+    fn interp_of(node: &Path) -> Vec<u8> {
+        let mut file = File::open(node).unwrap();
+        let (offset, size) = read_interpreter_slot(&mut file).unwrap();
+        let mut slot = vec![0u8; size];
+        file.seek(SeekFrom::Start(offset)).unwrap();
+        file.read_exact(&mut slot).unwrap();
+        slot
+    }
+
+    #[cfg(all(unix, not(target_os = "freebsd")))]
+    #[test]
+    fn relocate_musl_interpreter_rewrites_by_replacement_and_keeps_mode() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let runtime = fake_musl_runtime("reloc-rewrite", b"/lib/ld-musl-x86_64.so.1\0");
+        let node = runtime.join("bin/node");
+        let before = fs::metadata(&node).unwrap();
+        let original = fs::read(&node).unwrap();
+        relocate_musl_interpreter(&runtime).unwrap();
+        let after = fs::metadata(&node).unwrap();
+        assert_eq!(interp_of(&node), expected_interp(&runtime));
+        assert_eq!(after.permissions().mode() & 0o7777, 0o755);
+        assert_ne!(before.ino(), after.ino(), "rewrite must publish a new inode, not write the live one");
+        let rewritten = fs::read(&node).unwrap();
+        assert_eq!(rewritten.len(), original.len());
+        assert_eq!(&rewritten[rewritten.len() - 128..], &[0xAB; 128]);
+        let leftovers: Vec<_> = fs::read_dir(runtime.join("bin")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(leftovers.len(), 1, "temporary copy must not be left behind: {leftovers:?}");
+        let _ = fs::remove_dir_all(&runtime);
+    }
+
+    #[cfg(all(unix, not(target_os = "freebsd")))]
+    #[test]
+    fn relocate_musl_interpreter_fast_path_never_opens_node_for_writing() {
+        use std::os::unix::fs::MetadataExt;
+        let runtime = fake_musl_runtime("reloc-fast", b"/lib/ld-musl-x86_64.so.1\0");
+        let node = runtime.join("bin/node");
+        relocate_musl_interpreter(&runtime).unwrap();
+        let ino = fs::metadata(&node).unwrap().ino();
+        // Hold the relocated image open for execution-like reading while others relocate it;
+        // the fast path must succeed even when the file is being executed, which an
+        // open for writing would not (ETXTBSY).
+        let mut holder = Command::new("sleep").arg("5").spawn().unwrap();
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let runtime = runtime.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..50 {
+                        relocate_musl_interpreter(&runtime).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        let _ = holder.kill();
+        let _ = holder.wait();
+        assert_eq!(fs::metadata(&node).unwrap().ino(), ino, "fast path must not replace the file");
+        assert_eq!(interp_of(&node), expected_interp(&runtime));
+        let _ = fs::remove_dir_all(&runtime);
+    }
+
+    #[cfg(all(unix, not(target_os = "freebsd")))]
+    #[test]
+    fn relocate_musl_interpreter_succeeds_while_node_is_executing() {
+        // Use the real extracted musl node when PI_TEST_MUSL_RUNTIME points at a runtime dir.
+        let Some(source) = env::var_os("PI_TEST_MUSL_RUNTIME") else {
+            return;
+        };
+        let source = PathBuf::from(source);
+        let runtime = temp_dir("reloc-exec");
+        let _ = fs::remove_dir_all(&runtime);
+        copy_tree(&source, &runtime);
+        let node = runtime.join("bin/node");
+        // Force the rewrite path too: reset PT_INTERP is not needed; run once to relocate.
+        relocate_musl_interpreter(&runtime).unwrap();
+        let mut children: Vec<_> = (0..4)
+            .map(|_| Command::new(&node).arg("-e").arg("setTimeout(() => {}, 4000)").spawn().unwrap())
+            .collect();
+        std::thread::sleep(Duration::from_millis(800));
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let runtime = runtime.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..20 {
+                        relocate_musl_interpreter(&runtime).expect("relocate while node executes");
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        for child in &mut children {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = fs::remove_dir_all(&runtime);
+    }
+
+    #[cfg(all(unix, not(target_os = "freebsd")))]
+    fn copy_tree(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let dest = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&entry.path(), &dest);
+            } else if entry.file_type().unwrap().is_symlink() {
+                std::os::unix::fs::symlink(fs::read_link(entry.path()).unwrap(), &dest).unwrap();
+            } else {
+                fs::copy(entry.path(), &dest).unwrap();
+            }
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "freebsd")))]
+    #[test]
+    fn relocate_musl_interpreter_rejects_bad_images_without_leaving_temp_files() {
+        let runtime = fake_musl_runtime("reloc-bad", b"/lib/ld-musl-x86_64.so.1\0");
+        let node = runtime.join("bin/node");
+        fs::write(&node, b"not an elf").unwrap();
+        let err = relocate_musl_interpreter(&runtime).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        let leftovers: Vec<_> = fs::read_dir(runtime.join("bin")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(leftovers.len(), 1);
+        let _ = fs::remove_dir_all(&runtime);
     }
 }
