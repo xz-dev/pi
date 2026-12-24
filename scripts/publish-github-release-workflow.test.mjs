@@ -1210,3 +1210,18 @@ test("combined system-node verification, chmod hygiene, and Android 4-arch job s
   assert.ok(androidBuild, "build-android must build and check both variants together");
   assert.match(androidBuild.run, /NOT RUN/);
 });
+
+test("portable linux-gnu build installs musl Rust target, ELF tools, and runs Alpine/nsswitch acceptance", () => {
+  const buildSteps = workflow.jobs["build-target"].steps;
+  const rustStep = buildSteps.find((s) => s.name === "Install the canonical target's Rust standard library");
+  assert.match(rustStep?.run ?? "", /--portable-rust-target/);
+  const elfStep = buildSteps.find((s) => s.name === "Install portable Linux ELF tools");
+  assert.equal(elfStep?.if, "startsWith(matrix.id, 'linux-')");
+  const acceptSteps = workflow.jobs["accept-release-candidate"].steps;
+  const glibcStep = acceptSteps.find((s) => s.name?.includes("portable linux-gnu"));
+  assert.ok(glibcStep, "accept-release-candidate must verify portable linux-gnu on Alpine");
+  assert.equal(glibcStep.if, "startsWith(matrix.target, 'linux-') && contains(matrix.target, '-gnu')");
+  assert.match(glibcStep.run, /gcompat/);
+  assert.match(glibcStep.run, /smoke-glibc-portable\.mjs/);
+  assert.match(glibcStep.run, /nsswitch\.conf/);
+});
