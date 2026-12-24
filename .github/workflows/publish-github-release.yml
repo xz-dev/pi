@@ -19,6 +19,7 @@ jobs:
       matrix: ${{ steps.targets.outputs.matrix }}
       acceptance-matrix: ${{ steps.targets.outputs.acceptance-matrix }}
       smoke-matrix: ${{ steps.targets.outputs.smoke-matrix }}
+      update-matrix: ${{ steps.targets.outputs.update-matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: "${{ github.sha }}", fetch-depth: 0, persist-credentials: false }
@@ -35,6 +36,7 @@ jobs:
           echo "matrix=$(node scripts/lib/bun-targets.mjs --matrix)" >> "$GITHUB_OUTPUT"
           echo "acceptance-matrix=$(node scripts/lib/bun-targets.mjs --acceptance-matrix)" >> "$GITHUB_OUTPUT"
           echo "smoke-matrix=$(node scripts/lib/bun-targets.mjs --smoke-matrix)" >> "$GITHUB_OUTPUT"
+          echo "update-matrix=$(node scripts/lib/bun-targets.mjs --update-matrix)" >> "$GITHUB_OUTPUT"
 
   generate-model-input:
     needs: release-matrix
@@ -133,6 +135,21 @@ jobs:
         run: rustup target add "$(node scripts/lib/bun-targets.mjs --get '${{ matrix.id }}' cargoTarget)"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { workspaces: "vendor/procward\nnative/node-launcher", cache-on-failure: false }
+      - name: Install pinned cargo-zigbuild for darwin cross-packaging
+        if: startsWith(matrix.id, 'darwin-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Darwin targets are cross-packaged on this Linux runner; zig 0.15.2 is installed above.
+          archive=cargo-zigbuild-x86_64-unknown-linux-gnu.tar.xz
+          curl -fsSLo "$RUNNER_TEMP/$archive" "https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.25.1/$archive"
+          echo "58b40e7992d49d967f0f024577d608524ef10dc125ea6edc5aa9ab5828c80ecd  $RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/cargo-zigbuild"
+          tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/cargo-zigbuild"
+          mkdir -p "$HOME/.cargo/bin"
+          install -m 0755 "$(find "$RUNNER_TEMP/cargo-zigbuild" -type f -name cargo-zigbuild | head -n 1)" "$HOME/.cargo/bin/cargo-zigbuild"
+          cargo zigbuild --help >/dev/null
+          zig version
       - name: Assert native build runner
         shell: bash
         run: |
@@ -207,6 +224,15 @@ jobs:
           suite=host
           if [[ '${{ matrix.id }}' == linux-x64-gnu-modern ]]; then suite=full; fi
           node scripts/e2e-extension-startup.mjs "$bin" "$RUNNER_TEMP/extension-startup-evidence" "$suite"
+      - name: Verify darwin package structure on the Linux packager
+        if: startsWith(matrix.id, 'darwin-')
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/smoke-record"
+          node scripts/verify-darwin-package.mjs "$RUNNER_TEMP/target" '${{ matrix.id }}' "$RELEASE_VERSION" "$RUNNER_TEMP/smoke-record/${{ matrix.id }}.json"
+          echo "::notice::Darwin ${{ matrix.id }} was cross-packaged on Linux and structurally verified; native macOS smoke and self-update are NOT RUN (cross_packaged_on_linux)."
       - name: Verify system-node variant in the same run
         shell: bash
         env:
@@ -243,7 +269,7 @@ jobs:
           fi
           rm -rf "$work"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: matrix.smokeInBuild
+        if: matrix.smokeInBuild || startsWith(matrix.id, 'darwin-')
         with: { name: "github-release-smoke-${{ github.sha }}-${{ matrix.id }}", path: "${{ runner.temp }}/smoke-record/${{ matrix.id }}.json", if-no-files-found: error, overwrite: true, retention-days: 14 }
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always() && matrix.smokeInBuild
@@ -634,7 +660,7 @@ jobs:
 
   update-release-candidate:
     needs: [release-matrix, attest-release-candidate]
-    strategy: { fail-fast: false, matrix: "${{ fromJSON(needs.release-matrix.outputs.smoke-matrix) }}" }
+    strategy: { fail-fast: false, matrix: "${{ fromJSON(needs.release-matrix.outputs.update-matrix) }}" }
     runs-on: ${{ matrix.runner }}
     permissions: { contents: read }
     steps:

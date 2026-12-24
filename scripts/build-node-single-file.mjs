@@ -87,7 +87,13 @@ function buildLauncherStub(target) {
 	if (target.os === "android") return buildAndroidLauncherStub(target);
 	const manifestPath = join(REPO_ROOT, "native/node-launcher/Cargo.toml");
 	const env = { ...process.env };
-	const cargoArgs = ["build", "--release", "--locked", "--manifest-path", manifestPath, "--target", target.cargoTarget];
+	// Darwin launchers for Linux-packaged darwin releases are cross-linked with zig (cargo-zigbuild).
+	// Keep the deployment targets of the previously native macOS builds.
+	const darwinCross = target.os === "darwin" && process.platform === "linux";
+	if (darwinCross && env.MACOSX_DEPLOYMENT_TARGET === undefined) {
+		env.MACOSX_DEPLOYMENT_TARGET = target.arch === "arm64" ? "11.0" : "10.12";
+	}
+	const cargoArgs = [darwinCross ? "zigbuild" : "build", "--release", "--locked", "--manifest-path", manifestPath, "--target", target.cargoTarget];
 	execFileSync("cargo", cargoArgs, { cwd: REPO_ROOT, env, stdio: "inherit" });
 	const ext = target.os === "windows" ? ".exe" : "";
 	const built = join(REPO_ROOT, "native/node-launcher/target", target.cargoTarget, "release", `pi-node-launcher${ext}`);
