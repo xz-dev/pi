@@ -1182,6 +1182,9 @@ export class InteractiveMode {
 		this.defaultEditor.onCtrlD = () => this.handleCtrlD();
 		this.defaultEditor.onSubmit = (text) => this.handleStartupSubmit(text);
 		this.ui.setFocus(this.editor);
+		// Offer slash command completion for text typed before extensions finish binding; the provider is rebuilt
+		// after binding so commands and wrappers registered by session_start are included.
+		this.setupAutocompleteProvider();
 
 		// An external SIGTSTP (kill -TSTP) restores the terminal like Ctrl+Z (#12272).
 		this.ui.setSuspendSignalHandler(() => this.handleCtrlZ());
