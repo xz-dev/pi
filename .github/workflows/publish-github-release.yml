@@ -550,6 +550,46 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 14
+      - name: Verify portable linux-gnu binary on Alpine 3.25.1 (without and with gcompat) and nsswitch
+        if: startsWith(matrix.target, 'linux-') && contains(matrix.target, '-gnu')
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate="$RUNNER_TEMP/pi-github-release"
+          version=$(node -p 'require(process.argv[1]).distributionVersion' "$candidate/release-manifest.json")
+          archive=$(node -e 'const m=require(process.argv[1]);console.log(m.bundles[process.argv[2]].executable.file)' "$candidate/release-manifest.json" '${{ matrix.target }}')
+          arch=$(node scripts/lib/bun-targets.mjs --get '${{ matrix.target }}' arch)
+          read -r alpine_rel alpine_sha < <(node -e 'import("./scripts/lib/musl-portable-runtime.mjs").then((m)=>{const f=m.MUSL_PORTABLE_INPUTS[process.argv[1]].files[0];console.log(f[0], f[1]);})' "$arch")
+          curl -fsSLo "$RUNNER_TEMP/alpine-minirootfs.tar.gz" "https://dl-cdn.alpinelinux.org/alpine/latest-stable/$alpine_rel"
+          echo "$alpine_sha  $RUNNER_TEMP/alpine-minirootfs.tar.gz" | sha256sum -c -
+          docker import "$RUNNER_TEMP/alpine-minirootfs.tar.gz" "pi-alpine-portable-check:${{ matrix.target }}" >/dev/null
+          # Install node from Alpine only to execute the probe script; pi itself runs its bundled glibc Node.
+          # Run the bare Alpine check (no gcompat) and the gcompat check separately with --network none.
+          docker run --rm --network none -v "$candidate:/release:ro" -v "$PWD:/repo:ro" -w /repo "pi-alpine-portable-check:${{ matrix.target }}" /bin/sh -c "
+            set -eu
+            ver=\$(/release/$archive --version)
+            test \"\$ver\" = '$version'
+            /release/$archive --help >/dev/null
+          "
+          # Build a gcompat-enabled test image, then execute the binary offline (--network none).
+          docker run --name "pi-alpine-gcompat-${{ matrix.target }}-$GITHUB_RUN_ID" "pi-alpine-portable-check:${{ matrix.target }}" apk add --no-cache gcompat >/dev/null
+          docker commit "pi-alpine-gcompat-${{ matrix.target }}-$GITHUB_RUN_ID" "pi-alpine-portable-gcompat:${{ matrix.target }}" >/dev/null
+          docker rm -f "pi-alpine-gcompat-${{ matrix.target }}-$GITHUB_RUN_ID" >/dev/null
+          docker run --rm --network none -v "$candidate:/release:ro" -v "$PWD:/repo:ro" -w /repo "pi-alpine-portable-gcompat:${{ matrix.target }}" /bin/sh -c "
+            set -eu
+            ver=\$(/release/$archive --version)
+            test \"\$ver\" = '$version'
+            /release/$archive --help >/dev/null
+          "
+          # Verify bundled runtime notices, DT_RPATH, PT_INTERP, static procward, native addons, no LD_* leak, and npm execPath on the host.
+          node scripts/smoke-glibc-portable.mjs "$candidate/$archive" "$version" "$arch" --mode debian
+          # Verify glibc compat & systemd nsswitch.conf compatibility in an isolated Debian container.
+          docker run --rm --network none -v "$candidate:/release:ro" -v "$PWD:/repo:ro" -w /repo debian:trixie-slim /bin/sh -c "
+            set -eu
+            printf 'passwd: compat systemd\ngroup: compat systemd\nhosts: files dns\n' > /etc/nsswitch.conf
+            ver=\$(/release/$archive --version)
+            test \"\$ver\" = '$version'
+          "
       - name: Prepare hash-pinned musl XCB test libraries
         if: matrix.executor == 'pinned-musl-container'
         shell: bash
