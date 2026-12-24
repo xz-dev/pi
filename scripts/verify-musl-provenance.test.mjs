@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -57,5 +57,29 @@ for (const [label, mutate] of [
 		mutate(value); writeFileSync(value.path, JSON.stringify(value.provenance));
 		const result = verify(value);
 		assert.notEqual(result.status, 0); assert.match(result.stderr, /invalid musl provenance/);
+	} finally { rmSync(value.root, { recursive: true, force: true }); }
+});
+
+// Release packaging moves provenance.json into the native tree as
+// native/clipboard-native-provenance.json. licenseFile stays relative to the
+// provenance file, so the license must move with it to native/native/LICENSE.
+for (const packager of ["build-binaries.sh", "build-node-single-file.mjs"]) test(packager + " ships the musl license where the relocated provenance resolves it", () => {
+	const value = fixture();
+	try {
+		const native = join(value.root, "app", "native");
+		mkdirSync(join(native, "native"), { recursive: true });
+		const provenancePath = join(native, "clipboard-native-provenance.json");
+		copyFileSync(value.path, provenancePath);
+		copyFileSync(join(value.root, "native/LICENSE"), join(native, "native/LICENSE"));
+		const relocated = spawnSync(process.execPath, [join(import.meta.dirname, "verify-musl-provenance.mjs"), provenancePath, value.helper, value.target], { encoding: "utf8" });
+		assert.equal(relocated.status, 0, relocated.stderr);
+		// The old Node packager layout (license beside the provenance) must still fail.
+		copyFileSync(join(value.root, "native/LICENSE"), join(native, "LICENSE"));
+		rmSync(join(native, "native/LICENSE"));
+		const misplaced = spawnSync(process.execPath, [join(import.meta.dirname, "verify-musl-provenance.mjs"), provenancePath, value.helper, value.target], { encoding: "utf8" });
+		assert.notEqual(misplaced.status, 0);
+		const source = readFileSync(join(import.meta.dirname, packager), "utf8");
+		assert.match(source, /native\/native\/LICENSE/);
+		assert.doesNotMatch(source, /join\(appDir, "native\/LICENSE"\)/);
 	} finally { rmSync(value.root, { recursive: true, force: true }); }
 });
