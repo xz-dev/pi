@@ -218,7 +218,13 @@ jobs:
           test -s "$archive"
           work="$RUNNER_TEMP/system-node-smoke"
           rm -rf "$work" && mkdir -p "$work/empty"
-          unzip -q "$archive" -d "$work"
+          if [[ '${{ runner.os }}' == 'Windows' ]]; then
+            # Git for Windows bash ships no Info-ZIP unzip; the system-node ZIP is written by
+            # System32 bsdtar (libarchive), which also extracts ZIP with -xf.
+            "${SYSTEMROOT:-${WINDIR:-C:\Windows}}/System32/tar.exe" -xf "$archive" -C "$work"
+          else
+            unzip -q "$archive" -d "$work"
+          fi
           root="$work/pi-${{ matrix.id }}-system-node"
           test -d "$root/app"
           forbidden=$(find "$root" -type f \( -name 'node' -o -name 'node.exe' \) -size +1048576c)
