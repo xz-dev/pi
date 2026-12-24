@@ -471,6 +471,11 @@ export class Editor implements Component, Focusable {
 		this.removedTrigger = undefined;
 		this.autocompleteProvider = provider;
 		this.setAutocompleteTriggerCharacters(provider.triggerCharacters ?? []);
+		// Text typed while no provider was attached, or whose menu a gated submit closed, never triggered completion.
+		// Offer the slash command menu for it now that a provider is available.
+		if (this.isInSlashCommandContext(this.completionTextBeforeCursor())) {
+			this.tryTriggerAutocomplete();
+		}
 	}
 
 	/**
