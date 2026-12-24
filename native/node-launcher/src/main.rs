@@ -549,10 +549,15 @@ fn bundled_icu_data_dir(runtime_dir: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Bundled musl dynamic loader for Linux musl runtimes, if the runtime carries one.
+/// Bundled dynamic loader for portable Linux runtimes (musl or glibc), if present.
 #[cfg(all(unix, not(target_os = "freebsd")))]
-fn bundled_musl_loader(runtime_dir: &Path) -> Option<PathBuf> {
-    for name in ["ld-musl-x86_64.so.1", "ld-musl-aarch64.so.1"] {
+fn bundled_runtime_loader(runtime_dir: &Path) -> Option<PathBuf> {
+    for name in [
+        "ld-musl-x86_64.so.1",
+        "ld-musl-aarch64.so.1",
+        "ld-linux-x86-64.so.2",
+        "ld-linux-aarch64.so.1",
+    ] {
         let candidate = runtime_dir.join("lib").join(name);
         if candidate.is_file() {
             return Some(candidate);
@@ -567,7 +572,7 @@ fn read_interpreter_slot(file: &mut File) -> io::Result<(u64, usize)> {
     let mut ident = [0u8; 64];
     file.read_exact(&mut ident)?;
     if &ident[..4] != b"\x7fELF" || ident[4] != 2 || ident[5] != 1 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "bundled musl node is not a little-endian ELF64 file"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bundled runtime node is not a little-endian ELF64 file"));
     }
     let phoff = u64::from_le_bytes(ident[32..40].try_into().unwrap());
     let phentsize = u16::from_le_bytes(ident[54..56].try_into().unwrap()) as u64;
@@ -584,7 +589,7 @@ fn read_interpreter_slot(file: &mut File) -> io::Result<(u64, usize)> {
         let p_filesz = u64::from_le_bytes(ph[32..40].try_into().unwrap()) as usize;
         return Ok((p_offset, p_filesz));
     }
-    Err(io::Error::new(io::ErrorKind::InvalidData, "bundled musl node has no ELF interpreter header"))
+    Err(io::Error::new(io::ErrorKind::InvalidData, "bundled runtime node has no ELF interpreter header"))
 }
 
 #[cfg(all(unix, not(target_os = "freebsd")))]
@@ -592,7 +597,7 @@ fn padded_interpreter(loader_bytes: &[u8], p_filesz: usize) -> io::Result<Vec<u8
     if loader_bytes.len() > p_filesz {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "bundled musl loader path does not fit the reserved ELF interpreter space",
+            "bundled runtime loader path does not fit the reserved ELF interpreter space",
         ));
     }
     let mut updated = vec![0u8; p_filesz];
@@ -610,7 +615,7 @@ fn padded_interpreter(loader_bytes: &[u8], p_filesz: usize) -> io::Result<Vec<u8
 fn replace_node_interpreter(node: &Path, updated: &[u8]) -> io::Result<()> {
     let parent = node
         .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bundled musl node has no parent directory"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bundled runtime node has no parent directory"))?;
     let temp = parent.join(format!(".node-interp-{}-{}", process::id(), unique_nonce()));
     let result = (|| -> io::Result<()> {
         let mode = fs::metadata(node)?.permissions();
@@ -624,7 +629,7 @@ fn replace_node_interpreter(node: &Path, updated: &[u8]) -> io::Result<()> {
             read_interpreter_slot(&mut check)?
         };
         if updated.len() != p_filesz {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "bundled musl node interpreter space changed during relocation"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "bundled runtime node interpreter space changed during relocation"));
         }
         out.seek(SeekFrom::Start(p_offset))?;
         out.write_all(updated)?;
@@ -665,27 +670,29 @@ fn lock_interpreter_relocation(runtime_dir: &Path) -> io::Result<File> {
     Ok(lock)
 }
 
-/// Point the bundled musl Node at the bundled musl loader by absolute path.
+/// Point the bundled portable Node binary at its bundled dynamic loader by absolute path.
 ///
-/// The official musl builds request `/lib/ld-musl-<arch>.so.1`, which does not exist on glibc
-/// systems. Starting Node through the loader as an executable would make `process.execPath` the
-/// loader, breaking child processes, npm and updates. The kernel loads the interpreter itself, so
-/// rewriting PT_INTERP keeps `process.execPath` equal to the Node binary. The build reserves
-/// space in PT_INTERP (NUL padded) so the extracted path fits. Runs on every start and is
-/// idempotent, including runtimes extracted by an earlier launch.
+/// Official Linux builds request `/lib/ld-musl-<arch>.so.1` (musl) or
+/// `/lib64/ld-linux-x86-64.so.2` / `/lib/ld-linux-aarch64.so.1` (glibc), which may be absent
+/// or incompatible on the host. Starting Node through the loader as an executable would make
+/// `process.execPath` the loader, breaking child processes, npm and updates. The kernel loads
+/// the interpreter itself, so rewriting PT_INTERP keeps `process.execPath` equal to the Node
+/// binary without setting `LD_LIBRARY_PATH`. The build reserves space in PT_INTERP (NUL
+/// padded) so the extracted path fits. Runs on every start and is idempotent, including runtimes
+/// extracted by an earlier launch.
 ///
 /// Concurrent starts must not fail with ETXTBSY: the common case (already relocated) only reads
 /// `bin/node` through a read-only handle, and a required rewrite replaces the file by rename
 /// instead of writing the published inode.
 #[cfg(all(unix, not(target_os = "freebsd")))]
-fn relocate_musl_interpreter(runtime_dir: &Path) -> io::Result<()> {
-    let Some(loader) = bundled_musl_loader(runtime_dir) else {
+fn relocate_runtime_interpreter(runtime_dir: &Path) -> io::Result<()> {
+    let Some(loader) = bundled_runtime_loader(runtime_dir) else {
         return Ok(());
     };
     let node = node_binary_path(runtime_dir);
     let mut loader_bytes = loader.as_os_str().as_encoded_bytes().to_vec();
     if loader_bytes.contains(&0) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "bundled musl loader path contains NUL"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bundled runtime loader path contains NUL"));
     }
     loader_bytes.push(0);
     let (current, updated) = read_interpreter_state(&node, &loader_bytes)?;
@@ -709,7 +716,7 @@ fn relocate_musl_interpreter(runtime_dir: &Path) -> io::Result<()> {
     file.seek(SeekFrom::Start(p_offset))?;
     file.read_exact(&mut current)?;
     if current != padded_interpreter(&loader_bytes, p_filesz)? {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "bundled musl node interpreter was not relocated"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bundled runtime node interpreter was not relocated"));
     }
     Ok(())
 }
@@ -912,7 +919,7 @@ fn run() -> io::Result<i32> {
     timing.mark("prune");
 
     #[cfg(all(unix, not(target_os = "freebsd")))]
-    relocate_musl_interpreter(&runtime_dir)?;
+    relocate_runtime_interpreter(&runtime_dir)?;
     #[cfg(windows)]
     bind_runtime_lifetime_to_launcher()?;
     let node_path = node_binary_path(&runtime_dir);
@@ -1116,7 +1123,7 @@ mod tests {
         let node = runtime.join("bin/node");
         let before = fs::metadata(&node).unwrap();
         let original = fs::read(&node).unwrap();
-        relocate_musl_interpreter(&runtime).unwrap();
+        relocate_runtime_interpreter(&runtime).unwrap();
         let after = fs::metadata(&node).unwrap();
         assert_eq!(interp_of(&node), expected_interp(&runtime));
         assert_eq!(after.permissions().mode() & 0o7777, 0o755);
@@ -1135,7 +1142,7 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
         let runtime = fake_musl_runtime("reloc-fast", b"/lib/ld-musl-x86_64.so.1\0");
         let node = runtime.join("bin/node");
-        relocate_musl_interpreter(&runtime).unwrap();
+        relocate_runtime_interpreter(&runtime).unwrap();
         let ino = fs::metadata(&node).unwrap().ino();
         // Hold the relocated image open for execution-like reading while others relocate it;
         // the fast path must succeed even when the file is being executed, which an
@@ -1146,7 +1153,7 @@ mod tests {
                 let runtime = runtime.clone();
                 std::thread::spawn(move || {
                     for _ in 0..50 {
-                        relocate_musl_interpreter(&runtime).unwrap();
+                        relocate_runtime_interpreter(&runtime).unwrap();
                     }
                 })
             })
@@ -1174,7 +1181,7 @@ mod tests {
         copy_tree(&source, &runtime);
         let node = runtime.join("bin/node");
         // Force the rewrite path too: reset PT_INTERP is not needed; run once to relocate.
-        relocate_musl_interpreter(&runtime).unwrap();
+        relocate_runtime_interpreter(&runtime).unwrap();
         let mut children: Vec<_> = (0..4)
             .map(|_| Command::new(&node).arg("-e").arg("setTimeout(() => {}, 4000)").spawn().unwrap())
             .collect();
@@ -1184,7 +1191,7 @@ mod tests {
                 let runtime = runtime.clone();
                 std::thread::spawn(move || {
                     for _ in 0..20 {
-                        relocate_musl_interpreter(&runtime).expect("relocate while node executes");
+                        relocate_runtime_interpreter(&runtime).expect("relocate while node executes");
                     }
                 })
             })
@@ -1230,7 +1237,7 @@ mod tests {
                     let barrier = Arc::clone(&barrier);
                     std::thread::spawn(move || {
                         barrier.wait();
-                        relocate_musl_interpreter(&runtime).unwrap();
+                        relocate_runtime_interpreter(&runtime).unwrap();
                         // Inode observed once this start may exec `bin/node`.
                         fs::metadata(runtime.join("bin/node")).unwrap().ino()
                     })
@@ -1253,10 +1260,48 @@ mod tests {
         let runtime = fake_musl_runtime("reloc-bad", b"/lib/ld-musl-x86_64.so.1\0");
         let node = runtime.join("bin/node");
         fs::write(&node, b"not an elf").unwrap();
-        let err = relocate_musl_interpreter(&runtime).unwrap_err();
+        let err = relocate_runtime_interpreter(&runtime).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
         let leftovers: Vec<_> = fs::read_dir(runtime.join("bin")).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(leftovers.len(), 1);
         let _ = fs::remove_dir_all(&runtime);
+    }
+
+    #[cfg(all(unix, not(target_os = "freebsd")))]
+    fn fake_portable_runtime(name: &str, loader_name: &str, interp: &[u8]) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let runtime = temp_dir(name);
+        fs::create_dir_all(runtime.join("bin")).unwrap();
+        fs::create_dir_all(runtime.join("lib")).unwrap();
+        fs::write(runtime.join("lib").join(loader_name), b"loader").unwrap();
+        let node = runtime.join("bin/node");
+        fs::write(&node, fake_musl_node(interp, 4096)).unwrap();
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
+        runtime
+    }
+
+    #[cfg(all(unix, not(target_os = "freebsd")))]
+    #[test]
+    fn bundled_runtime_loader_detects_musl_and_glibc_loaders() {
+        for (loader_name, orig_interp) in [
+            ("ld-musl-x86_64.so.1", &b"/lib/ld-musl-x86_64.so.1\0"[..]),
+            ("ld-musl-aarch64.so.1", &b"/lib/ld-musl-aarch64.so.1\0"[..]),
+            ("ld-linux-x86-64.so.2", &b"/lib64/ld-linux-x86-64.so.2\0"[..]),
+            ("ld-linux-aarch64.so.1", &b"/lib/ld-linux-aarch64.so.1\0"[..]),
+        ] {
+            let runtime = fake_portable_runtime(&format!("detect-{loader_name}"), loader_name, orig_interp);
+            assert_eq!(bundled_runtime_loader(&runtime), Some(runtime.join("lib").join(loader_name)));
+            relocate_runtime_interpreter(&runtime).unwrap();
+            let mut expected = runtime.join("lib").join(loader_name).as_os_str().as_encoded_bytes().to_vec();
+            expected.push(0);
+            expected.resize(4096, 0);
+            assert_eq!(interp_of(&runtime.join("bin/node")), expected);
+            let _ = fs::remove_dir_all(&runtime);
+        }
+        let plain = temp_dir("detect-none");
+        fs::create_dir_all(plain.join("lib")).unwrap();
+        assert_eq!(bundled_runtime_loader(&plain), None);
+        relocate_runtime_interpreter(&plain).unwrap();
+        let _ = fs::remove_dir_all(&plain);
     }
 }
