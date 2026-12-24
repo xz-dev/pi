@@ -164,7 +164,8 @@ try {
 	// smoke-test-codemode-binary.mjs uses its own empty temp directory as cwd.
 	const codemodeCwd = join(work, "codemode-cwd");
 	mkdirSync(codemodeCwd, { recursive: true });
-	run("codemode", process.execPath, [join(import.meta.dirname, "smoke-test-codemode-binary.mjs"), executable], { env, cwd: codemodeCwd, timeout: 45_000 });
+	const codemodeTimeoutMs = 30_000 * hangGuardScale;
+	run("codemode", process.execPath, [join(import.meta.dirname, "smoke-test-codemode-binary.mjs"), executable], { env: { ...env, PI_CODEMODE_SMOKE_TIMEOUT_MS: String(codemodeTimeoutMs) }, cwd: codemodeCwd, timeout: 45_000 });
 	// The owner probe provisions a standard CI user when this host token is privileged.
 	// PI_OWNER_LIFECYCLE=off is the fixture opt-out: hosted macOS runners offer no unprivileged
 	// invoking user, and fixture resources in the invoking user's private temp cannot survive the drop.
