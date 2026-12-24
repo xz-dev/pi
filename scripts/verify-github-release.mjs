@@ -144,6 +144,13 @@ if (existsSync(acceptancePath)) {
 	for (const record of acceptance.targets) {
 		const bundle = manifest.bundles[record.target];
 		if (!bundle || record.asset?.file !== bundle.executable.file || record.asset?.sha256 !== bundle.executable.sha256 || record.asset?.bytes !== bundle.executable.bytes) throw new Error(`Invalid acceptance evidence for ${record.target}`);
+		// Releases published before Linux cross-packaging carry native darwin records, verified below.
+		if (record.target.startsWith("darwin-") && (record.status !== undefined || record.runner == null)) {
+			// Cross-packaged on Linux: the record says the native runtime checks were not run.
+			if (record.status !== "not_run" || record.reason !== "cross_packaged_on_linux" || record.runner != null || record.packager?.os !== "Linux" || record.structuralChecks?.status !== "passed") throw new Error(`Invalid cross-packaged darwin acceptance evidence for ${record.target}`);
+			continue;
+		}
+		if (record.status === "not_run") throw new Error(`Missing native acceptance for ${record.target}`);
 		if (record.runner?.osArchitecture !== (record.target.includes("arm64") ? "arm64" : "x64") || record.executor?.emulated !== (record.target === "freebsd-arm64")) throw new Error(`Invalid acceptance runner evidence for ${record.target}`);
 		if (record.tui?.observedOutput !== true || record.tui?.cleanExit !== true || record.clipboard?.loadedAndCalled !== true) throw new Error(`Missing bounded TUI/clipboard acceptance for ${record.target}`);
 	}
