@@ -70,3 +70,80 @@ test("deferPosixBundledTools archives npm/corepack behind wrappers that satisfy 
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+import { deferWindowsBundledTools } from "./lib/lazy-node-tools.mjs";
+import { readFileSync, lstatSync } from "node:fs";
+import { spawn } from "node:child_process";
+
+function makeFakeWindowsRuntime(root) {
+	mkdirSync(join(root, "node_modules/npm/bin"), { recursive: true });
+	mkdirSync(join(root, "node_modules/corepack/dist"), { recursive: true });
+	writeFileSync(join(root, "node_modules/npm/bin/npm-cli.js"), "// npm\n");
+	writeFileSync(join(root, "node_modules/npm/bin/npx-cli.js"), "// npx\n");
+	writeFileSync(join(root, "node_modules/corepack/dist/corepack.js"), "// corepack\n");
+	for (const shim of ["npm", "npx", "npm.cmd", "npx.cmd", "corepack.cmd", "npm.ps1", "npx.ps1"]) writeFileSync(join(root, shim), "original");
+}
+
+test("deferWindowsBundledTools archives npm/corepack and keeps every shim a regular file", () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-lazy-win-tools-"));
+	try {
+		makeFakeWindowsRuntime(root);
+		const result = deferWindowsBundledTools(root);
+		assert.equal(result.deferred, true);
+		assert.deepEqual(result.shims, ["npm", "npm.cmd", "npm.ps1", "npx", "npx.cmd", "npx.ps1", "corepack.cmd"]);
+		assert.equal(existsSync(join(root, "node_modules/npm")), false);
+		assert.equal(existsSync(join(root, "node_modules/corepack")), false);
+		assert.ok(existsSync(join(root, "node_modules/.pi-node-tools/tools.tar.gz")));
+		// node-runtime.mjs requires npm.cmd, npx.cmd and corepack.cmd to be files on Windows.
+		for (const shim of result.shims) {
+			assert.ok(lstatSync(join(root, shim)).isFile(), shim);
+			assert.notEqual(readFileSync(join(root, shim), "utf8"), "original", shim);
+		}
+		for (const shim of ["npm.cmd", "npx.cmd", "corepack.cmd", "npm.ps1", "npx.ps1"]) {
+			const body = readFileSync(join(root, shim), "utf8");
+			assert.ok(body.includes("System32"), `${shim} uses System32 tar.exe`);
+			assert.ok(!/(^|[^\r])\n/.test(body), `${shim} uses CRLF`);
+		}
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("Windows Git Bash shims extract the lazy archive once under concurrent first use", { skip: process.platform === "win32" }, async () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-lazy-win-sh-"));
+	const sysroot = mkdtempSync(join(tmpdir(), "pi-lazy-sysroot-"));
+	try {
+		makeFakeWindowsRuntime(root);
+		deferWindowsBundledTools(root);
+		mkdirSync(join(sysroot, "System32"), { recursive: true });
+		execFileSync("ln", ["-s", execFileSync("sh", ["-c", "command -v tar"], { encoding: "utf8" }).trim(), join(sysroot, "System32/tar.exe")]);
+		const stub = join(root, "node.exe");
+		writeFileSync(stub, '#!/bin/sh\nprintf "script=%s args=%s\\n" "$1" "$2"\n');
+		chmodSync(stub, 0o755);
+		const runShim = (shim, arg) =>
+			new Promise((resolve, reject) => {
+				const child = spawn("bash", [join(root, shim), arg], { env: { PATH: process.env.PATH, SystemRoot: sysroot } });
+				let stdout = "";
+				let stderr = "";
+				child.stdout.on("data", (c) => (stdout += c));
+				child.stderr.on("data", (c) => (stderr += c));
+				child.on("close", (code) => (code === 0 ? resolve(stdout.trim()) : reject(new Error(`${shim} exit ${code}: ${stderr}`))));
+			});
+		const outputs = await Promise.all([
+			runShim("npm", "--version"),
+			runShim("npx", "--version"),
+			runShim("npm", "root"),
+			runShim("npx", "--help"),
+		]);
+		assert.match(outputs[0], /script=.*\/node_modules\/npm\/bin\/npm-cli\.js args=--version$/);
+		assert.match(outputs[1], /script=.*\/node_modules\/npm\/bin\/npx-cli\.js args=--version$/);
+		assert.ok(existsSync(join(root, "node_modules/npm/bin/npm-cli.js")));
+		assert.ok(existsSync(join(root, "node_modules/corepack/dist/corepack.js")));
+		assert.equal(existsSync(join(root, "node_modules")) && execFileSync("sh", ["-c", `ls -A "${join(root, "node_modules")}" | grep -c '^\\.extract-tools-' || true`], { encoding: "utf8" }).trim(), "0");
+		const again = await runShim("npm", "--version");
+		assert.match(again, /args=--version$/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+		rmSync(sysroot, { recursive: true, force: true });
+	}
+});
