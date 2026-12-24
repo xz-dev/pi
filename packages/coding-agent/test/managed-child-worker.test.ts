@@ -230,10 +230,17 @@ try {
 		);
 		try {
 			const child = spawn(process.execPath, [script], { stdio: ["ignore", "pipe", "pipe", "pipe"] });
+			const stdout = child.stdout;
+			const stderr = child.stderr;
+			if (!stdout || !stderr) throw new Error("child pipes missing");
 			let out = "";
 			let err = "";
-			child.stdout.on("data", (d) => (out += d));
-			child.stderr.on("data", (d) => (err += d));
+			stdout.on("data", (d) => {
+				out += d;
+			});
+			stderr.on("data", (d) => {
+				err += d;
+			});
 			(child.stdio[3] as import("node:stream").Duplex).write("\n");
 			const code = await new Promise<number | null>((resolve) => child.once("close", resolve));
 			expect(code, out + err).toBe(2);
