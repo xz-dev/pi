@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { bunTarget, PROCESS_OWNER_ENABLED } from "./lib/bun-targets.mjs";
+import { runConcurrentSessionSmoke } from "./lib/concurrent-session-smoke.mjs";
 import { operatingSystemArchitecture } from "./lib/runtime-architecture.mjs";
 import { assertOwnerLifecycle, smokeOwnerLifecycle } from "./smoke-owner-lifecycle.mjs";
 
@@ -31,7 +32,7 @@ const smokeScript = readFileSync(join(import.meta.dirname, "smoke-binary-release
 test("every release target fails acceptance when it cannot hold two session locks", () => {
 	assert.match(smokeScript, /concurrent session e2e is required for every release target/);
 	assert.match(smokeScript, /smoke-concurrent-session\.mjs/);
-	assert.match(smokeScript, /sessionSmoke, executable/);
+	assert.match(smokeScript, /runConcurrentSessionSmoke\(executable/);
 	assert.match(smokeScript, /evidence\?\.status !== "passed"/);
 	assert.match(smokeScript, /PI_CONCURRENT_SESSION_DEADLINE_MS/);
 	assert.doesNotMatch(smokeScript, /target\.os === "linux" && target\.libc !== "musl"/);
@@ -444,4 +445,51 @@ test("TUI harness waits past node-runtime prewarm progress lines before sending 
 		assert.equal(evidence.exitSent, true);
 		assert.ok(evidence.elapsedMs >= 2400);
 	} finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("concurrent session smoke reports child output, exit/signal codes, timings, and lock paths on failure", async () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-concurrent-diag-"));
+	try {
+		const runtimeDir = join(root, "runtime");
+		mkdirSync(runtimeDir, { recursive: true });
+		const driver = join(root, "driver.mjs");
+		const lines = [
+			"import { mkdirSync, writeFileSync } from 'node:fs';",
+			"import { join } from 'node:path';",
+			`const root = ${JSON.stringify(root)};`,
+			`const runtimeDir = ${JSON.stringify(runtimeDir)};`,
+			"const liveDir = join(runtimeDir, 'files', 'slot', 'live');",
+			"mkdirSync(liveDir, { recursive: true });",
+			"let isFirst = false;",
+			"try { mkdirSync(join(root, 'first-claim')); isFirst = true; } catch {}",
+			"if (isFirst) {",
+			"  writeFileSync(join(liveDir, 'holder-' + process.pid + '.lock'), 'locked');",
+			"  process.stdout.write('holder-stdout\\n');",
+			"  process.stderr.write('holder-fatal-boom\\n');",
+			"  process.exit(1);",
+			"} else {",
+			"  process.stdin.resume();",
+			"}",
+		];
+		writeFileSync(driver, lines.join("\n"));
+		const executable = join(root, "pi");
+		writeFileSync(executable, `#!/bin/sh\nexec "${process.execPath}" "${driver}" "$@"\n`);
+		chmodSync(executable, 0o755);
+		const evidence = await runConcurrentSessionSmoke(executable, { runtimeDir, deadlineMs: 5_000, closeTimeoutMs: 5_000 });
+		assert.equal(evidence.status, "failed", JSON.stringify(evidence));
+		assert.equal(evidence.added, 1, JSON.stringify(evidence));
+		assert.equal(evidence.addedPaths.length, 1, JSON.stringify(evidence));
+		assert.ok(evidence.addedPaths[0].endsWith(".lock"), JSON.stringify(evidence));
+		const failedChild = evidence.first.exitCode === 1 ? evidence.first : evidence.second;
+		const survivingChild = evidence.first.exitCode === 1 ? evidence.second : evidence.first;
+		assert.equal(failedChild.exitCode, 1, JSON.stringify(evidence));
+		assert.equal(failedChild.signalCode, null, JSON.stringify(evidence));
+		assert.match(failedChild.stdout, /holder-stdout/, JSON.stringify(evidence));
+		assert.match(failedChild.stderr, /holder-fatal-boom/, JSON.stringify(evidence));
+		assert.equal(typeof failedChild.elapsedMs, "number", JSON.stringify(evidence));
+		assert.equal(survivingChild.exitCode, null, JSON.stringify(evidence));
+		assert.match(evidence.error, /added 1, exits (1\/null|null\/1), signals null\/null/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });
