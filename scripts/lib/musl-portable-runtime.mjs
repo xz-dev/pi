@@ -18,7 +18,11 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const LICENSES_DIR = join(REPO_ROOT, "scripts/vendor/licenses");
 
 const ALPINE = "https://dl-cdn.alpinelinux.org/alpine/latest-stable";
 export const INTERP_RESERVED_BYTES = 4096;
@@ -94,6 +98,31 @@ export function reserveInterpreterSpace(path, size = INTERP_RESERVED_BYTES) {
 	throw new Error(`${path} has no PT_INTERP`);
 }
 
+export function writePortableMuslNotices(runtimeDir, arch, spec) {
+	const noticeDir = join(runtimeDir, "THIRD_PARTY_NOTICES/portable-musl");
+	mkdirSync(noticeDir, { recursive: true });
+	for (const name of ["MIT.txt", "GPL-3.0.txt", "GCC-Runtime-Library-Exception-3.1.txt"]) {
+		copyFileSync(join(LICENSES_DIR, name), join(noticeDir, name));
+	}
+	const fileLines = spec.files.map(([rel, sha]) => "- " + ALPINE + "/" + rel + " (SHA-256: " + sha + ")");
+	writeFileSync(
+		join(noticeDir, "NOTICE.md"),
+		[
+			"# Portable Linux musl Runtime Third-Party Notices (" + arch + ")",
+			"",
+			"This runtime bundles the Alpine Linux musl dynamic loader and GCC runtime libraries under lib/ so Linux musl Node.js builds run portably on glibc hosts.",
+			"",
+			"- musl (" + spec.loader + "): MIT (see MIT.txt; corresponding Alpine sources at https://git.musl-libc.org/cgit/musl/).",
+			"- libstdc++.so.6, libgcc_s.so.1, and libatomic.so.1: GPL-3.0-or-later WITH GCC-exception-3.1 (see GPL-3.0.txt and GCC-Runtime-Library-Exception-3.1.txt; corresponding sources via https://pkgs.alpinelinux.org/package/edge/main/).",
+			"",
+			"## Pinned Packages",
+			"",
+			...fileLines,
+			"",
+		].join("\n"),
+	);
+}
+
 export async function makeMuslRuntimePortable(arch, runtimeDir, cacheDir) {
 	const spec = MUSL_PORTABLE_INPUTS[arch];
 	if (!spec) throw new Error(`No musl portable inputs for ${arch}`);
@@ -139,6 +168,7 @@ export async function makeMuslRuntimePortable(arch, runtimeDir, cacheDir) {
 			execFileSync("llvm-strip", ["--strip-all", p]);
 		}
 		reserveInterpreterSpace(node);
+		writePortableMuslNotices(runtimeDir, arch, spec);
 		return { needed: needed(node) };
 	} finally {
 		rmSync(work, { recursive: true, force: true });
