@@ -319,7 +319,7 @@ export function parseBunOwnerGate(xml, logs, file, base = dirname(file)) {
 	return result;
 }
 
-export function assertWindowsOwnerGate(evidence, target, cliSha256, ownerIdentity, artifactBunVersion) {
+export function assertWindowsOwnerGate(evidence, target, cliSha256, ownerIdentity, artifactBunVersion, { nodeDistribution = false } = {}) {
 	const fail = (detail) => {
 		throw new Error(`Windows owner runtime gate: ${detail}`);
 	};
@@ -339,7 +339,20 @@ export function assertWindowsOwnerGate(evidence, target, cliSha256, ownerIdentit
 	if (JSON.stringify(evidence.runtimes?.map(({ name }) => name)) !== JSON.stringify(["node", "bun"]))
 		fail("missing Node/Bun results");
 	const bun = evidence.runtimes[1];
-	if (
+	if (nodeDistribution) {
+		// The Node distribution embeds no Bun: its rows report none, and the staged runner Bun
+		// must still be present, hash-verified and pass every gate test below.
+		if (
+			(artifactBunVersion ?? null) !== null ||
+			(bun.artifactBunVersion ?? null) !== null ||
+			bun.match !== true ||
+			!bun.runnerBunVersion ||
+			bun.version !== bun.runnerBunVersion
+		)
+			fail(
+				`Node distribution Bun evidence invalid: artifact=${artifactBunVersion ?? "null"}, runner=${bun.runnerBunVersion ?? "null"}`,
+			);
+	} else if (
 		!artifactBunVersion ||
 		bun.match !== true ||
 		bun.artifactBunVersion !== artifactBunVersion ||
@@ -394,7 +407,7 @@ export function smokeWindowsOwnerGate(
 	target,
 	owner,
 	identity,
-	{ work = process.env.PI_WINDOWS_GATE_ROOT, artifactBunVersion = null, run = spawnSync, env = process.env } = {},
+	{ work = process.env.PI_WINDOWS_GATE_ROOT, artifactBunVersion = null, nodeDistribution = false, run = spawnSync, env = process.env } = {},
 ) {
 	const started = performance.now();
 	const evidence = { status: "failed", target: target.id, elapsedMs: 0, dependencies: [], runtimes: [] };
@@ -410,7 +423,9 @@ export function smokeWindowsOwnerGate(
 		...runtimeInputs,
 		artifactBunVersion,
 		runnerBunVersion,
-		match: artifactBunVersion !== null && runnerBunVersion !== null && artifactBunVersion === runnerBunVersion,
+		match: nodeDistribution
+			? artifactBunVersion === null && runnerBunVersion !== null
+			: artifactBunVersion !== null && runnerBunVersion !== null && artifactBunVersion === runnerBunVersion,
 		version: runnerBunVersion,
 		exitCode: null,
 		command: null,
@@ -508,6 +523,7 @@ export function smokeWindowsOwnerGate(
 			createHash("sha256").update(readFileSync(executable)).digest("hex"),
 			identity,
 			artifactBunVersion,
+			{ nodeDistribution },
 		);
 	} catch (error) {
 		evidence.status = "failed";
