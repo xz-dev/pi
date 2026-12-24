@@ -519,6 +519,9 @@ jobs:
           sudo apt-get install -y xvfb libxcb1
 
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - name: Install the host smoke musl Rust target
+        # linux-x64-gnu-modern builds static musl procward so the gnu binary also runs on Alpine.
+        run: rustup target add "$(node scripts/lib/bun-targets.mjs --portable-rust-target linux-x64-gnu-modern)"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { workspaces: "vendor/procward", cache-on-failure: false }
 
