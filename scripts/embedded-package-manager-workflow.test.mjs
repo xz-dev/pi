@@ -28,7 +28,8 @@ test("full installed package lifecycle must pass before publishing the Darwin bu
   assert.equal(gate["continue-on-error"], undefined);
   const record = steps.findIndex(step => step.with?.name === "github-release-smoke-${{ github.sha }}-${{ matrix.id }}");
   assert.ok(record > gateIndex);
-  assert.equal(steps[record].if, "matrix.smokeInBuild");
+  // Darwin build jobs upload their Linux structural record under the same name; they never smoke in build.
+  assert.equal(steps[record].if, "matrix.smokeInBuild || startsWith(matrix.id, 'darwin-')");
 });
 
 test("installation receipts preserve exact pins and no external runtime PATH", () => {
