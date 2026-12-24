@@ -338,8 +338,14 @@ async function stageAppTree(target, appDir, { muslClipboardDir, withoutX11, dist
 			);
 			mkdirSync(join(appDir, "native"), { recursive: true });
 			cpSync(join(muslDir, "provenance.json"), join(appDir, "native/clipboard-native-provenance.json"));
+			// The provenance names its license as `native/LICENSE` relative to the
+			// provenance file, which ships inside the native tree, so the license
+			// goes to native/native/LICENSE exactly as build-binaries.sh lays it out.
 			const licenseSrc = join(muslDir, "native/LICENSE");
-			if (existsSync(licenseSrc)) cpSync(licenseSrc, join(appDir, "native/LICENSE"));
+			if (existsSync(licenseSrc)) {
+				mkdirSync(join(appDir, "native/native"), { recursive: true });
+				cpSync(licenseSrc, join(appDir, "native/native/LICENSE"));
+			}
 		}
 		mkdirSync(join(appDir, target.nativeHelperDir), { recursive: true });
 		cpSync(nativeSource, join(appDir, target.nativeHelperDir, target.nativeHelperFile));
