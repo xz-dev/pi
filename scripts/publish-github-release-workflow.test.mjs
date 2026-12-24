@@ -668,7 +668,7 @@ test("workflow generates the authoritative matrix and parallel-builds one artifa
   assert.match(workflowText, /build-target:[\s\S]*- run: npm ci --ignore-scripts/);
 });
 
-test("each Mac target acquires one runner for build and smoke and another for signed self-update", () => {
+test("each darwin target is cross-packaged on Linux and no mandatory job acquires a macOS runner", () => {
   const dir = mkdtempSync(join(tmpdir(), "release-matrix-"));
   const output = join(dir, "output");
   try {
@@ -686,24 +686,51 @@ test("each Mac target acquires one runner for build and smoke and another for si
       const [, matrix] = /needs\.release-matrix\.outputs\.([\w-]+)/.exec(workflow.jobs[job].strategy.matrix);
       return matrices[matrix];
     };
-    for (const [id, runner] of [["darwin-arm64", "macos-15"], ["darwin-x64-baseline", "macos-15-intel"], ["darwin-x64-modern", "macos-15-intel"]]) {
+    for (const id of ["darwin-arm64", "darwin-x64-baseline", "darwin-x64-modern"]) {
       const build = targetsFor("build-target").find((target) => target.id === id);
-      assert.equal(build.runner, runner);
-      assert.ok(!targetsFor("accept-release-candidate").some(({ target }) => target === id), `${id} must not acquire a second runner for smoke`);
-      assert.ok(build.smokeInBuild, `${id} must still run the native smoke in its build job`);
-      const update = targetsFor("update-release-candidate").find(({ target }) => target === id);
-      assert.equal(update.runner, runner);
-      assert.equal(update.executor, "native");
+      assert.equal(build.runner, "ubuntu-24.04");
+      assert.equal(build.runnerOs, "Linux");
+      assert.equal(build.smokeInBuild, false, id + " must not claim a native smoke in its Linux build job");
+      for (const job of ["accept-release-candidate", "update-release-candidate"]) {
+        assert.ok(!targetsFor(job).some(({ target }) => target === id), id + " must not run in " + job);
+      }
     }
+    // The other targets keep their native acceptance and self-update jobs unchanged.
+    const accepted = targetsFor("accept-release-candidate").map(({ target }) => target).sort();
+    const updated = targetsFor("update-release-candidate").map(({ target }) => target).sort();
+    assert.deepEqual(accepted, ["linux-arm64-gnu", "linux-arm64-musl", "linux-x64-gnu-baseline", "linux-x64-gnu-modern", "linux-x64-musl-baseline", "linux-x64-musl-modern", "windows-arm64", "windows-x64-baseline", "windows-x64-modern"]);
+    assert.deepEqual(updated, accepted);
+    for (const job of Object.values(workflow.jobs)) assert.doesNotMatch(String(job["runs-on"]), /macos/);
+    const steps = workflow.jobs["build-target"].steps;
+    const structural = steps.find((step) => step.run?.includes("scripts/verify-darwin-package.mjs"));
+    assert.equal(structural.if, "startsWith(matrix.id, 'darwin-')");
+    const zigbuild = steps.find((step) => step.name === "Install pinned cargo-zigbuild for darwin cross-packaging");
+    assert.equal(zigbuild.if, "startsWith(matrix.id, 'darwin-')");
+    assert.match(zigbuild.run, /cargo-zigbuild\/releases\/download\/v0\.25\.1\//);
+    assert.match(zigbuild.run, /58b40e7992d49d967f0f024577d608524ef10dc125ea6edc5aa9ab5828c80ecd/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
+test("manual macOS verification stays available on demand only", () => {
+  const manual = parse(readFileSync(join(ROOT, ".github", "workflows", "macos-manual-verify.yml"), "utf8"));
+  const triggers = manual.on ?? manual[true];
+  assert.deepEqual(Object.keys(triggers), ["workflow_dispatch"]);
+  assert.deepEqual(Object.keys(triggers.workflow_dispatch.inputs).sort(), ["previous_tag", "release_tag", "run_id"]);
+  const verify = manual.jobs["verify-darwin"];
+  assert.equal(verify["runs-on"], "$" + "{{" + " matrix.runner " + "}}" );
+  const text = JSON.stringify(manual);
+  assert.match(text, /smoke-binary-release\.mjs/);
+  assert.match(text, /e2e-binary-self-update\.mjs/);
+  assert.match(text, /PI_XZ_E2E_ALLOW_NO_OLD=0/);
+});
+
 test("acceptance matrix is generated from explicit per-target smoke descriptors", () => {
   const updateHarness = readFileSync(join(ROOT, "scripts", "e2e-binary-self-update.mjs"), "utf8");
   assert.match(workflowText, /bun-targets\.mjs --smoke-matrix/);
-  assert.match(workflowText, /fromJSON\(needs\.release-matrix\.outputs\.smoke-matrix\)/);
+  assert.match(workflowText, /fromJSON\(needs\.release-matrix\.outputs\.update-matrix\)/);
+  assert.doesNotMatch(workflowText, /fromJSON\(needs\.release-matrix\.outputs\.smoke-matrix\)/);
   assert.match(workflowText, /runs-on: \$\{\{ matrix\.runner \}\}/);
   assert.match(workflowText, /matrix\.executor == 'native'/);
   assert.match(workflowText, /matrix\.executor == 'pinned-musl-container'/);
