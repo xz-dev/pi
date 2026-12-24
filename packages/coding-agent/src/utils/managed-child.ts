@@ -256,20 +256,27 @@ export function consumeAndObserveWindowsManagedContract(
 }
 
 const READY_STARTUP_DEADLINE_MS = 2000;
+const OBSERVER_START_DEADLINE_MS = 15_000;
+const READY_STATE_STARTING = -3;
+const READY_STATE_WAITING = -2;
+const READY_STATE_FAILED = -1;
 
 /**
  * Read a READY record that procward has already queued on the non-blocking Unix
  * lifecycle pipe, without waiting for the observer worker to start. Worker startup
  * can take far longer than the READY deadline on slow devices (Android emulators,
- * loaded hosts); the deadline bounds READY arrival, not observer startup.
+ * emulated FreeBSD, loaded hosts); the deadline bounds READY arrival, not observer
+ * startup.
  *
  * Returns undefined when nothing is queued yet, so the caller falls back to the
- * worker reader and its original deadline.
+ * worker reader, which waits separately for the observer to attach before starting
+ * the READY arrival deadline.
  *
  * The synchronous reader is only safe on a non-blocking endpoint: a blocking read
  * could wait forever for READY. procward creates the Unix lifecycle pipe with
  * O_NONBLOCK; Linux and Android expose the flag in /proc/self/fdinfo. Elsewhere
- * (or when unknown) keep the worker reader.
+ * (e.g. FreeBSD/macOS, where Node exposes neither fdinfo nor fcntl F_GETFL) or
+ * when unknown, keep the worker reader.
  */
 function lifecycleFdIsNonBlocking(fd: number): boolean {
 	if (process.platform !== "linux" && process.platform !== "android") return false;
@@ -323,14 +330,25 @@ function waitForManagedReady(
 	}
 	const shared = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT + MAX_RECORD_BYTES);
 	const state = new Int32Array(shared, 0, 1);
+	Atomics.store(state, 0, READY_STATE_STARTING);
 	const observer = startLifecycleObserver(contract, onLoss, shared, windows);
 	try {
-		if (Atomics.wait(state, 0, 0, READY_STARTUP_DEADLINE_MS) === "timed-out")
-			throw new Error("procward: READY startup deadline exceeded");
-		const length = Atomics.load(state, 0);
+		// Bound worker boot separately so slow isolate startup (e.g. emulated FreeBSD)
+		// does not consume the READY arrival deadline while still failing closed on hang.
+		let current = Atomics.load(state, 0);
+		if (current === READY_STATE_STARTING) {
+			if (Atomics.wait(state, 0, READY_STATE_STARTING, OBSERVER_START_DEADLINE_MS) === "timed-out")
+				throw new Error("procward: lifecycle observer startup deadline exceeded");
+			current = Atomics.load(state, 0);
+		}
+		if (current === READY_STATE_WAITING) {
+			if (Atomics.wait(state, 0, READY_STATE_WAITING, READY_STARTUP_DEADLINE_MS) === "timed-out")
+				throw new Error("procward: READY startup deadline exceeded");
+			current = Atomics.load(state, 0);
+		}
 		return {
 			observer,
-			record: length < 0 ? null : Buffer.from(shared, Int32Array.BYTES_PER_ELEMENT, length).toString("ascii"),
+			record: current <= READY_STATE_FAILED ? null : Buffer.from(shared, Int32Array.BYTES_PER_ELEMENT, current).toString("ascii"),
 		};
 	} catch (error) {
 		observer.stop();
@@ -379,8 +397,8 @@ function loss(reason) {
   Math.max(0, 7000 - (performance.timeOrigin + performance.now() - Number(Atomics.load(new BigInt64Array(workerData.observation), 0)) / 1000)));
  parentPort.postMessage(reason);
 }
-const windows = workerData.handle !== undefined
- ? createRequire(workerData.nativeHelperPath)(workerData.nativeHelperPath) : undefined;
+let windows;
+let pipe;
 async function* windowsChunks() {
  for (;;) {
   const bytes = windows.readOwnershipPipe(workerData.handle);
@@ -389,9 +407,6 @@ async function* windowsChunks() {
   else await delay(2);
  }
 }
-const pipe = windows ? Readable.from(windowsChunks()) : process.versions.bun
- ? Readable.fromWeb(Bun.file(workerData.fd).stream())
- : new Socket({ fd: workerData.fd, readable: true, writable: false });
 function consume(chunk) {
  for (const byte of chunk) {
   if (lost) return;
@@ -404,9 +419,24 @@ function consume(chunk) {
   record += String.fromCharCode(byte);
  }
 }
-pipe.on("data", consume);
-pipe.once("end", () => loss(record.length === 0 ? "eof" : "invalid-record"));
-pipe.once("error", () => loss("read-error"));
+try {
+ windows = workerData.handle !== undefined
+  ? createRequire(workerData.nativeHelperPath)(workerData.nativeHelperPath) : undefined;
+ pipe = windows ? Readable.from(windowsChunks()) : process.versions.bun
+  ? Readable.fromWeb(Bun.file(workerData.fd).stream())
+  : new Socket({ fd: workerData.fd, readable: true, writable: false });
+ pipe.on("data", consume);
+ pipe.once("end", () => loss(record.length === 0 ? "eof" : "invalid-record"));
+ pipe.once("error", () => loss("read-error"));
+} catch (error) {
+ if (pendingReady) readiness(${READY_STATE_FAILED});
+ else loss("read-error");
+ throw error;
+}
+if (pendingReady) {
+ const state = new Int32Array(workerData.ready, 0, 1);
+ if (Atomics.compareExchange(state, 0, ${READY_STATE_STARTING}, ${READY_STATE_WAITING}) === ${READY_STATE_STARTING}) Atomics.notify(state, 0);
+}
 if (!windows) {
  parentPort.on("message", message => {
   if (message !== "probe-lifecycle" || lost || pendingReady) return;
