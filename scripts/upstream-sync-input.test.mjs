@@ -60,10 +60,11 @@ test("workflow fetch and explicit replay vector include every declared patch exa
 	const supplied = [...workflow.match(/          for ref in \\\n([\s\S]*?)          ; do/)[1].matchAll(/^\s+([\w-]+) \\$/gm)].map(match => match[1]);
 	assert.deepEqual(fetched.map(match => match[1]).sort(), [...order].sort());
 	assert.deepEqual(supplied.sort(), [...order].sort());
-	assert.equal(order.at(-1), "explicit-background-tool-mode");
+	assert.equal(order.at(-1), "align-ws-pin");
 	assert.equal(order[order.indexOf("node-extension-runtime") + 1], "concurrent-session-branches");
 	assert.equal(order[order.indexOf("concurrent-session-branches") + 1], "tui-native-o3");
 	assert.equal(order[order.indexOf("tui-native-o3") + 1], "explicit-background-tool-mode");
+	assert.equal(order[order.indexOf("explicit-background-tool-mode") + 1], "align-ws-pin");
 	assert.equal(order[order.indexOf("request-compression") + 1], "shared-transport");
 	assert.equal(order[order.indexOf("shared-transport") + 1], "llama-compression-probe");
 	assert.equal(order[order.indexOf("llama-compression-probe") + 1], "radius-intro-quit");
