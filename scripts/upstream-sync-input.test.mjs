@@ -61,7 +61,7 @@ test("workflow fetch and explicit replay vector include every declared patch exa
 	assert.deepEqual(fetched.map(match => match[1]).sort(), [...order].sort());
 	assert.deepEqual(supplied.sort(), [...order].sort());
 	assert.equal(order.at(-1), "explicit-background-tool-mode");
-	assert.equal(order[order.indexOf("extension-prebundle") + 1], "concurrent-session-branches");
+	assert.equal(order[order.indexOf("node-extension-runtime") + 1], "concurrent-session-branches");
 	assert.equal(order[order.indexOf("concurrent-session-branches") + 1], "tui-native-o3");
 	assert.equal(order[order.indexOf("tui-native-o3") + 1], "explicit-background-tool-mode");
 	assert.equal(order[order.indexOf("request-compression") + 1], "shared-transport");
