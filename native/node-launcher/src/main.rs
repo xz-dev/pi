@@ -13,6 +13,8 @@ const MAGIC: &[u8; 8] = b"PINODE01";
 const FOOTER_LEN: usize = 8 + 8 + 8 + 32 + 8 + 8 + 32; // 104 bytes
 const MAX_RETAINED_APPS: usize = 3;
 const WRITE_BUF_BYTES: usize = 256 * 1024;
+const MAX_EXTRACTION_WRITERS: usize = 8;
+const EXTRACTION_BATCH_BYTES: usize = 32 * 1024 * 1024;
 
 struct Timing {
     enabled: bool,
@@ -351,6 +353,39 @@ impl<R: Read> Read for HashingReader<R> {
     }
 }
 
+struct ExtractedFile {
+    path: PathBuf,
+    data: Vec<u8>,
+    #[cfg(unix)]
+    mode: u32,
+}
+
+fn write_extracted_file(file: &ExtractedFile) -> io::Result<()> {
+    let out = File::create(&file.path)?;
+    let mut writer = BufWriter::with_capacity(WRITE_BUF_BYTES, out);
+    writer.write_all(&file.data)?;
+    writer.flush()?;
+    drop(writer);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&file.path, fs::Permissions::from_mode(file.mode & 0o7777))?;
+    }
+    Ok(())
+}
+
+/// Number of threads that create and write extracted files. Creating thousands of
+/// small files is dominated by per-file open/close latency, which is especially
+/// high on Windows where every new file passes through filesystem filters, so
+/// overlapping those waits cuts cold extraction time. The content is still read,
+/// decompressed and hashed sequentially on the calling thread.
+fn extraction_writer_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .clamp(1, MAX_EXTRACTION_WRITERS)
+}
+
 fn unpack_verified_targz<R: Read>(
     reader: R,
     expected_sha256: &[u8; 32],
@@ -359,6 +394,44 @@ fn unpack_verified_targz<R: Read>(
     let buffered = BufReader::with_capacity(WRITE_BUF_BYTES, reader);
     let mut hashing = HashingReader::new(buffered);
     let mut files_extracted: u64 = 0;
+    let writer_threads = extraction_writer_threads();
+    // Batches keep archive order between entry kinds: every queued file is on disk
+    // before a following directory, symlink or other non-file entry is unpacked.
+    let batch_limit = writer_threads * 16;
+    let mut batch: Vec<ExtractedFile> = Vec::new();
+    let mut batch_bytes = 0usize;
+    let flush_batch = |batch: &mut Vec<ExtractedFile>| -> io::Result<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let jobs = std::mem::take(batch);
+        if writer_threads <= 1 || jobs.len() == 1 {
+            for job in &jobs {
+                write_extracted_file(job)?;
+            }
+            return Ok(());
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let first_error: std::sync::Mutex<Option<io::Error>> = std::sync::Mutex::new(None);
+        std::thread::scope(|scope| {
+            for _ in 0..writer_threads.min(jobs.len()) {
+                scope.spawn(|| loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(job) = jobs.get(index) else { break };
+                    if let Err(err) = write_extracted_file(job) {
+                        let mut slot = first_error.lock().unwrap_or_else(|p| p.into_inner());
+                        if slot.is_none() {
+                            *slot = Some(err);
+                        }
+                    }
+                });
+            }
+        });
+        match first_error.into_inner().unwrap_or_else(|p| p.into_inner()) {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    };
     {
         let mut archive = Archive::new(GzDecoder::new(&mut hashing));
         // Extracted trees are content-addressed by SHA-256; archive mtimes are never read and
@@ -387,22 +460,28 @@ fn unpack_verified_targz<R: Read>(
             if entry_type.is_file() {
                 #[cfg(unix)]
                 let mode = entry.header().mode()?;
-                let file = File::create(&out_path)?;
-                let mut writer = BufWriter::with_capacity(WRITE_BUF_BYTES, file);
-                io::copy(&mut entry, &mut writer)?;
-                writer.flush()?;
-                drop(writer);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(&out_path, fs::Permissions::from_mode(mode & 0o7777))?;
-                }
+                let mut data = Vec::with_capacity(entry.size() as usize);
+                entry.read_to_end(&mut data)?;
+                batch_bytes += data.len();
+                batch.push(ExtractedFile {
+                    path: out_path,
+                    data,
+                    #[cfg(unix)]
+                    mode,
+                });
                 files_extracted += 1;
+                if batch.len() >= batch_limit || batch_bytes >= EXTRACTION_BATCH_BYTES {
+                    flush_batch(&mut batch)?;
+                    batch_bytes = 0;
+                }
             } else {
+                flush_batch(&mut batch)?;
+                batch_bytes = 0;
                 entry.unpack(&out_path)?;
             }
         }
     }
+    flush_batch(&mut batch)?;
     let actual = hashing.finish()?;
     if actual.as_slice() != expected_sha256 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "embedded payload SHA-256 mismatch"));
@@ -998,6 +1077,23 @@ mod tests {
         unpack_verified_targz(Cursor::new(&payload), &digest, &dest).unwrap();
         assert_eq!(fs::read(dest.join("dir/a.txt")).unwrap(), b"hello");
         assert_eq!(fs::read(dest.join("dir/b.txt")).unwrap(), b"world");
+        let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn unpack_verified_targz_writes_every_file_across_parallel_batches() {
+        // More files than one writer batch, spread over several directories, with
+        // distinct contents so a lost or misplaced write is detected.
+        let bodies: Vec<Vec<u8>> = (0..600).map(|i| format!("file-{i}-{}", "x".repeat(i % 97)).into_bytes()).collect();
+        let names: Vec<String> = (0..600).map(|i| format!("pkg/d{}/f{}.js", i % 7, i)).collect();
+        let entries: Vec<(&str, &[u8])> = names.iter().zip(bodies.iter()).map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+        let (payload, digest) = make_targz_with_padding(&entries, b"");
+        let dest = temp_dir("parallel-batches");
+        let files = unpack_verified_targz(Cursor::new(&payload), &digest, &dest).unwrap();
+        assert_eq!(files, 600);
+        for (name, body) in names.iter().zip(bodies.iter()) {
+            assert_eq!(&fs::read(dest.join(name)).unwrap(), body, "{name}");
+        }
         let _ = fs::remove_dir_all(&dest);
     }
 
