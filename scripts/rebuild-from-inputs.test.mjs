@@ -224,7 +224,7 @@ test("complete marker and workflow declare the same common-first patch vector", 
 		assert.deepEqual(applied, ["ci", ...order, "openspec"]);
 		assert.equal(applied.filter(name => name === "session-shutdown-contract").length, 1);
 		assert.equal((marker.match(/^origin\/patch\/session-shutdown-contract /gm) ?? []).length, 1);
-		assert.equal(order.length, 75);
+		assert.equal(order.length, 74);
 		assert.equal(order[order.indexOf("ws-retry-jitter") + 1], "forever-retry");
 		assert.equal(order[order.indexOf("message-origin") + 1], "request-switch-notices");
 		assert.equal(order[order.indexOf("request-switch-notices") + 1], "session-model-overrides");
@@ -236,9 +236,8 @@ test("complete marker and workflow declare the same common-first patch vector", 
 		assert.equal(order[order.indexOf("lease-auto-detached-tasks") + 1], "tui-prompt-feedback");
 		assert.equal(new Set(order).size, order.length);
 		assert.equal(order[order.indexOf("process-ownership") + 1], "host-tool-ownership");
-		assert.equal(order[order.indexOf("host-tool-ownership") + 1], "extension-node-fallback");
-		assert.equal(order[order.indexOf("extension-node-fallback") + 1], "node-fallback-pi-fabric-compat");
-		assert.equal(order[order.indexOf("node-fallback-pi-fabric-compat") + 1], "bun-native-sdk-import");
+		assert.equal(order[order.indexOf("host-tool-ownership") + 1], "extension-node-toolchain");
+		assert.equal(order[order.indexOf("extension-node-toolchain") + 1], "bun-native-sdk-import");
 		assert.ok(order.includes("zai-pricing-test-fixture"));
 		assert.equal(order[order.indexOf("responsive-selectors") + 1], "slash-command-argument-completion");
 		assert.equal(order[order.indexOf("slash-command-argument-completion") + 1], "tab-completion-menu");
@@ -1245,7 +1244,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(sync.includes("refs/heads/patch/env-native-test-fixtures:refs/remotes/origin/patch/env-native-test-fixtures"));
 	assert.ok(sync.includes("            env-native-test-fixtures \\\n"));
 	const order = readFileSync(SCRIPT, "utf8").match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
-	assert.equal(order.length, 75);
+	assert.equal(order.length, 74);
 	assert.ok(sync.includes("refs/heads/patch/session-model-overrides:refs/remotes/origin/patch/session-model-overrides"));
 	assert.ok(sync.includes("refs/heads/patch/forever-retry:refs/remotes/origin/patch/forever-retry"));
 	assert.ok(sync.includes("refs/heads/patch/request-switch-notices:refs/remotes/origin/patch/request-switch-notices"));
@@ -1258,12 +1257,10 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.equal(order[0], "session-shutdown-contract");
 	assert.equal(order.filter(name => name === "session-shutdown-contract").length, 1);
 	assert.equal(order[order.indexOf("async-compaction") + 1], "session-compression");
-	assert.ok(sync.includes("refs/heads/patch/extension-node-fallback:refs/remotes/origin/patch/extension-node-fallback"));
-	assert.ok(sync.includes("            extension-node-fallback \\\n"));
-	assert.ok(sync.includes("refs/heads/patch/node-fallback-pi-fabric-compat:refs/remotes/origin/patch/node-fallback-pi-fabric-compat"));
-	assert.ok(sync.includes("            node-fallback-pi-fabric-compat \\\n"));
+	assert.ok(sync.includes("refs/heads/patch/extension-node-toolchain:refs/remotes/origin/patch/extension-node-toolchain"));
+	assert.ok(sync.includes("            extension-node-toolchain \\\n"));
 	assert.equal(order[order.indexOf("process-ownership") + 1], "host-tool-ownership");
-	assert.equal(order[order.indexOf("host-tool-ownership") + 1], "extension-node-fallback");
+	assert.equal(order[order.indexOf("host-tool-ownership") + 1], "extension-node-toolchain");
 	assert.ok(sync.includes("refs/heads/patch/session-compression:refs/remotes/origin/patch/session-compression"));
 	assert.ok(sync.includes("            session-compression \\\n"));
 	for (const file of ["session-disk-compression.test.ts", "agent-session-runtime-events.test.ts"]) {
@@ -1280,8 +1277,8 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(sync.includes("            shared-transport \\\n"));
 	assert.equal(order[order.indexOf("llama-compression-probe") + 1], "radius-intro-quit");
 	assert.equal(order[order.indexOf("tui-unconsumed-input") + 1], "p4-mac-xcode-26");
-	assert.equal(order[order.indexOf("p4-mac-xcode-26") + 1], "extension-prebundle");
-	assert.equal(order[order.indexOf("extension-prebundle") + 1], "concurrent-session-branches");
+	assert.equal(order[order.indexOf("p4-mac-xcode-26") + 1], "node-extension-runtime");
+	assert.equal(order[order.indexOf("node-extension-runtime") + 1], "concurrent-session-branches");
 	assert.equal(order[order.indexOf("concurrent-session-branches") + 1], "tui-native-o3");
 	assert.equal(order[order.indexOf("tui-native-o3") + 1], "explicit-background-tool-mode");
 	assert.ok(sync.includes("refs/heads/openspec:refs/remotes/origin/openspec"));
@@ -1303,7 +1300,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(!sync.includes("            chord-registry-gc-observation \\\n"));
 	assert.ok(!order.includes("mimo-thinking-toggle-test"));
 	assert.ok(!sync.includes("refs/heads/patch/mimo-thinking-toggle-test"));
-	assert.deepEqual(order.slice(-20), [
+	assert.deepEqual(order.slice(-19), [
 		"collapse-expanded-input",
 		"prompt-invocation-cards",
 		"plugin-dependency-updates",
@@ -1312,20 +1309,19 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 		"tui-prompt-feedback",
 		"process-ownership",
 		"host-tool-ownership",
-		"extension-node-fallback",
-		"node-fallback-pi-fabric-compat",
+		"extension-node-toolchain",
 		"bun-native-sdk-import",
 		"distribution-retry-defaults",
 		"distribution-default-settings",
 		"stabilize-extension-message-clicks",
 		"tui-unconsumed-input",
 		"p4-mac-xcode-26",
-		"extension-prebundle",
+		"node-extension-runtime",
 		"concurrent-session-branches",
 		"tui-native-o3",
 		"explicit-background-tool-mode",
 	]);
-	for (const name of ["env-process-output-drain", "env-http-timeout-range", "chord-sync-test-timeout", "env-windows-rename-retry", "ai-gc-weakref-settle", "collapse-expanded-input", "prompt-invocation-cards", "plugin-dependency-updates", "long-turn-runner", "tui-prompt-feedback", "bun-native-sdk-import", "llama-compression-probe", "radius-intro-quit", "p4-mac-xcode-26", "extension-prebundle", "concurrent-session-branches", "tui-native-o3", "explicit-background-tool-mode"]) {
+	for (const name of ["env-process-output-drain", "env-http-timeout-range", "chord-sync-test-timeout", "env-windows-rename-retry", "ai-gc-weakref-settle", "collapse-expanded-input", "prompt-invocation-cards", "plugin-dependency-updates", "long-turn-runner", "tui-prompt-feedback", "bun-native-sdk-import", "llama-compression-probe", "radius-intro-quit", "p4-mac-xcode-26", "extension-node-toolchain", "node-extension-runtime", "concurrent-session-branches", "tui-native-o3", "explicit-background-tool-mode"]) {
 		assert.ok(sync.includes(`refs/heads/patch/${name}:refs/remotes/origin/patch/${name}`));
 		assert.ok(sync.includes(`            ${name} \\\n`));
 		assert.ok(downstreamChanges.includes(`patch/${name}`));
