@@ -930,6 +930,38 @@
       "description": "Lines scrolled per wheel event in fullscreen mode; numeric values are clamped from 1 to 100.",
       "default": "auto"
     },
+    "extensionNodeFallbackExclude": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Sources excluded from the bundled private Node.js toolchain for bare node subprocesses. \"*\" disables all fallback; package identities use npm:<name>, git:<host>/<path>, or local:<path>; \"mcp:<server>\" and \"mcp:*\" exclude MCP servers.",
+      "default": [
+        "*"
+      ]
+    },
+    "extensionNodeToolchain": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "type": "string",
+          "const": "bundled"
+        },
+        {
+          "type": "string",
+          "const": "system"
+        },
+        {
+          "type": "string",
+          "const": "off"
+        }
+      ],
+      "description": "How the bundled Node.js distribution exposes its private node runtime to extensions. \"auto\" and \"bundled\" prepend the private runtime and set NODE_OPTIONS=--no-global-search-paths. \"system\" appends it so an existing node on PATH wins. \"off\" injects nothing. PI_EXTENSION_NODE_TOOLCHAIN accepts the same four values and overrides this for one process.",
+      "default": "auto"
+    },
     "queueMode": {
       "anyOf": [
         {

@@ -7,6 +7,8 @@ import { spawn } from "node:child_process";
 import { constants as osConstants } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 import { waitForChildProcess } from "../utils/child-process.ts";
+import { extensionNodeChildEnv } from "./extension-node-fallback-env.ts";
+import { currentExtensionNodeFallbackAllowed } from "./extensions/node-fallback-owner.ts";
 import { ownedChildEnv, prepareSessionSpawn, type SessionSpawnProvenance } from "./process-ownership.ts";
 import type { OwnedCompletion, OwnedSession } from "./process-registry.ts";
 
@@ -65,6 +67,8 @@ export async function execCommand(
 		throw new RangeError(`maxBuffer must be an integer between 0 and ${bufferConstants.MAX_STRING_LENGTH} bytes`);
 	}
 
+	const fallbackAllowed = currentExtensionNodeFallbackAllowed();
+	const baseEnv = fallbackAllowed === undefined ? process.env : extensionNodeChildEnv(process.env, fallbackAllowed);
 	const owned =
 		ownership && prepareSessionSpawn(ownership.registry, command, args, ownership.purpose, ownership.provenance);
 	const proc = owned
@@ -72,12 +76,13 @@ export async function execCommand(
 				cwd,
 				shell: false,
 				stdio: owned.stdio,
-				env: ownedChildEnv(process.env),
+				env: ownedChildEnv(baseEnv),
 			})
 		: spawn(command, args, {
 				cwd,
 				shell: false,
 				stdio: ["ignore", "pipe", "pipe"],
+				...(fallbackAllowed === undefined ? {} : { env: baseEnv }),
 			});
 	owned?.finalize(proc);
 

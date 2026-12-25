@@ -79,7 +79,7 @@ export interface StdioTransportOptions {
 	command: string;
 	args?: readonly string[];
 	cwd?: string;
-	env?: Record<string, string>;
+	env?: NodeJS.ProcessEnv;
 	inheritEnv?: boolean;
 	stderr?: "pipe" | "inherit";
 	onStderr?: (chunk: string) => void;
