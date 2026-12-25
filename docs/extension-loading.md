@@ -21,7 +21,7 @@ If a bundle throws after it has already started top-level evaluation, those side
 | Concern | Owner | Not owned by |
 |---|---|---|
 | Conditional exports, TypeScript, circular CommonJS, static `import("./file")` | `Bun.build` at install (`extension-prebundle.ts`) | the runtime loader, esbuild |
-| `import.meta.url`, `.dirname`, `.filename` for files next to the extension | a `Bun.build` `onLoad` plugin. Bun otherwise leaves `import.meta.url` as the output file. There is no build flag for the source URL (Bun 1.4.5 `--help` has none). `__dirname` in CommonJS is already inlined to the source directory | a second bundler |
+| `import.meta.url`, `.dirname`, `.filename` for files next to the extension | a `Bun.build` `onLoad` plugin. Bun otherwise leaves `import.meta.url` as the output file. There is no build flag for the source URL (Bun 1.5.0 `--help` has none). `__dirname` in CommonJS is already inlined to the source directory | a second bundler |
 | Host SDK packages (`typebox`, `@sinclair/typebox`, `@earendil-works/pi-*`, `@mariozechner/pi-*`) | one shared copy: external in the bundle, virtual modules when Bun imports it, jiti aliases or virtual modules on the jiti path | a copy inside the bundle |
 | Node builtins | left external (`node:`) | the bundler |
 | Variable `import(name)` in the extension's own files | jiti. The install scan records `jiti` and does not bundle | `Bun.build`, which would resolve the name from the bundle file |
