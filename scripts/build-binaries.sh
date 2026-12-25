@@ -189,21 +189,20 @@ for target in "${PLATFORMS_REQUESTED[@]}"; do
 	if [[ "${native_embedded:-false}" == false ]]; then
 		asset_args+=(--asset="$build_dir/native")
 	fi
-	# Windows has no POSIX shell for the runtime-written node launcher, so the
-	# product reads a packaged native executable next to the binary and fails
-	# closed without it. Cross-compile both arches; a missing zig must fail the
-	# build rather than ship a binary whose fallback is silently off.
-	if [[ "$target" == windows-* ]]; then
-		launcher_dir="$build_dir/extension-node-fallback"
-		bash native/extension-node-fallback/build-zig.sh "$launcher_dir"
-		asset_args+=(--asset="$launcher_dir")
-	fi
 	# Do not load project .env files into the standalone process (upstream #10473). Enable
 	# package.json autoload so extension dependencies resolve through their package.json
 	# main/exports entries instead of only a root index.* (upstream #12012).
 	release_path="$OUTPUT_DIR/pi-$target"
 	if [[ "$target" == windows-* ]]; then release_path="$release_path.exe"; fi
 	if [[ "${PI_BUILD_RUNTIME:-node}" == "bun" ]]; then
+		# Windows Bun builds have no POSIX shell for the runtime-written node launcher, so
+		# they read a packaged native executable next to the binary. Node.js distributions
+		# ship their own private node.exe and do not use native/extension-node-fallback.
+		if [[ "$target" == windows-* ]]; then
+			launcher_dir="$build_dir/extension-node-fallback"
+			bash native/extension-node-fallback/build-zig.sh "$launcher_dir"
+			asset_args+=(--asset="$launcher_dir")
+		fi
 		printf '%s\n' 'import "./src/bun/cli-portable.ts";' > "$compile_entry"
 		bun build --compile "${bun_build_flags[@]}" --define="PI_PROCWARD_INCLUDED=$PROCWARD_INCLUDED" --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json --target="$bun_target" "${asset_args[@]}" "./$compile_entry" ./src/utils/image-resize-worker.ts ./src/extensions/codemode/worker.ts --outfile "$target_dir/$executable"
 		mv "$target_dir/$executable" "$release_path"
