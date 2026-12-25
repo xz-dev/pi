@@ -137,6 +137,7 @@ jobs:
             +refs/heads/patch/concurrent-session-branches:refs/remotes/origin/patch/concurrent-session-branches \
             +refs/heads/patch/tui-native-o3:refs/remotes/origin/patch/tui-native-o3 \
             +refs/heads/patch/explicit-background-tool-mode:refs/remotes/origin/patch/explicit-background-tool-mode \
+            +refs/heads/patch/align-ws-pin:refs/remotes/origin/patch/align-ws-pin \
 
           # Driver source: the replay script comes
           # from the reviewed ci snapshot, never from a stale generated-main
@@ -227,6 +228,7 @@ jobs:
             concurrent-session-branches \
             tui-native-o3 \
             explicit-background-tool-mode \
+            align-ws-pin \
           ; do
             rebuild_args+=(--patch "$ref=$(git rev-parse "origin/patch/$ref")")
           done
