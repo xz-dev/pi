@@ -155,6 +155,7 @@ Losslessly reduce model-upload bytes without changing JSON or image data. HTTP s
   - Use case: Reach model endpoints through HTTP(S), SOCKS or PAC proxies from the standard environment variables without a plugin.
   - Limits: Proxy variables only affect built-in provider transports; custom fetch owns its transport on the ordinary providers. Compression and proxy are process/request scoped, not a sandbox.
   - Patch branch: [`patch/shared-transport`](https://github.com/xz-dev/pi/tree/patch/shared-transport)
+  - Pure subpaths: `event-stream.ts`, `http-progress.ts`, `request-compression.ts`, and `websocket-compression.ts` import `@xz-dev/ai-transport/{transport-label,request-compression,websocket-compression}` from tag `ai-transport-0.1.0-subpaths` (`b36630ebdb27afe4b79baba1dbf37f6a54f516aa`) so Node worker bundles (such as Pi Roam's `worker.js`) stay free of eager `http`/`https`/`node:http` imports via leaf branch [`patch/shared-transport-subpaths`](https://github.com/xz-dev/pi/tree/patch/shared-transport-subpaths).
 
 ## Session disk compression
 
