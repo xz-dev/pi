@@ -58,10 +58,80 @@ export const FREEBSD_PKG_RUNTIMES = Object.freeze({
 	"freebsd-arm64": { abi: "FreeBSD:15:aarch64", packages: FREEBSD_PKG_RUNTIME_PACKAGES },
 });
 
-async function download(url, dest) {
+// pkg.freebsd.org is occasionally unreachable from CI runners for a short time (connect ETIMEDOUT /
+// EHOSTUNREACH surfaced as "TypeError: fetch failed"), so transient network failures are retried a
+// bounded number of times with exponential backoff. HTTP error responses other than 408, 429 and 5xx
+// (for example 404) are not retried.
+const DOWNLOAD_ATTEMPTS = 5;
+const DOWNLOAD_BACKOFF_MS = 2000;
+const TRANSIENT_NETWORK_CODES = new Set([
+	"ETIMEDOUT",
+	"ESOCKETTIMEDOUT",
+	"EHOSTUNREACH",
+	"ENETUNREACH",
+	"EHOSTDOWN",
+	"ENETDOWN",
+	"ECONNRESET",
+	"ECONNREFUSED",
+	"ECONNABORTED",
+	"EAI_AGAIN",
+	"EPIPE",
+	"UND_ERR_CONNECT_TIMEOUT",
+	"UND_ERR_HEADERS_TIMEOUT",
+	"UND_ERR_BODY_TIMEOUT",
+	"UND_ERR_SOCKET",
+]);
+const TRANSIENT_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+
+class HttpStatusError extends Error {
+	constructor(message, status) {
+		super(message);
+		this.status = status;
+	}
+}
+
+function errorChain(error, seen = new Set()) {
+	if (!error || typeof error !== "object" || seen.has(error)) return [];
+	seen.add(error);
+	const nested = Array.isArray(error.errors) ? error.errors.flatMap((e) => errorChain(e, seen)) : [];
+	return [error, ...errorChain(error.cause, seen), ...nested];
+}
+
+export function isTransientDownloadFailure(error) {
+	if (error instanceof HttpStatusError) return TRANSIENT_HTTP_STATUSES.has(error.status);
+	const chain = errorChain(error);
+	if (chain.some((e) => typeof e.code === "string" && TRANSIENT_NETWORK_CODES.has(e.code))) return true;
+	// undici reports every network-level fetch failure as "TypeError: fetch failed".
+	return chain.some((e) => e instanceof TypeError && e.message === "fetch failed");
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function fetchBody(url) {
 	const response = await fetch(url, { redirect: "follow" });
-	if (!response.ok) throw new Error(`Failed to download ${url}: HTTP ${response.status}`);
-	writeFileSync(dest, Buffer.from(await response.arrayBuffer()));
+	if (!response.ok) throw new HttpStatusError(`Failed to download ${url}: HTTP ${response.status}`, response.status);
+	if (response.url && new URL(response.url).protocol !== "https:") {
+		throw new Error(`Refusing non-HTTPS redirect for ${url}: ${response.url}`);
+	}
+	return Buffer.from(await response.arrayBuffer());
+}
+
+async function download(url, dest) {
+	for (let attempt = 1; ; attempt++) {
+		let body;
+		try {
+			body = await fetchBody(url);
+		} catch (error) {
+			if (attempt >= DOWNLOAD_ATTEMPTS || !isTransientDownloadFailure(error)) throw error;
+			const delay = DOWNLOAD_BACKOFF_MS * 2 ** (attempt - 1);
+			const reason = errorChain(error).find((e) => typeof e.code === "string")?.code ?? error.message;
+			console.error(`Download of ${url} failed (${reason}); retry ${attempt}/${DOWNLOAD_ATTEMPTS - 1} in ${delay} ms`);
+			await sleep(delay);
+			continue;
+		}
+		writeFileSync(dest, body);
+		return;
+	}
 }
 
 /** Resolve package names to the versions and repository paths currently published for `abi`. */
