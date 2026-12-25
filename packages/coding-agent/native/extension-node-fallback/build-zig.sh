@@ -14,5 +14,5 @@ for arch in x64 arm64; do
 	arm64) target=aarch64-windows-gnu ;;
 	esac
 	mkdir -p "$1/win32-$arch"
-	zig cc -target "$target" -O2 -s -Wall -Wextra -Werror -o "$1/win32-$arch/node-launcher.exe" "$source_file"
+	zig cc -target "$target" -O3 -fno-sanitize=undefined -s -Wall -Wextra -Werror -o "$1/win32-$arch/node-launcher.exe" "$source_file"
 done

@@ -41,7 +41,7 @@ The helper forwards the original command-line tail, inherited standard handles, 
 Structural validation used for the source:
 
 ```sh
-zig cc -target x86_64-windows-gnu -O2 -s -Wall -Wextra -Werror -o /tmp/node-launcher-x64.exe packages/coding-agent/native/extension-node-fallback/node-launcher.c
-zig cc -target aarch64-windows-gnu -O2 -s -Wall -Wextra -Werror -o /tmp/node-launcher-arm64.exe packages/coding-agent/native/extension-node-fallback/node-launcher.c
+zig cc -target x86_64-windows-gnu -O3 -fno-sanitize=undefined -s -Wall -Wextra -Werror -o /tmp/node-launcher-x64.exe packages/coding-agent/native/extension-node-fallback/node-launcher.c
+zig cc -target aarch64-windows-gnu -O3 -fno-sanitize=undefined -s -Wall -Wextra -Werror -o /tmp/node-launcher-arm64.exe packages/coding-agent/native/extension-node-fallback/node-launcher.c
 file /tmp/node-launcher-x64.exe /tmp/node-launcher-arm64.exe
 ```
