@@ -1,4 +1,4 @@
-import { transportLabel } from "@xz-dev/ai-transport";
+import { transportLabel } from "@xz-dev/ai-transport/transport-label";
 import type { AssistantMessage, AssistantMessageEvent } from "../types.ts";
 
 export { transportLabel };
