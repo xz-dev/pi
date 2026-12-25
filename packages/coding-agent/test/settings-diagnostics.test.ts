@@ -67,6 +67,29 @@ describe("settings diagnostics", () => {
 		}
 	});
 
+	it("diagnoses invalid first-load backgroundToolAllowlistMode and disables the policy", () => {
+		const tempDir = mkdtempSync(join(tmpdir(), "pi-settings-diagnostics-mode-"));
+		const agentDir = join(tempDir, "agent");
+		const settingsPath = join(agentDir, "settings.json");
+		mkdirSync(agentDir);
+		writeFileSync(settingsPath, JSON.stringify({ backgroundToolAllowlistMode: "true" }));
+
+		try {
+			const manager = SettingsManager.create(tempDir, agentDir);
+			expect(manager.getBackgroundToolPolicy()).toEqual({ kind: "disabled" });
+			expect(collectSettingsDiagnostics(manager)).toEqual([
+				{
+					type: "warning",
+					message: expect.stringContaining(
+						`Invalid settings file ${settingsPath}: Invalid backgroundToolAllowlistMode`,
+					),
+				},
+			]);
+		} finally {
+			rmSync(tempDir, { recursive: true, force: true });
+		}
+	});
+
 	it("does not throw for invalid first-load in-memory background tool rules", () => {
 		const manager = SettingsManager.inMemory({
 			backgroundToolCalls: { ctx_execute: { detachAfterSeconds: 0 } },

@@ -171,6 +171,20 @@ function mergeDisabledBackgroundToolCalls(
 	return [...new Set([...base, ...overrides])];
 }
 
+/**
+ * Merge `backgroundToolCalls` per tool name. Project/override entries replace the inherited entry
+ * for the same tool name so an explicit `{}` resets a custom `detachAfterSeconds` back to default.
+ */
+function mergeBackgroundToolCalls(
+	base: BackgroundToolCallsSettings | undefined,
+	overrides: BackgroundToolCallsSettings | undefined,
+): BackgroundToolCallsSettings | undefined {
+	if (overrides === undefined) return base;
+	// Settings files are not validated; a malformed value replaces instead of throwing here.
+	if (!isMergeableObject(base) || !isMergeableObject(overrides)) return overrides;
+	return { ...base, ...overrides };
+}
+
 /** Deep merge settings: project/overrides take precedence, nested objects merge recursively */
 function deepMergeSettings(base: Settings, overrides: Settings): Settings {
 	const merged = deepMergeObjects(base as Record<string, unknown>, overrides as Record<string, unknown>) as Settings;
@@ -180,22 +194,22 @@ function deepMergeSettings(base: Settings, overrides: Settings): Settings {
 		base.disabledBackgroundToolCalls,
 		overrides.disabledBackgroundToolCalls,
 	);
-	return disabledBackgroundToolCalls === undefined
-		? withDefaultTools
-		: { ...withDefaultTools, disabledBackgroundToolCalls };
+	const withDisabledBackground =
+		disabledBackgroundToolCalls === undefined
+			? withDefaultTools
+			: { ...withDefaultTools, disabledBackgroundToolCalls };
+	const backgroundToolCalls = mergeBackgroundToolCalls(base.backgroundToolCalls, overrides.backgroundToolCalls);
+	return backgroundToolCalls === undefined
+		? withDisabledBackground
+		: { ...withDisabledBackground, backgroundToolCalls };
 }
 
-const BACKGROUND_MODE_CONFLICT_MESSAGE =
-	"Invalid background tool settings: backgroundToolCalls and disabledBackgroundToolCalls cannot both be set";
-
-/** Raw mode a settings object selects by field presence, before any value validation. */
-function backgroundLayerPresence(settings: Settings): "absent" | "conflict" | "allowlist" | "denylist" {
-	const hasAllowlist = settings.backgroundToolCalls !== undefined;
-	const hasDenylist = settings.disabledBackgroundToolCalls !== undefined;
-	if (hasAllowlist && hasDenylist) return "conflict";
-	if (hasAllowlist) return "allowlist";
-	if (hasDenylist) return "denylist";
-	return "absent";
+function hasBackgroundToolOverrides(settings: Partial<Settings>): boolean {
+	return (
+		settings.backgroundToolAllowlistMode !== undefined ||
+		settings.backgroundToolCalls !== undefined ||
+		settings.disabledBackgroundToolCalls !== undefined
+	);
 }
 
 function parseTimeoutSetting(value: unknown, settingName: string): number | undefined {
@@ -237,26 +251,27 @@ export interface SettingsError {
 }
 
 /**
- * Effective background-execution policy resolved from the settings layers. "allowlist" carries the configured
- * per-tool rules; "denylist" carries exact registered tool names excluded from background execution (empty when
- * neither setting is present); "disabled" is the fallback for conflicting or unreadable settings before any
- * valid policy exists.
+ * Effective background-execution policy resolved from the settings layers.
+ * - "policy" carries the explicit mode (`allowlistMode`), exact registered tool names excluded from background
+ *   execution (`disabledNames`), and per-tool auto-detach timing rules (`rules`). Keys in `rules` never grant
+ *   or revoke background eligibility.
+ * - "disabled" is the fail-closed fallback for invalid or unreadable settings before any valid policy exists.
  */
 export type BackgroundToolPolicy =
-	| { kind: "allowlist"; rules: BackgroundToolCallsSettings }
-	| { kind: "denylist"; names: readonly string[] }
+	| {
+			kind: "policy";
+			allowlistMode: boolean;
+			disabledNames: readonly string[];
+			rules: BackgroundToolCallsSettings;
+	  }
 	| { kind: "disabled" };
 
-/** One settings layer's valid contribution to the background tool policy. */
-type BackgroundLayerData =
-	| { mode: "allowlist"; rules: BackgroundToolCallsSettings }
-	| { mode: "denylist"; names: readonly string[] };
-
-/** A layer's stored last valid policy: its data, or "absent" when it sets neither field. */
-type BackgroundLayerPolicy = BackgroundLayerData | { mode: "absent" };
-
-/** A layer after validation: "invalid" when its value is malformed and no same-mode fallback exists. */
-type BackgroundLayerRead = BackgroundLayerPolicy | { mode: "invalid" };
+/** One settings layer's validated contribution to the background tool policy. */
+type BackgroundLayerData = {
+	allowlistMode?: boolean;
+	disabledNames: readonly string[];
+	rules: BackgroundToolCallsSettings;
+};
 
 type SettingsPaths = Partial<Record<SettingsScope, string>>;
 
@@ -369,10 +384,8 @@ export class SettingsManager {
 	private writeQueue: Promise<void> = Promise.resolve();
 	private errors: SettingsError[];
 	private settingsPaths: SettingsPaths;
-	// Current and last valid policy coincide: conflicts and invalid layers always fall back to it.
+	// Current and last valid policy coincide: invalid or unreadable layers always fall back to it.
 	private lastValidBackgroundToolPolicy: BackgroundToolPolicy = { kind: "disabled" };
-	private lastValidGlobalBackgroundLayer: BackgroundLayerPolicy = { mode: "absent" };
-	private lastValidProjectBackgroundLayer: BackgroundLayerPolicy = { mode: "absent" };
 
 	readonly distributionPackages: readonly PackageSource[];
 	private includeDistributionContextMode = false;
@@ -642,48 +655,52 @@ export class SettingsManager {
 		return names;
 	}
 
-	/** Validated policy data of one settings object in its present mode, or a thrown validation error. */
-	private validateBackgroundLayerPolicy(settings: Settings, mode: "allowlist" | "denylist"): BackgroundLayerData {
-		return mode === "allowlist"
-			? { mode: "allowlist", rules: this.validateBackgroundToolCalls(settings.backgroundToolCalls) }
-			: { mode: "denylist", names: this.validateDisabledBackgroundToolCalls(settings.disabledBackgroundToolCalls) };
+	private validateBackgroundAllowlistMode(value: unknown): boolean | undefined {
+		if (value === undefined) return undefined;
+		if (typeof value !== "boolean") {
+			throw new Error("Invalid backgroundToolAllowlistMode setting: expected a boolean");
+		}
+		return value;
 	}
 
-	/**
-	 * Validate one layer's present field. A malformed value is reported and the layer falls back to its
-	 * last valid policy when that was configured in the same mode; otherwise it is "invalid" and
-	 * contributes nothing, so absence never silently widens background execution.
-	 */
-	private readBackgroundLayer(
-		settings: Settings,
-		scope: SettingsScope,
-		presence: "absent" | "allowlist" | "denylist",
-		previous: BackgroundLayerPolicy,
-	): BackgroundLayerRead {
-		if (presence === "absent") return { mode: "absent" };
+	/** Validated background policy fields of one settings object, or a thrown validation error. */
+	private parseBackgroundLayer(settings: Settings): BackgroundLayerData {
+		const allowlistMode = this.validateBackgroundAllowlistMode(settings.backgroundToolAllowlistMode);
+		const disabledNames =
+			settings.disabledBackgroundToolCalls === undefined
+				? []
+				: this.validateDisabledBackgroundToolCalls(settings.disabledBackgroundToolCalls);
+		const rules =
+			settings.backgroundToolCalls === undefined
+				? {}
+				: this.validateBackgroundToolCalls(settings.backgroundToolCalls);
+		return { allowlistMode, disabledNames, rules };
+	}
+
+	private readBackgroundLayerData(settings: Settings, scope: SettingsScope): BackgroundLayerData | undefined {
 		try {
-			return this.validateBackgroundLayerPolicy(settings, presence);
+			return this.parseBackgroundLayer(settings);
 		} catch (error) {
 			this.recordError(scope, error);
-			return previous.mode === presence ? previous : { mode: "invalid" };
+			return undefined;
 		}
 	}
 
 	private recomputeEffectiveSettings(scope: SettingsScope = "global", overrides?: Partial<Settings>): void {
 		if (overrides) {
 			const nextSettings = deepMergeSettings(this.settings, overrides);
-			const presence = backgroundLayerPresence(nextSettings);
 			try {
-				if (backgroundLayerPresence(overrides) !== "absent" && presence !== "absent") {
+				if (hasBackgroundToolOverrides(overrides)) {
 					if (this.globalSettingsLoadError || this.projectSettingsLoadError) {
 						throw new Error("Cannot override background tool settings until both settings files can be read");
 					}
-					if (presence === "conflict") throw new Error(BACKGROUND_MODE_CONFLICT_MESSAGE);
-					const layer = this.validateBackgroundLayerPolicy(nextSettings, presence);
-					this.lastValidBackgroundToolPolicy =
-						layer.mode === "allowlist"
-							? { kind: "allowlist", rules: layer.rules }
-							: { kind: "denylist", names: layer.names };
+					const layer = this.parseBackgroundLayer(nextSettings);
+					this.lastValidBackgroundToolPolicy = {
+						kind: "policy",
+						allowlistMode: layer.allowlistMode ?? false,
+						disabledNames: layer.disabledNames,
+						rules: layer.rules,
+					};
 				}
 				this.settings = nextSettings;
 			} catch (error) {
@@ -700,86 +717,27 @@ export class SettingsManager {
 			return;
 		}
 
-		// Mode conflicts are decided by raw field presence, before validation fallbacks can hide a mode.
-		const globalPresence = backgroundLayerPresence(this.globalSettings);
-		const projectPresence = backgroundLayerPresence(this.projectSettings);
-		let conflicted = false;
-		if (globalPresence === "conflict") {
-			this.recordError("global", new Error(BACKGROUND_MODE_CONFLICT_MESSAGE));
-			conflicted = true;
-		}
-		if (projectPresence === "conflict") {
-			this.recordError("project", new Error(BACKGROUND_MODE_CONFLICT_MESSAGE));
-			conflicted = true;
-		}
-		if (
-			!conflicted &&
-			globalPresence !== "absent" &&
-			projectPresence !== "absent" &&
-			globalPresence !== projectPresence
-		) {
-			// Cross-layer mode conflict: report both sources instead of silently picking one.
-			const error = new Error(
-				"Invalid background tool settings: backgroundToolCalls and disabledBackgroundToolCalls are both in effect across global and project settings; set only one of them",
-			);
-			this.recordError("global", error);
-			this.recordError("project", error);
-			conflicted = true;
-		}
-		if (conflicted) {
-			// Conflicting settings keep the last valid policy; on first load that is "disabled",
-			// so a conflict never opens background execution.
+		const globalLayer = this.readBackgroundLayerData(this.globalSettings, "global");
+		const projectLayer = this.readBackgroundLayerData(this.projectSettings, "project");
+		if (!globalLayer || !projectLayer) {
+			// Invalid background settings keep the last valid policy (disabled on first load)
+			// instead of falling back to a broader default.
 			return;
 		}
 
-		// Past the gate neither presence is "conflict"; TypeScript cannot correlate that with the flag.
-		const globalMode = globalPresence as "absent" | "allowlist" | "denylist";
-		const projectMode = projectPresence as "absent" | "allowlist" | "denylist";
-		const globalLayer = this.readBackgroundLayer(
-			this.globalSettings,
-			"global",
-			globalMode,
-			this.lastValidGlobalBackgroundLayer,
-		);
-		const projectLayer = this.readBackgroundLayer(
-			this.projectSettings,
-			"project",
-			projectMode,
-			this.lastValidProjectBackgroundLayer,
-		);
-		if (globalLayer.mode !== "invalid") {
-			this.lastValidGlobalBackgroundLayer = globalLayer;
-		}
-		if (projectLayer.mode !== "invalid") {
-			this.lastValidProjectBackgroundLayer = projectLayer;
-		}
-
-		// Raw presence is conflict-checked before validation and fallbacks keep their mode, so the
-		// contributing layers never mix modes.
-		const contributing = [globalLayer, projectLayer].filter(
-			(layer): layer is BackgroundLayerData => layer.mode === "allowlist" || layer.mode === "denylist",
-		);
-		if (contributing.length === 0) {
-			if (globalLayer.mode === "invalid" || projectLayer.mode === "invalid") {
-				// A layer tried to configure background execution but failed validation, so absence is not
-				// authoritative here; keep the last valid policy instead of the fully open default.
-				return;
-			}
-			this.lastValidBackgroundToolPolicy = { kind: "denylist", names: [] };
-			return;
-		}
-
-		let rules: BackgroundToolCallsSettings | undefined;
-		const names = new Set<string>();
-		for (const layer of contributing) {
-			if (layer.mode === "allowlist") {
-				rules = { ...rules, ...layer.rules };
-			} else {
-				for (const name of layer.names) names.add(name);
-			}
-		}
-		this.lastValidBackgroundToolPolicy =
-			rules !== undefined ? { kind: "allowlist", rules } : { kind: "denylist", names: [...names] };
+		// Merge layers first, then default an absent switch to false so project omission preserves global true.
+		const allowlistMode = projectLayer.allowlistMode ?? globalLayer.allowlistMode ?? false;
+		const disabledNames = [...new Set([...globalLayer.disabledNames, ...projectLayer.disabledNames])];
+		const rules: BackgroundToolCallsSettings = {
+			...globalLayer.rules,
+			...projectLayer.rules,
+		};
+		this.lastValidBackgroundToolPolicy = {
+			kind: "policy",
+			allowlistMode,
+			disabledNames,
+			rules,
+		};
 	}
 
 	getGlobalSettings(): Settings {
@@ -1800,7 +1758,7 @@ export class SettingsManager {
 		return this.settings.enabledModels;
 	}
 
-	/** The effective background tool policy; conflicting or invalid settings never widen it. */
+	/** The effective background tool policy; invalid or unreadable settings never widen it. */
 	getBackgroundToolPolicy(): BackgroundToolPolicy {
 		return structuredClone(this.lastValidBackgroundToolPolicy);
 	}
