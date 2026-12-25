@@ -231,6 +231,7 @@ PATCH_ORDER=(
 	extension-prebundle
 	concurrent-session-branches
 	tui-native-o3
+	explicit-background-tool-mode
 )
 
 # Dependent chains: the descendant patch must keep the predecessor patch tip
@@ -278,6 +279,7 @@ CHAIN_EDGES=(
 	collapse-expanded-input:prompt-invocation-cards
 	prompt-invocation-cards:long-turn-runner
 	long-turn-runner:lease-auto-detached-tasks
+	long-turn-runner:explicit-background-tool-mode
 	long-turn-runner:tui-prompt-feedback
 	compact-input-dock:responsive-selectors
 	ws-retry-jitter:distribution-retry-defaults
