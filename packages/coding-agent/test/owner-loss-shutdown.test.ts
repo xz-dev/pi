@@ -76,9 +76,10 @@ beforeAll(async () => {
 						return { path: result.path, external: true, errors: result.errors };
 					});
 					// Keep asset paths relative to each original source, not the generated bundle.
+					// A quoted "import.meta.url" is data (the bundler searches for that token), not the expression.
 					builder.onLoad({ filter: /\.ts$/ }, ({ path }) => ({
-						contents: readFileSync(path, "utf8").replaceAll(
-							"import.meta.url",
+						contents: readFileSync(path, "utf8").replace(
+							/(?<!["'.])import\.meta\.url/g,
 							JSON.stringify(new URL(`file://${path}`).href),
 						),
 						loader: "ts",
