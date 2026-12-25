@@ -47,6 +47,7 @@ import type {
 	ToolDefinition,
 	ToolNamespace,
 } from "../../core/extensions/types.ts";
+import { mcpNodeFallbackAllowed } from "../../core/mcp-node-fallback.ts";
 import type { ModelRegistry } from "../../core/model-registry.ts";
 import { sessionProcessRegistries } from "../../core/process-ownership.ts";
 import type { OwnedSession } from "../../core/process-registry.ts";
@@ -63,6 +64,7 @@ import {
 	type McpServerEntry,
 	updateMcpServerConfig,
 } from "./config.ts";
+import { mcpLaunchEntry } from "./launch.ts";
 import type { McpOAuthCredentialStore, McpSignInPrompt } from "./oauth.ts";
 import {
 	createMcpResourceToolDefinitions,
@@ -635,7 +637,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			const runtime = await loadMcpRuntime();
 			if (!isCurrent()) return undefined;
 			const connection = new runtime.McpServerConnection({
-				entry: server.entry,
+				entry: mcpLaunchEntry(server.entry, (name, registrar) => mcpNodeFallbackAllowed(pi, name, registrar)),
 				cwd: sessionCwd,
 				createTransport:
 					options.createTransport ??
