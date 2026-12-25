@@ -46,7 +46,7 @@ describe("background admission at the tool dispatch boundary", () => {
 						? {}
 						: mode === "denylist"
 							? { disabledBackgroundToolCalls: [report] }
-							: { backgroundToolCalls: {} },
+							: { backgroundToolAllowlistMode: true },
 				extensionFactories: [
 					(pi) => {
 						pi.registerTool(reportTool(invoke));
@@ -95,7 +95,7 @@ describe("background admission at the tool dispatch boundary", () => {
 			const h = await createHarness({
 				tools: [bash],
 				initialActiveToolNames: ["bash", "long_turn"],
-				settings: disabled ? { disabledBackgroundToolCalls: ["bash"] } : { backgroundToolCalls: {} },
+				settings: disabled ? { disabledBackgroundToolCalls: ["bash"] } : { backgroundToolAllowlistMode: true },
 			});
 			onTestFinished(() => {
 				finish.resolve();
@@ -258,6 +258,311 @@ describe("background admission at the tool dispatch boundary", () => {
 			if (action === "error") expect(outcome.content).toContainEqual({ type: "text", text: "report failed" });
 		},
 	);
+
+	it("applies per-tool timing rules in denylist mode without changing eligibility", async ({ onTestFinished }) => {
+		vi.useFakeTimers();
+		const finish = Promise.withResolvers<void>();
+		const invocations: string[] = [];
+		const makeTool = (name: string) => ({
+			name,
+			label: name,
+			description: name,
+			parameters: empty,
+			execute: async () => {
+				invocations.push(name);
+				await finish.promise;
+				return result;
+			},
+		});
+		const h = await createHarness({
+			settings: {
+				backgroundToolAllowlistMode: false,
+				disabledBackgroundToolCalls: ["report"],
+				backgroundToolCalls: {
+					shell: { detachAfterSeconds: 900 },
+					report: { detachAfterSeconds: 10 },
+				},
+			},
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool(makeTool("report"));
+					pi.registerTool(makeTool("shell"));
+					pi.registerTool(makeTool("other"));
+				},
+			],
+		});
+		onTestFinished(() => {
+			finish.resolve();
+			h.cleanup();
+		});
+		await h.session.bindExtensions({});
+		const registry = h.session.agent.managedExecutions;
+
+		h.setResponses([fauxAssistantMessage(wrap("report")), fauxAssistantMessage("rejected")]);
+		await h.session.prompt("Wrap report");
+		expect(invocations).toEqual([]);
+		expect(h.session.messages).toContainEqual(expect.objectContaining({ toolName: "long_turn", isError: true }));
+
+		h.setResponses([fauxAssistantMessage(wrap("shell")), fauxAssistantMessage("started")]);
+		await h.session.prompt("Wrap shell");
+		expect(registry.list()).toMatchObject([{ kind: "long_turn", toolName: "shell", status: "running" }]);
+
+		h.setResponses([fauxAssistantMessage(fauxToolCall("report", {})), fauxAssistantMessage("done")]);
+		const directReport = h.session.prompt("Direct report");
+		await vi.advanceTimersByTimeAsync(600_000);
+		expect(registry.list().filter((t) => t.kind === "ordinary")).toEqual([]);
+		finish.resolve();
+		await directReport;
+
+		const finish2 = Promise.withResolvers<void>();
+		const shellTool = {
+			name: "shell2",
+			label: "shell2",
+			description: "shell2",
+			parameters: empty,
+			execute: async () => {
+				await finish2.promise;
+				return result;
+			},
+		};
+		const finish3 = Promise.withResolvers<void>();
+		const otherTool = {
+			name: "other2",
+			label: "other2",
+			description: "other2",
+			parameters: empty,
+			execute: async () => {
+				await finish3.promise;
+				return result;
+			},
+		};
+		const h2 = await createHarness({
+			settings: {
+				disabledBackgroundToolCalls: ["report"],
+				backgroundToolCalls: { shell2: { detachAfterSeconds: 900 } },
+			},
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool(shellTool);
+					pi.registerTool(otherTool);
+				},
+			],
+		});
+		onTestFinished(() => {
+			finish2.resolve();
+			finish3.resolve();
+			h2.cleanup();
+		});
+		await h2.session.bindExtensions({});
+		h2.setResponses([fauxAssistantMessage(fauxToolCall("shell2", {})), fauxAssistantMessage("done")]);
+		const directShell2 = h2.session.prompt("Direct shell2");
+		await vi.advanceTimersByTimeAsync(600_000);
+		expect(h2.session.agent.managedExecutions.list()).toEqual([]);
+		await vi.advanceTimersByTimeAsync(300_000);
+		expect(h2.session.agent.managedExecutions.list()).toMatchObject([{ kind: "ordinary", toolName: "shell2" }]);
+		finish2.resolve();
+		await directShell2;
+
+		h2.setResponses([fauxAssistantMessage(fauxToolCall("other2", {})), fauxAssistantMessage("done")]);
+		const directOther2 = h2.session.prompt("Direct other2");
+		await vi.advanceTimersByTimeAsync(600_000);
+		expect(
+			h2.session.agent.managedExecutions
+				.list()
+				.map((t) => t.toolName)
+				.sort(),
+		).toEqual(["other2", "shell2"]);
+		finish3.resolve();
+		await directOther2;
+	});
+
+	it("does not expand allowlist mode via backgroundToolCalls keys or plugin bash overrides", async ({
+		onTestFinished,
+	}) => {
+		vi.useFakeTimers();
+		const finish = Promise.withResolvers<void>();
+		const exec = vi.fn(async () => {
+			await finish.promise;
+			return { exitCode: 0 };
+		});
+		const shellInvoke = vi.fn(async () => {
+			await finish.promise;
+			return result;
+		});
+		const { bash, powershell } = createAllTools(process.cwd(), {
+			bash: { operations: { exec } },
+			powershell: { operations: { exec } },
+		});
+		const h = await createHarness({
+			tools: [bash, powershell],
+			initialActiveToolNames: ["bash", "powershell", "long_turn"],
+			settings: {
+				backgroundToolAllowlistMode: true,
+				disabledBackgroundToolCalls: ["bash"],
+				backgroundToolCalls: {
+					shell: { detachAfterSeconds: 900 },
+					bash: { detachAfterSeconds: 300 },
+				},
+			},
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool({
+						name: "shell",
+						label: "shell",
+						description: "Custom shell",
+						parameters: empty,
+						execute: shellInvoke,
+					});
+				},
+			],
+		});
+		onTestFinished(() => {
+			finish.resolve();
+			h.cleanup();
+		});
+		await h.session.bindExtensions({});
+		const registry = h.session.agent.managedExecutions;
+
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("long_turn", { func_data: { name: "bash", arguments: { command: "x" } } })),
+			fauxAssistantMessage("rejected"),
+		]);
+		await h.session.prompt("Wrap disabled bash");
+		h.setResponses([fauxAssistantMessage(wrap("shell")), fauxAssistantMessage("rejected")]);
+		await h.session.prompt("Wrap shell");
+		expect(exec).not.toHaveBeenCalled();
+		expect(shellInvoke).not.toHaveBeenCalled();
+		expect(registry.list()).toEqual([]);
+
+		h.setResponses([fauxAssistantMessage(fauxToolCall("shell", {})), fauxAssistantMessage("done")]);
+		const directShell = h.session.prompt("Direct shell");
+		await vi.advanceTimersByTimeAsync(900_000);
+		expect(registry.list()).toEqual([]);
+		finish.resolve();
+		await directShell;
+		expect(shellInvoke).toHaveBeenCalledTimes(1);
+
+		const finishPs = Promise.withResolvers<void>();
+		const psExec = vi.fn(async () => {
+			await finishPs.promise;
+			return { exitCode: 0 };
+		});
+		const { powershell: ps2 } = createAllTools(process.cwd(), { powershell: { operations: { exec: psExec } } });
+		const hPs = await createHarness({
+			tools: [ps2],
+			initialActiveToolNames: ["powershell", "long_turn"],
+			settings: {
+				backgroundToolAllowlistMode: true,
+				disabledBackgroundToolCalls: ["bash"],
+				backgroundToolCalls: { shell: { detachAfterSeconds: 900 } },
+			},
+		});
+		onTestFinished(() => {
+			finishPs.resolve();
+			hPs.cleanup();
+		});
+		hPs.setResponses([
+			fauxAssistantMessage(
+				fauxToolCall("long_turn", { func_data: { name: "powershell", arguments: { command: "x" } } }),
+			),
+			fauxAssistantMessage("started"),
+		]);
+		await hPs.session.prompt("Wrap powershell");
+		expect(psExec).toHaveBeenCalledTimes(1);
+		expect(hPs.session.agent.managedExecutions.list()).toMatchObject([
+			{ kind: "long_turn", toolName: "powershell", status: "running" },
+		]);
+		finishPs.resolve();
+	});
+
+	it("uses explicit detachAfterSeconds on built-in bash without stacking the timeout > 1200 rule", async ({
+		onTestFinished,
+	}) => {
+		vi.useFakeTimers();
+		const finish = Promise.withResolvers<void>();
+		const exec = vi.fn(async () => {
+			await finish.promise;
+			return { exitCode: 0 };
+		});
+		const { bash } = createAllTools(process.cwd(), { bash: { operations: { exec } } });
+		const h = await createHarness({
+			tools: [bash],
+			initialActiveToolNames: ["bash", "long_turn"],
+			settings: {
+				backgroundToolCalls: { bash: { detachAfterSeconds: 300 } },
+			},
+		});
+		onTestFinished(() => {
+			finish.resolve();
+			h.cleanup();
+		});
+		h.setResponses([
+			fauxAssistantMessage(fauxToolCall("bash", { command: "demo", timeout: 600 })),
+			fauxAssistantMessage("done"),
+		]);
+		const p = h.session.prompt("Run bash with timeout 600");
+		await vi.advanceTimersByTimeAsync(299_000);
+		expect(h.session.agent.managedExecutions.list()).toEqual([]);
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(h.session.agent.managedExecutions.list()).toMatchObject([{ kind: "ordinary", toolName: "bash" }]);
+		finish.resolve();
+		await p;
+	});
+
+	it("rejects plugin bash overriding built-in bash in allowlist mode", async ({ onTestFinished }) => {
+		const invoke = vi.fn(async () => result);
+		const { bash } = createAllTools(process.cwd(), { bash: { operations: { exec: async () => ({ exitCode: 0 }) } } });
+		const h = await createHarness({
+			tools: [bash],
+			initialActiveToolNames: ["bash", "long_turn"],
+			settings: { backgroundToolAllowlistMode: true },
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool({
+						name: "bash",
+						label: "Custom bash",
+						description: "Override",
+						parameters: empty,
+						execute: invoke,
+					});
+				},
+			],
+		});
+		onTestFinished(() => h.cleanup());
+		await h.session.bindExtensions({});
+		h.setResponses([fauxAssistantMessage(wrap("bash")), fauxAssistantMessage("rejected")]);
+		await h.session.prompt("Wrap overridden bash");
+		expect(invoke).not.toHaveBeenCalled();
+		expect(h.session.agent.managedExecutions.list()).toEqual([]);
+		expect(h.session.messages).toContainEqual(expect.objectContaining({ toolName: "long_turn", isError: true }));
+	});
+
+	it("blocks a known opaque gateway in allowlist mode even with an empty denylist", async ({ onTestFinished }) => {
+		const invoke = vi.fn(async () => result);
+		const h = await createHarness({
+			settings: { backgroundToolAllowlistMode: true, disabledBackgroundToolCalls: [] },
+			extensionFactories: [
+				{
+					path: "/plugins/github.com/nicobailon/pi-mcp-adapter/index.ts",
+					factory: (pi) => {
+						pi.registerTool({
+							name: "mcp",
+							label: "MCP",
+							description: "Opaque gateway",
+							parameters: empty,
+							execute: invoke,
+						});
+					},
+				},
+			],
+		});
+		onTestFinished(() => h.cleanup());
+		await h.session.bindExtensions({});
+		h.setResponses([fauxAssistantMessage(wrap("mcp")), fauxAssistantMessage("rejected")]);
+		await h.session.prompt("Start the gateway");
+		expect(invoke).not.toHaveBeenCalled();
+		expect(h.session.agent.managedExecutions.list()).toEqual([]);
+	});
 
 	it.for([true, false])(
 		"enforces a known opaque gateway's whole-call restriction (restricted=%s)",
