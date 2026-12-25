@@ -2,7 +2,6 @@
 // bundling the ports shared libraries and ICU data so users need no pkg install.
 // FreeBSD base libraries (libc, libc++, libthr, base OpenSSL, ...) stay from the base system.
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
 	chmodSync,
 	copyFileSync,
@@ -24,33 +23,76 @@ import { basename, dirname, join, relative } from "node:path";
 
 const PKG_BASE = "https://pkg.freebsd.org";
 
-// Pinned 2026-12-23 from pkg.freebsd.org latest. freebsd-x64 matches 26.15.1; freebsd-arm64
-// uses FreeBSD's newest available binary package (26.15.0).
+// Runtime package names. Versions and repository paths are resolved at build time from
+// https://pkg.freebsd.org/<abi>/latest/packagesite.pkg, because the "latest" repository
+// replaces hashed package files whenever a package is rebuilt.
+// The list is the runtime closure of node26, npm-node26 and corepack: their catalog deps
+// also name build-only tools (python, gmake, googletest, ...), which are not bundled.
+const FREEBSD_PKG_RUNTIME_PACKAGES = Object.freeze([
+	"node26",
+	"npm-node26",
+	"corepack",
+	"icu",
+	"brotli",
+	"c-ares",
+	"hdr_histogram",
+	"highway",
+	"libada",
+	"libffi",
+	"libfmt",
+	"libnghttp2",
+	"libuv",
+	"lief",
+	"llhttp",
+	"mbedtls3",
+	"nbytes",
+	"simdjson",
+	"spdlog",
+	"sqlite3",
+	"uvwasi",
+	"zstd",
+]);
+
 export const FREEBSD_PKG_RUNTIMES = Object.freeze({
-	"freebsd-x64": {
-		abi: "FreeBSD:15:amd64",
-		nodeVersion: "26.15.1_1",
-		packages: [["node26", "26.15.1_1", "All/Hashed/node26-26.15.1_1~2$krmfd5xj.pkg", "170bfa6c2d9b9fad76e8d0f2b6810b4c1dada541958239d662956360609bc391"], ["npm-node26", "12.2.3", "All/Hashed/npm-node26-12.2.3~2$cfefh41i.pkg", "4ac93d745b51500543acb4b2dbe22b56fdc97ae216022a561865f5da7692947a"], ["corepack", "0.37.0", "All/Hashed/corepack-0.37.0~2$qax36o3s.pkg", "2c92b32e391bdcaa19a1c2131910b0c46e65a1c30436fe42220d94f332955c57"], ["icu", "76.1_1,1", "All/Hashed/icu-76.1_1,1~2$5wy4bwmq.pkg", "1c417b9ef1c4b35738864761e64fdc86f5828cf2e172eacf0b9bcc39a26784e9"], ["brotli", "1.2.1_2,1", "All/Hashed/brotli-1.2.1_2,1~2$a1einjri.pkg", "d9e00d3716f14f9fdc96b85ea09b286fdc0bc7c1e718160d06a1fa48c23d0bee"], ["c-ares", "1.34.9", "All/Hashed/c-ares-1.34.9~2$medgcoqu.pkg", "a4e19a6d1409cc6f817de2201c97b20e0ff884a5becf945ba947b60bd441aaa4"], ["hdr_histogram", "0.12.1", "All/Hashed/hdr_histogram-0.12.1~2$z6suw5io.pkg", "6db0e866d3c19213ccb06be9bb4b6191f4263fe92fb82a83d4b286c4bdeb7189"], ["highway", "1.4.0", "All/Hashed/highway-1.4.0~2$314kfyek.pkg", "2d3886a1aa3638508cbe4b493262963ebf8ac4c1b67aabbbbc27d2e6ff945c01"], ["libada", "3.4.4", "All/Hashed/libada-3.4.4~2$ysrqmc3o.pkg", "af67d674b1fb823966d8bc5762a5eabfd83c6221e7ecb4c84e6fe5ea91d7fcdf"], ["libffi", "3.8.3", "All/Hashed/libffi-3.8.3~2$a9gajqyq.pkg", "67a40be1d66c3ddf08170d16d621739d9d5a6f8b0c6b93f8c1f1e587637b7c79"], ["libfmt", "12.1.0_1", "All/Hashed/libfmt-12.1.0_1~2$igsm466d.pkg", "fb570e48496e8698ca7359554718a0432475aec82d5a5bffe7e3670796647502"], ["libnghttp2", "1.71.0_1", "All/Hashed/libnghttp2-1.71.0_1~2$io4mejj9.pkg", "872dd7abd9594d0ce4c82f8f4a9cfcc416de6e0affd9a27f035546ef5aa2075d"], ["libuv", "1.52.1_2", "All/Hashed/libuv-1.52.1_2~2$oeak55cm.pkg", "c8ace9e709a09ed8e5f41f1def3726256cf0daffae8569e63372cca11996bc7e"], ["lief", "0.17.6_1", "All/Hashed/lief-0.17.6_1~2$r11maikz.pkg", "5478052dd3ba449b9d6e4d08e1a9a98c2ba4eaa019a3de3a61b040089f1d3707"], ["llhttp", "9.5.0", "All/Hashed/llhttp-9.5.0~2$inghib5t.pkg", "9a4def87a76c51d22561974450cd7c02c51915922dc6a2b6e3dd85bb95139bc0"], ["mbedtls3", "3.6.7", "All/Hashed/mbedtls3-3.6.7~2$mwjch4xm.pkg", "27443e432962434dbb89d7c71ec7ec82f1c58f05f6f068484ebfce298d9458f0"], ["nbytes", "0.1.5", "All/Hashed/nbytes-0.1.5~2$az6d5a95.pkg", "fc6231d12b30aaccaafe23a37511b534ef71af72d1aad71cd08b63c2cdff12cd"], ["simdjson", "5.5.0", "All/Hashed/simdjson-5.5.0~2$bx615ba6.pkg", "70fcb86b95bef7c5307fd1f08ea4f154401ca19ce7b90e7e947adba58eb15ca8"], ["spdlog", "1.17.0_1", "All/Hashed/spdlog-1.17.0_1~2$1xonisg7.pkg", "8eaa8014d3e6ddec45c045fb73214e885cd9c25cd4a710dd37a6036c02a2e343"], ["sqlite3", "3.55.0,1", "All/Hashed/sqlite3-3.55.0,1~2$pf8o1rzz.pkg", "bdedc3b8422a6c74ef9516cf67af65ad85df351cf08a2e9634f088de1d88aa3b"], ["uvwasi", "0.0.23", "All/Hashed/uvwasi-0.0.23~2$uguw3rwk.pkg", "928dd6766bc1d0954d37f59930f84e43f9a7314b99ba7f5a22b1d05436a29cf8"], ["zstd", "1.6.0_1", "All/Hashed/zstd-1.6.0_1~2$yrg3icz1.pkg", "48d215e432dc77abde2cc66533c5599313ce94b82b552977d41c68a01fe84383"]],
-	},
-	"freebsd-arm64": {
-		abi: "FreeBSD:15:aarch64",
-		nodeVersion: "26.15.0",
-		packages: [["node26", "26.15.0", "All/Hashed/node26-26.15.0~2$u6kyghux.pkg", "64aa61c3595ae132f9d04e66db5fde0a4454088d9c13bdfb7e3cc11e2eb8a5a7"], ["npm-node26", "12.2.3", "All/Hashed/npm-node26-12.2.3~2$3atgwcgp.pkg", "56c04132f826978907e09faca9ba56d55e67ad2c2d1d680682effd6e36b4f162"], ["corepack", "0.37.0", "All/Hashed/corepack-0.37.0~2$1b1z95i6.pkg", "c34e118108e7dd42df788561c56fbd6c46ad1a6103f476ec75fba3fa9c08f0a5"], ["icu", "76.1_1,1", "All/Hashed/icu-76.1_1,1~2$xcxsm4fu.pkg", "eea15ee026b39d6792248b46139c2ef678d93886866b4a8a720ff1f975a52ba6"], ["brotli", "1.2.1_2,1", "All/Hashed/brotli-1.2.1_2,1~2$39rpxsh3.pkg", "6f8fddaca74685ab80a1dd48bcd7d90e958aa16fb375a7929f7c717614dc0bd4"], ["c-ares", "1.34.9", "All/Hashed/c-ares-1.34.9~2$woznxpp6.pkg", "cfaf7d67de747a8c81e6aca1cdf37b816ff4b403b1a4feef790a47acb8cd8ef8"], ["hdr_histogram", "0.12.1", "All/Hashed/hdr_histogram-0.12.1~2$n8tmewj7.pkg", "bdc673acc9bf1dd32e0309d17a60e583f0bc062f55fbf02950a14f71f3fcb22f"], ["highway", "1.4.0", "All/Hashed/highway-1.4.0~2$54nsxdqy.pkg", "8e27d0cee4af474c0e70af2a73bd2dd33e0bd353cae4ff5f5e5148a606463118"], ["libada", "3.4.4", "All/Hashed/libada-3.4.4~2$99ompbkq.pkg", "3dfa96d6794b214a02f81ea16fde245078ba08f57451e5af8dbe17f815027d66"], ["libffi", "3.8.2", "All/Hashed/libffi-3.8.2~2$agaayden.pkg", "4cae8e935a8c9fefd5d191584efe6210b75a237243ba755d0945d8e1eb9768a6"], ["libfmt", "12.1.0_1", "All/Hashed/libfmt-12.1.0_1~2$nto8rpy4.pkg", "ad13d71905e39ee3809087b50d8e4c7b0ee86bef36cfc55efbd49f67fb9d9d64"], ["libnghttp2", "1.71.0_1", "All/Hashed/libnghttp2-1.71.0_1~2$o7yzk6sj.pkg", "f3f271a08eff31305f7735ae2bce81df2cbf277809f7a2d6ef4ae383259f6358"], ["libuv", "1.52.1_2", "All/Hashed/libuv-1.52.1_2~2$c1sz8sj3.pkg", "1ffadfd976c27db606db7e83577fa7b93dbabfb505d9283fdf48dbfe689ac9d5"], ["lief", "0.17.6_1", "All/Hashed/lief-0.17.6_1~2$hz6dy5yb.pkg", "a1541728264004c25f26eaa38580e95806891073d9c5a4ee092c092dd02b52bd"], ["llhttp", "9.5.0", "All/Hashed/llhttp-9.5.0~2$pdhf53y9.pkg", "a69cdc0e338c4f57615e4483b16abd77cfbe3efdc74b099f389442662bc83b7c"], ["mbedtls3", "3.6.7", "All/Hashed/mbedtls3-3.6.7~2$f98cauq3.pkg", "0cdf951a7a6f3d5433444e7fa66cdb98460dd457332462173bc19b60b452d1dc"], ["nbytes", "0.1.5", "All/Hashed/nbytes-0.1.5~2$bqiw7jmm.pkg", "c2d7d7c00409d3ebeac5d53e036304cb5b5f6ee4309405952d6ddc08ce20385d"], ["simdjson", "5.4.1", "All/Hashed/simdjson-5.4.1~2$eipq6b1g.pkg", "2db4437026d0e3e5419b0665560d8b6a5d99c30653d972150abb47d49a309ae5"], ["spdlog", "1.17.0_1", "All/Hashed/spdlog-1.17.0_1~2$9q77nt31.pkg", "4bfa20b67e5ce793861d65c440ee2b2a40062297aaecc77c65ecd359c8ba8b6b"], ["sqlite3", "3.55.0,1", "All/Hashed/sqlite3-3.55.0,1~2$6hz6oeiz.pkg", "b594d9fbc5afc4b7ce9a373b61ffd43645b2b069f14a7ec699315ffa80b67814"], ["uvwasi", "0.0.23", "All/Hashed/uvwasi-0.0.23~2$bz1h9rut.pkg", "4a183f82e820e11ff8c4dd1cec30ef71fe073ef76318fcc8dc393c1f70de98dd"], ["zstd", "1.6.0_1", "All/Hashed/zstd-1.6.0_1~2$7ixxkd4o.pkg", "18d1c10d499d3333163ec3dd320e01caa09d0127b7351ab6611b59a702a151a1"]],
-	},
+	"freebsd-x64": { abi: "FreeBSD:15:amd64", packages: FREEBSD_PKG_RUNTIME_PACKAGES },
+	"freebsd-arm64": { abi: "FreeBSD:15:aarch64", packages: FREEBSD_PKG_RUNTIME_PACKAGES },
 });
 
-async function download(url, sha256, dest) {
-	if (existsSync(dest)) {
-		const actual = createHash("sha256").update(readFileSync(dest)).digest("hex");
-		if (actual === sha256) return;
-	}
+async function download(url, dest) {
 	const response = await fetch(url, { redirect: "follow" });
 	if (!response.ok) throw new Error(`Failed to download ${url}: HTTP ${response.status}`);
-	const bytes = Buffer.from(await response.arrayBuffer());
-	const actual = createHash("sha256").update(bytes).digest("hex");
-	if (actual !== sha256) throw new Error(`SHA-256 mismatch for ${url}: expected ${sha256}, got ${actual}`);
-	const { writeFileSync } = await import("node:fs");
-	writeFileSync(dest, bytes);
+	writeFileSync(dest, Buffer.from(await response.arrayBuffer()));
+}
+
+/** Resolve package names to the versions and repository paths currently published for `abi`. */
+export async function resolveFreebsdPackages(abi, names, workDir) {
+	const url = `${PKG_BASE}/${abi}/latest/packagesite.pkg`;
+	const archive = join(workDir, "packagesite.pkg");
+	await download(url, archive);
+	const extracted = join(workDir, "packagesite");
+	mkdirSync(extracted, { recursive: true });
+	execFileSync("tar", ["--zstd", "-xf", archive, "-C", extracted], { stdio: ["ignore", "inherit", "ignore"] });
+	const byName = new Map();
+	for (const line of readFileSync(join(extracted, "packagesite.yaml"), "utf8").split("\n")) {
+		if (!line) continue;
+		const pkg = JSON.parse(line);
+		if (byName.has(pkg.name)) throw new Error(`Duplicate FreeBSD package ${pkg.name} in ${abi} packagesite`);
+		byName.set(pkg.name, pkg);
+	}
+	return names.map((name) => {
+		const pkg = byName.get(name);
+		if (!pkg) throw new Error(`FreeBSD package ${name} is not in ${abi} packagesite`);
+		const repopath = pkg.repopath ?? pkg.path;
+		if (
+			typeof repopath !== "string" ||
+			!repopath.startsWith("All/") ||
+			repopath.includes("..") ||
+			typeof pkg.version !== "string"
+		) {
+			throw new Error(`Unexpected packagesite entry for ${name} in ${abi}`);
+		}
+		return { name, version: pkg.version, repopath };
+	});
 }
 
 function isElf(path) {
@@ -158,9 +200,11 @@ export async function assembleFreebsdRuntime(targetId, runtimeDir, cacheDir) {
 	const work = mkdtempSync(join(tmpdir(), `pi-freebsd-pkg-${targetId}-`));
 	try {
 		const roots = {};
-		for (const [name, , repopath, sha256] of spec.packages) {
-			const file = join(cache, `${name}.pkg`);
-			await download(`${PKG_BASE}/${spec.abi}/latest/${repopath}`, sha256, file);
+		const resolved = await resolveFreebsdPackages(spec.abi, spec.packages, work);
+		for (const { name, repopath } of resolved) {
+			// Cache by the published file name so a rebuilt package is never served from an older download.
+			const file = join(cache, basename(repopath));
+			if (!existsSync(file)) await download(`${PKG_BASE}/${spec.abi}/latest/${repopath}`, file);
 			const ex = join(work, name);
 			mkdirSync(ex, { recursive: true });
 			execFileSync("tar", ["--zstd", "-xf", file, "-C", ex], { stdio: ["ignore", "inherit", "ignore"] });
@@ -216,7 +260,8 @@ export async function assembleFreebsdRuntime(targetId, runtimeDir, cacheDir) {
 			[join(roots["npm-node26"], "usr/local/lib/node_modules/npm"), join(runtimeDir, "lib/node_modules/npm")],
 			[join(roots.corepack, "usr/local/lib/node_modules/corepack"), join(runtimeDir, "lib/node_modules/corepack")],
 		]);
-		return { nodeVersion: spec.nodeVersion, libraries: [...bundled.keys()].sort() };
+		const nodeVersion = resolved.find((pkg) => pkg.name === "node26").version;
+		return { nodeVersion, libraries: [...bundled.keys()].sort() };
 	} finally {
 		rmSync(work, { recursive: true, force: true });
 	}
