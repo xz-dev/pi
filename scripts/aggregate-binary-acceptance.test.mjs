@@ -342,6 +342,70 @@ for (const [label, mutate] of [
 });
 
 
+function makeNodeDistributionWindowsOwner(owner) {
+	owner.nodeDistribution = true;
+	owner.artifactBunVersion = null;
+	for (const row of owner.rows) row.pi.bun = null;
+	owner.windowsRuntimeGate.runtimes[1].artifactBunVersion = null;
+}
+
+test("aggregator accepts Windows Node-distribution owner gate without embedded Bun", ownerGate, () => {
+	const value = fixture();
+	try {
+		const target = BUN_TARGETS.find(({ os }) => os === "windows");
+		const path = join(value.records, `${target.id}.json`);
+		const changed = JSON.parse(readFileSync(path, "utf8"));
+		makeNodeDistributionWindowsOwner(changed.ownerLifecycle);
+		writeFileSync(path, JSON.stringify(changed));
+		const result = runAggregator(value);
+		assert.equal(result.status, 0, result.stderr);
+	} finally { rmSync(value.root, { recursive: true, force: true }); }
+});
+
+for (const [label, mutate, expected] of [
+	["Bun record with null artifactBunVersion", (owner) => {
+		delete owner.nodeDistribution;
+		owner.artifactBunVersion = null;
+	}, /owner lifecycle artifact Bun version|Windows owner runtime gate: Bun version mismatch/],
+	["explicit non-Node record with null artifactBunVersion", (owner) => {
+		owner.nodeDistribution = false;
+		owner.artifactBunVersion = null;
+	}, /owner lifecycle artifact Bun version|Windows owner runtime gate: Bun version mismatch/],
+	["string nodeDistribution truthy value with null artifactBunVersion", (owner) => {
+		makeNodeDistributionWindowsOwner(owner);
+		owner.nodeDistribution = "true";
+	}, /owner lifecycle artifact Bun version|Windows owner runtime gate: Bun version mismatch/],
+	["Node record claiming embedded Bun in ownerLifecycle", (owner) => {
+		makeNodeDistributionWindowsOwner(owner);
+		owner.artifactBunVersion = "1.3.14";
+	}, /owner lifecycle Node distribution rows|Node distribution Bun evidence invalid/],
+	["Node record claiming embedded Bun in windowsRuntimeGate", (owner) => {
+		makeNodeDistributionWindowsOwner(owner);
+		owner.windowsRuntimeGate.runtimes[1].artifactBunVersion = "1.3.14";
+	}, /Windows owner runtime gate: Node distribution Bun evidence invalid/],
+	["Node record claiming embedded Bun in owner row", (owner) => {
+		makeNodeDistributionWindowsOwner(owner);
+		owner.rows[0].pi.bun = "1.3.14";
+	}, /owner lifecycle Node distribution rows/],
+	["Node record missing runner Bun match", (owner) => {
+		makeNodeDistributionWindowsOwner(owner);
+		owner.windowsRuntimeGate.runtimes[1].match = false;
+	}, /Windows owner runtime gate: Node distribution Bun evidence invalid/],
+]) test(`aggregator rejects ${label}`, ownerGate, () => {
+	const value = fixture();
+	try {
+		const target = BUN_TARGETS.find(({ os }) => os === "windows");
+		const path = join(value.records, `${target.id}.json`);
+		const changed = JSON.parse(readFileSync(path, "utf8"));
+		mutate(changed.ownerLifecycle);
+		writeFileSync(path, JSON.stringify(changed));
+		const result = runAggregator(value);
+		assert.notEqual(result.status, 0);
+		assert.match(result.stderr, expected);
+		assert.ok(!existsSync(value.output));
+	} finally { rmSync(value.root, { recursive: true, force: true }); }
+});
+
 test("cross-packaged darwin records must be honest not_run records with passed structural checks", () => {
 	const cases = [
 		["claims passed", (r) => { r.status = "passed"; }, /must be recorded as not_run/],

@@ -52,7 +52,7 @@ for (const id of BUN_TARGET_IDS) {
 	const features = String(record.runner.cpuFeatures ?? "").toLowerCase().replaceAll(".", "_");
 	for (const feature of descriptor.requiredCpuFeatures) if (!features.includes(feature)) throw new Error(`${id} CPU lacks required ${feature}`);
 	if (PROCESS_OWNER_ENABLED) assertOwnerLifecycle(record.ownerLifecycle, descriptor.os);
-	if (PROCESS_OWNER_ENABLED && descriptor.os === "windows") assertWindowsOwnerGate(record.ownerLifecycle.windowsRuntimeGate, id, record.asset.sha256, record.ownerLifecycle.identity, record.ownerLifecycle.artifactBunVersion);
+	if (PROCESS_OWNER_ENABLED && descriptor.os === "windows") assertWindowsOwnerGate(record.ownerLifecycle.windowsRuntimeGate, id, record.asset.sha256, record.ownerLifecycle.identity, record.ownerLifecycle.artifactBunVersion, { nodeDistribution: record.ownerLifecycle.nodeDistribution === true });
 	const commands = record.commands ?? [];
 	if (JSON.stringify(commands.map(({ name }) => name)) !== JSON.stringify(descriptor.requiredCommands)) throw new Error(`${id} command inventory does not match authoritative descriptor`);
 	for (const command of commands) if (command.status !== 0 || !Number.isSafeInteger(command.elapsedMs) || command.elapsedMs < 0) throw new Error(`${id} invalid command evidence: ${command.name}`);
