@@ -232,6 +232,7 @@ PATCH_ORDER=(
 	tui-native-o3
 	explicit-background-tool-mode
 	align-ws-pin
+	shared-transport-subpaths
 )
 
 # Dependent chains: the descendant patch must keep the predecessor patch tip
@@ -261,6 +262,7 @@ CHAIN_EDGES=(
 	responses-websocket-transport:request-compression
 	request-compression:shared-transport
 	request-compression:align-ws-pin
+	shared-transport:shared-transport-subpaths
 	request-compression:responses-background-replay
 	responses-background-replay:ws-retry-jitter
 	slash-command-argument-completion:tab-completion-menu
