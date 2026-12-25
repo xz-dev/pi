@@ -73,6 +73,12 @@ For ordinary calls the default foreground wait is 600 seconds; waiting this long
 
 CLI tool options override this setting for one invocation. `--tools` with only `+name` and `-name` entries changes the resolved `defaultTools` selection instead, for example `pi --tools +codemode`. On `/reload`, these entries apply to the reloaded setting too, so a tool removed with `-name` stays removed. See [Command Line](cli.md#tools).
 
+## Extension Node toolchain
+
+| Setting | Type | Default | Description |
+|---|---|---|---|
+| `extensionNodeToolchain` | `"auto" \| "bundled" \| "system" \| "off"` | `"auto"` | How the bundled Node.js distribution exposes its private `node` runtime directory to extension and MCP subprocesses. `auto` (the default) and `bundled` prepend the private runtime directory and set `NODE_OPTIONS=--no-global-search-paths`. `system` appends it so an existing `node` on `PATH` wins. `off` injects nothing and strips the private runtime entry. `PI_EXTENSION_NODE_TOOLCHAIN` accepts the same four values and overrides this for one process. Choose it from the list in `/settings`; it is not free text. |
+
 ## Sessions and context
 
 | Setting | Type | Default | Description |

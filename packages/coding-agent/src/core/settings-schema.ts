@@ -585,6 +585,20 @@ export const SettingsSchema = Type.Object(
 				default: SETTINGS_DEFAULTS.fullscreenWheelScrollLines,
 			}),
 		),
+		extensionNodeFallbackExclude: Type.Optional(
+			Type.Array(Type.String(), {
+				description:
+					'Sources excluded from the bundled private Node.js toolchain for bare node subprocesses. "*" disables all fallback; package identities use npm:<name>, git:<host>/<path>, or local:<path>; "mcp:<server>" and "mcp:*" exclude MCP servers.',
+				default: SETTINGS_DEFAULTS.extensionNodeFallbackExclude,
+			}),
+		),
+		extensionNodeToolchain: Type.Optional(
+			Type.Union([Type.Literal("auto"), Type.Literal("bundled"), Type.Literal("system"), Type.Literal("off")], {
+				description:
+					'How the bundled Node.js distribution exposes its private node runtime to extensions. "auto" and "bundled" prepend the private runtime and set NODE_OPTIONS=--no-global-search-paths. "system" appends it so an existing node on PATH wins. "off" injects nothing. PI_EXTENSION_NODE_TOOLCHAIN accepts the same four values and overrides this for one process.',
+				default: SETTINGS_DEFAULTS.extensionNodeToolchain,
+			}),
+		),
 		queueMode: Type.Optional(
 			Type.Union([Type.Literal("all"), Type.Literal("one-at-a-time")], {
 				description: "Legacy setting migrated to steeringMode.",
