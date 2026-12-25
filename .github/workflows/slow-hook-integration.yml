@@ -24,7 +24,8 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y tmux
+          sudo apt-get install -y --no-install-recommends tmux fd-find ripgrep
+          sudo ln -sf "$(which fdfind)" /usr/local/bin/fd
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
@@ -36,4 +37,4 @@ jobs:
         run: npm run build:offline
 
       - name: Run slow-hook TUI regressions
-        run: npm test --workspace=@earendil-works/pi-coding-agent -- test/suite/regressions/9999-slow-hook-tui-tmux.test.ts
+        run: npx --workspace=@earendil-works/pi-coding-agent vitest --run test/suite/regressions/9999-slow-hook-tui-tmux.test.ts

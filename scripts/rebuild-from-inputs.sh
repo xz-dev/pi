@@ -231,6 +231,7 @@ PATCH_ORDER=(
 	concurrent-session-branches
 	tui-native-o3
 	explicit-background-tool-mode
+	align-ws-pin
 )
 
 # Dependent chains: the descendant patch must keep the predecessor patch tip
@@ -259,6 +260,7 @@ CHAIN_EDGES=(
 	codex-websocket-recovery:responses-websocket-transport
 	responses-websocket-transport:request-compression
 	request-compression:shared-transport
+	request-compression:align-ws-pin
 	request-compression:responses-background-replay
 	responses-background-replay:ws-retry-jitter
 	slash-command-argument-completion:tab-completion-menu
