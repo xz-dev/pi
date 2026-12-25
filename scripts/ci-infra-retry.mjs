@@ -126,7 +126,10 @@ export function classifyJob({ job, annotations = [], log = "" }) {
 	// Look for infrastructure signals in the platform's own messages and in the tail of the failing step.
 	const tail = step.slice(-80).join("\n");
 	const lost = matchAny(RUNNER_LOST, notes) ?? matchAny(RUNNER_LOST, tail);
-	const veto = log ? matchAny(REAL_FAILURE, stepText) : undefined;
+	// Node reports network-level fetch failures as "TypeError: fetch failed". That is not a code
+	// TypeError, so it does not veto a retry when the same step also shows a network error code.
+	const vetoText = matchAny(NETWORK, stepText) ? stepText.replace(/\bTypeError: fetch failed\b/g, "fetch failed") : stepText;
+	const veto = log ? matchAny(REAL_FAILURE, vetoText) : undefined;
 	if (veto) return { kind: "real", retry: false, reason: `test or build failure (${veto})` };
 	if (lost) return { kind: "runner-lost", retry: true, reason: `runner lost (${lost})` };
 	const net = matchAny(NETWORK, notes) ?? matchAny(NETWORK, tail);
