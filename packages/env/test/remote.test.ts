@@ -9,6 +9,8 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { Connection, nodePlatform } from "../src/connection.ts";
 import { RemoteExecutionEnv } from "../src/remote-env.ts";
 import { daemon, expectedDaemonPlatform } from "./daemon.ts";
+// Separate import: keeps this patch mergeable where upstream edited the vitest import above.
+import { beforeAll } from "vitest";
 
 const context = BACKGROUND_CONTEXT;
 const connections: Connection[] = [];
