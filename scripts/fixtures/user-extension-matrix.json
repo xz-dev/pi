@@ -1,0 +1,65 @@
+{
+	"skipped": [
+		{
+			"source": "/home/xz/.hindsight/coding-agents/dist/pi.js",
+			"reason": "local-only path on one machine; not installed in this matrix"
+		},
+		{
+			"source": "/home/xz/.local/share/opencode-console/cli/pi-extension.js",
+			"reason": "local-only path on one machine; not installed in this matrix"
+		}
+	],
+	"disabledExtensions": ["extensions/herdr-agent-state.ts", "builtin:mcp"],
+	"skillOverrides": {
+		"grill-with-docs": { "disableModelInvocation": false, "package": "git:github.com/mattpocock/skills" },
+		"i-read-the-code": { "disableModelInvocation": true, "package": "git:github.com/xz-dev/i-read-the-code-skill" }
+	},
+	"packages": [
+		{ "source": "git:github.com/xz-dev/thunderbird-remote-debug-skill" },
+		{ "source": "git:github.com/mattpocock/skills" },
+		{ "source": "npm:context-mode" },
+		{ "source": "git:github.com/xz-dev/conventional-commits-skill" },
+		{ "source": "git:github.com/xz-dev/bdd-skill" },
+		{ "source": "git:github.com/xz-dev/i-read-the-code-skill" },
+		{ "source": "npm:pi-mcp-adapter" },
+		{ "source": "git:github.com/xz-dev/pi-continuity" },
+		{ "source": "git:github.com/xz-dev/downstream-fork-maintain-skill" },
+		{ "source": "git:github.com/xz-dev/acceptance-test-driven-development-skill" },
+		{ "source": "git:github.com/xz-dev/pi-notify" },
+		{ "source": "git:github.com/xz-dev/pi-retry" },
+		{ "source": "git:github.com/xz-dev/pi-continue-watchdog" },
+		{ "source": "git:github.com/xz-dev/pi-reflect-watchdog" },
+		{ "source": "git:github.com/championswimmer/pi-cache-graph" },
+		{ "source": "npm:pi-cache-optimizer" },
+		{ "source": "git:github.com/xz-dev/pi-double-confirm-interrupt" },
+		{ "source": "git:github.com/DietrichGebert/ponytail" },
+		{ "source": "git:github.com/nicobailon/pi-subagents" },
+		{ "source": "git:github.com/nicobailon/pi-intercom" },
+		{ "source": "git:github.com/xz-dev/pi-abort-command" },
+		{ "source": "git:github.com/xz-dev/openai-api-pi-extension" },
+		{ "source": "git:github.com/leanprover/skills" },
+		{ "source": "npm:pi-web-access" },
+		{ "source": "git:github.com/xz-dev/SuperAgents-skill" },
+		{ "source": "git:github.com/xz-dev/pi-herdr-extension" },
+		{ "source": "git:github.com/xz-dev/pi-llm-as-jev" },
+		{ "source": "git:github.com/xz-dev/pi-hermes-skill-memory" },
+		{ "source": "npm:@nicknisi/pi-session-name" },
+		{ "source": "git:github.com/xz-dev/pi-end-conversation" },
+		{ "source": "git:github.com/microsoft/TokenEconomizer" },
+		{ "source": "git:github.com/xz-dev/pi-audit-todo" },
+		{ "source": "git:github.com/xz-dev/pi-audit-ask" },
+		{ "source": "npm:@caveman-ai/pi" },
+		{
+			"source": "npm:pi-fabric",
+			"note": "Canonical Pi package is npm:pi-fabric from fabric-runtime/pi-fabric. The node-fallback end-to-end test pins 0.149.4; this matrix installs the current registry release."
+		},
+		{
+			"source": "npm:@plannotator/pi-extension",
+			"note": "The Pi extension. Not the backnotprop/plannotator monorepo and not its OpenCode plugin."
+		},
+		{
+			"source": "npm:@cortexkit/pi-magic-context",
+			"note": "The Pi/OMP extension. Not the CLI @cortexkit/magic-context and not the OpenCode plugin."
+		}
+	]
+}
