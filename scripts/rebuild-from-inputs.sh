@@ -230,6 +230,7 @@ PATCH_ORDER=(
 	p4-mac-xcode-26
 	extension-prebundle
 	concurrent-session-branches
+	tui-native-o3
 )
 
 # Dependent chains: the descendant patch must keep the predecessor patch tip
