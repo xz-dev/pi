@@ -117,7 +117,12 @@ try {
 	stagedExecutable = executable;
 	const isolatedTmp = join(work, "tmpdir");
 	mkdirSync(isolatedTmp, { recursive: true });
-	const env = { ...process.env, NODE_ENV: "production", PI_OFFLINE: "1", PI_CODING_AGENT_DIR: join(work, "isolated-agent"), HOME: join(work, "home"), USERPROFILE: join(work, "home"), TMPDIR: isolatedTmp, TEMP: isolatedTmp, TMP: isolatedTmp, TERM: "xterm-256color", PI_XZ_TUI_TIMEOUT_MS: String(SMOKE_LIMITS.interactiveMs) };
+	const env = { ...process.env, NODE_ENV: "production", PI_OFFLINE: "1", PI_CODING_AGENT_DIR: join(work, "isolated-agent"), HOME: join(work, "home"), USERPROFILE: join(work, "home"),
+	// The Windows launcher resolves its node-distribution cache from LOCALAPPDATA before USERPROFILE,
+	// so isolate it under the same profile; otherwise extraction lands in the runner's real profile
+	// and the resource-materialization check below looks in an empty isolated tree.
+	...(target.os === "windows" ? { LOCALAPPDATA: join(work, "home", "AppData", "Local"), APPDATA: join(work, "home", "AppData", "Roaming") } : {}),
+	TMPDIR: isolatedTmp, TEMP: isolatedTmp, TMP: isolatedTmp, TERM: "xterm-256color", PI_XZ_TUI_TIMEOUT_MS: String(SMOKE_LIMITS.interactiveMs) };
 	mkdirSync(env.PI_CODING_AGENT_DIR, { recursive: true });
 	// Start as a returning user: the first-run Radius splash owns every key, so it would swallow the ctrl-v paste
 	// probe that materializes the embedded native helper tree this smoke asserts on.
