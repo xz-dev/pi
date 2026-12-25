@@ -52,6 +52,17 @@ test("command kill timeout is a hang guard separate from the measured performanc
 	assert.match(smokeScript, /failed after \$\{elapsedMs\}ms/);
 });
 
+test("Windows binary smoke isolates LOCALAPPDATA under the isolated profile", () => {
+	// native/node-launcher cache_root() prefers LOCALAPPDATA over USERPROFILE on Windows. Leaving the
+	// runner's LOCALAPPDATA in place extracted the app outside the isolated home, so the
+	// resource-materialization check fell back to the Bun tmpdir cache (pi-resources--1) and failed.
+	const envLine = smokeScript.match(/const env = \{ \.\.\.process\.env[\s\S]*?PI_XZ_TUI_TIMEOUT_MS[^;]*;/)?.[0] ?? "";
+	assert.match(envLine, /target\.os === "windows"[\s\S]*LOCALAPPDATA: join\(work, "home", "AppData", "Local"\)/);
+	const launcher = readFileSync(join(import.meta.dirname, "..", "native", "node-launcher", "src", "main.rs"), "utf8");
+	assert.match(launcher, /env::var_os\("LOCALAPPDATA"\)/);
+	assert.match(smokeScript, /join\(env\.USERPROFILE, "AppData", "Local", "pi", "node-distribution"\)/);
+});
+
 test("single-executable smoke stages the raw asset as the public entrypoint", () => {
 	assert.match(smokeScript, /copyFileSync\(asset, executable\)/);
 	assert.match(smokeScript, /pi-resources-\$\{userInfo\(\)\.uid\}/);
