@@ -45,7 +45,7 @@ build() {
         -std=c11 \
         -Wall \
         -Wextra \
-        -Oz \
+        -O3 \
         -flto \
         -fvisibility=hidden \
         "--target=$target" \
