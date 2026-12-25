@@ -34,8 +34,8 @@ import {
 	type ManagedExecutionNotification,
 	type PrepareNextTurnContext,
 	runToolCall,
-	startLongTurnToolCall,
 	type StreamFn,
+	startLongTurnToolCall,
 	type ThinkingLevel,
 } from "@earendil-works/pi-agent-core";
 import { contentText, getCurrentSystemMessage, getCurrentTools, retryDelayMs } from "@earendil-works/pi-ai";
@@ -937,16 +937,11 @@ export class AgentSession {
 	private _isBackgroundToolAllowed(toolName: string): boolean {
 		if (MANAGEMENT_TOOL_NAMES.has(toolName)) return false;
 		const policy = this.settingsManager.getBackgroundToolPolicy();
-		const restricted = policy.kind !== "denylist" || policy.names.length > 0;
+		if (policy.kind === "disabled") return false;
+		const restricted = policy.allowlistMode || policy.disabledNames.length > 0;
 		if (restricted && this._isKnownOpaqueMcpGateway(toolName)) return false;
-		switch (policy.kind) {
-			case "allowlist":
-				return this._isBuiltinShell(toolName) || Object.hasOwn(policy.rules, toolName);
-			case "denylist":
-				return !policy.names.includes(toolName);
-			case "disabled":
-				return false;
-		}
+		if (policy.disabledNames.includes(toolName)) return false;
+		return policy.allowlistMode ? this._isBuiltinShell(toolName) : true;
 	}
 
 	/** Automatic-detach rule for a tool exposed to the current model, or undefined when foreground-only. */
@@ -954,8 +949,12 @@ export class AgentSession {
 		if (!this.agent.state.tools.some((tool) => tool.name === toolName)) return undefined;
 		if (!this._isBackgroundToolAllowed(toolName)) return undefined;
 		const policy = this.settingsManager.getBackgroundToolPolicy();
-		const configured = policy.kind === "allowlist" ? policy.rules[toolName] : undefined;
-		if (this._isBuiltinShell(toolName) && configured === undefined) {
+		if (policy.kind === "disabled") return undefined;
+		const configured = Object.hasOwn(policy.rules, toolName) ? policy.rules[toolName] : undefined;
+		if (configured !== undefined) {
+			return { ...configured };
+		}
+		if (this._isBuiltinShell(toolName)) {
 			return {
 				detachAfterSeconds: 600,
 				shouldDetach: (argumentsValue) => {
@@ -964,7 +963,7 @@ export class AgentSession {
 				},
 			};
 		}
-		return configured ? { ...configured } : {};
+		return {};
 	}
 
 	private _isBuiltinShell(toolName: string): boolean {
@@ -982,7 +981,8 @@ export class AgentSession {
 			sourceInfo.source === PI_MCP_ADAPTER_SOURCE ||
 			sourceInfo.source === "npm:pi-mcp-adapter" ||
 			sourceInfo.source.startsWith("npm:pi-mcp-adapter@")
-		) return true;
+		)
+			return true;
 		const path = sourceInfo.path.replaceAll("\\", "/");
 		return path.includes(PI_MCP_ADAPTER_PATH_PART) || path.includes("/node_modules/pi-mcp-adapter/");
 	}
@@ -1230,7 +1230,10 @@ export class AgentSession {
 					if (!assistantMessage) {
 						return Promise.resolve({
 							toolCall,
-							result: { content: [{ type: "text", text: "No assistant message issued this call" }], details: {} },
+							result: {
+								content: [{ type: "text", text: "No assistant message issued this call" }],
+								details: {},
+							},
 							isError: true,
 						});
 					}
@@ -3298,7 +3301,9 @@ export class AgentSession {
 		// Reserve the context through async input hooks and auth checks so tree navigation cannot
 		// start meanwhile (#9154).
 		this._promptPreflightCount++;
-		let prepared: { text: string; images: ImageContent[] | undefined; origin: MessageOrigin; rawInputText?: string } | undefined;
+		let prepared:
+			| { text: string; images: ImageContent[] | undefined; origin: MessageOrigin; rawInputText?: string }
+			| undefined;
 		try {
 			prepared = await this._preparePrompt(text, options);
 			if (!prepared) return;
@@ -3333,7 +3338,9 @@ export class AgentSession {
 	private async _preparePrompt(
 		text: string,
 		options?: PromptOptions,
-	): Promise<{ text: string; images: ImageContent[] | undefined; origin: MessageOrigin; rawInputText?: string } | undefined> {
+	): Promise<
+		{ text: string; images: ImageContent[] | undefined; origin: MessageOrigin; rawInputText?: string } | undefined
+	> {
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
 		const preflightResult = options?.preflightResult;
 		const origin = options?.origin ?? inputOrigin(options?.source);
