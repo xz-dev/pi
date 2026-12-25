@@ -6,10 +6,11 @@ import { performance } from "node:perf_hooks";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { getOrThrow, type ShellOutputInfo } from "@earendil-works/pi-durable/env";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { beforeAll } from "vitest";
 import { Connection, nodePlatform } from "../src/connection.ts";
 import { RemoteExecutionEnv } from "../src/remote-env.ts";
 import { daemon, expectedDaemonPlatform } from "./daemon.ts";
+// Separate import: keeps this patch mergeable where upstream edited the vitest import above.
+import { beforeAll } from "vitest";
 
 const context = BACKGROUND_CONTEXT;
 const connections: Connection[] = [];
