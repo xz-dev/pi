@@ -58,21 +58,21 @@ const zig = process.env.ZIG ?? "zig";
 if (darwinCross) {
 	const triple = `${targetArch() === "arm64" ? "aarch64" : "x86_64"}-macos.13.5`;
 	// Fixed install name: the linker's default records the output path, which leaks the build temp directory.
-	run(zig, ["cc", "-target", triple, "-dynamiclib", "-undefined", "dynamic_lookup", "-O2", "-fno-sanitize=undefined", "-install_name", "@rpath/session-lock.node", "-I", include, "-o", out, source]);
+	run(zig, ["cc", "-target", triple, "-dynamiclib", "-undefined", "dynamic_lookup", "-O3", "-fno-sanitize=undefined", "-install_name", "@rpath/session-lock.node", "-I", include, "-o", out, source]);
 } else if (freebsd && process.platform === "linux") {
 	const triple = targetArch() === "arm64" ? "aarch64-freebsd" : "x86_64-freebsd";
-	run(zig, ["cc", "-target", triple, "-shared", "-fPIC", "-I", include, "-o", out, source]);
+	run(zig, ["cc", "-target", triple, "-shared", "-fPIC", "-O3", "-fno-sanitize=undefined", "-I", include, "-o", out, source]);
 } else if (musl) {
 	const triple = targetArch() === "arm64" ? "aarch64-linux-musl" : "x86_64-linux-musl";
-	run(zig, ["cc", "-target", triple, "-shared", "-fPIC", "-I", include, "-o", out, source]);
+	run(zig, ["cc", "-target", triple, "-shared", "-fPIC", "-O3", "-fno-sanitize=undefined", "-I", include, "-o", out, source]);
 } else if (process.platform === "win32") {
 	// Explicit target avoids zig's default -mcpu=native (which emits host-only AVX-512/AVX2 instructions on CI build runners).
 	const triple = `${targetArch() === "arm64" ? "aarch64" : "x86_64"}-windows-gnu`;
-	run(zig, ["cc", "-target", triple, "-shared", "-O2", "-fno-sanitize=undefined", "-I", include, "-o", out, source, "-luserenv"]);
+	run(zig, ["cc", "-target", triple, "-shared", "-O3", "-fno-sanitize=undefined", "-I", include, "-o", out, source, "-luserenv"]);
 } else if (process.platform === "darwin") {
-	run("cc", ["-dynamiclib", "-undefined", "dynamic_lookup", "-I", include, "-o", out, source]);
+	run("cc", ["-dynamiclib", "-undefined", "dynamic_lookup", "-O3", "-I", include, "-o", out, source]);
 } else {
-	run("cc", ["-shared", "-fPIC", "-I", include, "-o", out, source]);
+	run("cc", ["-shared", "-fPIC", "-O3", "-I", include, "-o", out, source]);
 }
 
 if (!darwinCross && (process.platform === "linux" || process.platform === "freebsd")) {
