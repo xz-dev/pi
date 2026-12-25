@@ -60,6 +60,27 @@ test("network, registry and toolchain download errors are retryable only in the 
 	assert.equal(classify("failure", { log: early }).retry, false, "a recovered warning far above the failure is not the cause");
 });
 
+test("a Node fetch failure caused by ETIMEDOUT or EHOSTUNREACH is a network failure, other TypeErrors are not", () => {
+	const fetchFailed = errorLog(
+		"TypeError: fetch failed",
+		"    at async download (file:///home/runner/work/pi/pi/scripts/lib/freebsd-pkg-runtime.mjs:62:19) {",
+		"  [cause]: AggregateError [ETIMEDOUT]: ",
+		"    code: 'ETIMEDOUT',",
+		"      Error: connect ETIMEDOUT 163.237.194.42:443",
+		"      Error: connect EHOSTUNREACH 2001:4978:1000:1395::50:2:443 - Local (:::0)",
+	);
+	const result = classify("failure", { log: fetchFailed });
+	assert.equal(result.kind, "network", result.reason);
+	assert.equal(result.retry, true);
+	// Without a network code, "fetch failed" alone is not proof of an infrastructure failure.
+	assert.equal(classify("failure", { log: errorLog("TypeError: fetch failed") }).retry, false);
+	// A genuine TypeError in the code under test still vetoes, even next to a network error.
+	const realTypeError = classify("failure", { log: errorLog("connect ETIMEDOUT 10.0.0.1:443", "TypeError: fetch failed", "TypeError: x.map is not a function") });
+	assert.equal(realTypeError.kind, "real");
+	assert.equal(classify("failure", { log: errorLog("TypeError: Cannot read properties of undefined", "code: 'ETIMEDOUT'") }).kind, "real");
+	assert.equal(classify("failure", { log: errorLog("TypeError: fetch failed", "code: 'ETIMEDOUT'", "AssertionError: expected 1 to be 2") }).kind, "real");
+});
+
 test("real test, assertion and compile failures veto a retry even when a network error is in the log", () => {
 	assert.equal(classify("failure", { log: fixture("vitest-assertion-failure.txt") }).kind, "real");
 	assert.equal(classify("failure", { log: fixture("windows-env-watch-eperm.txt") }).kind, "real");
