@@ -98,7 +98,7 @@
 		"minimatch": "11.0.3",
 		"openai": "7.59.0",
 		"partial-json": "0.1.7",
-		"ws": "8.21.0"
+		"ws": "8.23.2"
 	},
 	"keywords": [
 		"ai",
