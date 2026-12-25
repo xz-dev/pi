@@ -185,10 +185,10 @@ Run an allowed tool concurrently without leaving the Pi session. `long_turn` ret
 
 The model-visible description says to use `long_turn` only when the target is allowed to run in the background, the call must be asynchronous, and it is expected to take more than one minute. Otherwise call the original tool. That is a choice hint, not a minimum runtime or a lease check. A call of about 60 seconds, or a longer call the model should wait on, stays direct.
 
-The same settings decide automatic backgrounding and explicit `long_turn`. Unset is the same as `disabledBackgroundToolCalls: []`. An explicit empty `backgroundToolCalls` object allows only the built-in shell names. Setting both lists is a configuration error. A background gateway cannot run a foreground-only child, and a child already running in the foreground is not moved to the background when an outer call later crosses the threshold.
+The same settings decide automatic backgrounding and explicit `long_turn`. Only `backgroundToolAllowlistMode: true` selects allowlist mode (built-in `bash` and `powershell` minus `disabledBackgroundToolCalls`); omitted and `false` select denylist mode. `disabledBackgroundToolCalls` excludes exact registered tool names in both modes, and `backgroundToolCalls` only sets per-tool `detachAfterSeconds` timing overrides (keys never grant or revoke eligibility, and both fields may coexist without conflict). Layers merge before defaulting an absent switch to `false`, and invalid or unreadable settings stay fail-closed. A background gateway cannot run a foreground-only child, and a child already running in the foreground is not moved to the background when an outer call later crosses the threshold.
 
 - Details: [Manage long-running tool calls](../packages/coding-agent/docs/usage.md#manage-long-running-tool-calls), [spec](../openspec/specs/long-turn-runner/spec.md)
-- Patch branch: [`patch/long-turn-runner`](https://github.com/xz-dev/pi/tree/patch/long-turn-runner)
+- Patch branches: [`patch/long-turn-runner`](https://github.com/xz-dev/pi/tree/patch/long-turn-runner), [`patch/explicit-background-tool-mode`](https://github.com/xz-dev/pi/tree/patch/explicit-background-tool-mode)
 
 ### Session activity for extensions
 
