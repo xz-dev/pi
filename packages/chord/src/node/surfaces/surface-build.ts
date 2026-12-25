@@ -1,5 +1,5 @@
 // A client surface's build (owner decision "A" on startup cost): its base bundle and its kind's first published set,
-// made off the server's start: the kit starts it right after the server listens, and every request for the page or a
+// made off the server's start: an app starts it once the server listens, and every request for the page or a
 // surface file waits for it (and starts it when nothing did). A base that does not build fails only what needs it:
 // those requests answer 503, the server runs on. Built from the real files at every start; a change of a file it read
 // asks for a restart (decision "A base change answers restart needed": the app records `inputs` with
@@ -10,8 +10,10 @@ import type { FollowAttach, FollowObserver } from "../../host/index.ts";
 import type { ScriptSet, ScriptsState } from "../../surfaces/index.ts";
 import type { HttpResponse } from "../http/index.ts";
 import type { BaseInputs, Built, Plugins, RolloutStep } from "../plugins/index.ts";
-import { type BaseBundle, type BasePlatform, type BaseResolution, buildBase } from "./bundle.ts";
+import type { BuildMemo } from "./build-memo.ts";
+import { type BaseBundle, type BasePlatform, type BaseResolution, buildBase, processConditions } from "./bundle.ts";
 import { PublishedScripts } from "./published.ts";
+import type { PagePosition } from "./script-positions.ts";
 import { served } from "./served.ts";
 
 /** How a surface's build ended: built (its base bundle's hash and inputs), or failed (esbuild's failure). */
@@ -25,6 +27,8 @@ export type SurfaceBuildOptions = {
 	readonly entry: string;
 	readonly resolution: BaseResolution;
 	readonly plugins: Plugins;
+	/** Base bundles kept across the process's surfaces (a test harness's); without one, the surface builds its own. */
+	readonly memo?: BuildMemo;
 };
 
 /** A built surface's parts, or why there are none. */
@@ -69,17 +73,28 @@ export class SurfaceBuild {
 		return publicOutcome(await this.#ready());
 	}
 
-	/** The response for a file of the built surface (its base bundle's, a published set's), 503 when the build failed. */
-	async file(path: string): Promise<HttpResponse> {
+	/**
+	 * The response for a file of the built surface (its base bundle's, a published set's), encoded as `accepts` (the
+	 * request's `Accept-Encoding`) allows; 503 when the build failed.
+	 */
+	async file(path: string, accepts: string | null): Promise<HttpResponse> {
 		const outcome = await this.#ready();
 		if (outcome.kind === "failed") return { kind: "error", status: 503 };
-		return served(outcome.base.files.get(path) ?? outcome.published.file(path));
+		return served(outcome.base.files.get(path) ?? outcome.published.file(path), accepts);
 	}
 
 	/** The built parts for a request (the build started when nothing did), `undefined` when it failed. */
 	async parts(): Promise<{ readonly base: BaseBundle; readonly published: PublishedScripts } | undefined> {
 		const outcome = await this.#ready();
 		return outcome.kind === "built" ? outcome : undefined;
+	}
+
+	/**
+	 * Where a position a page's stack names in a published file is in its plugin's sources (`PublishedScripts`'
+	 * `pagePosition`); `undefined` until the build published its first set, and after a failed build.
+	 */
+	pagePosition(url: string, line: number, column: number, fn?: string): PagePosition | undefined {
+		return this.#outcome?.kind === "built" ? this.#outcome.published.pagePosition(url, line, column, fn) : undefined;
 	}
 
 	/** Follows what the scripts objects show (`self.follow`): building, then each set published. */
@@ -128,13 +143,18 @@ export class SurfaceBuild {
 
 	/** Builds the base bundle (in the base child), takes the kind's current set as the first and publishes it. */
 	async #run(): Promise<Outcome> {
-		const { kind, entry, resolution, plugins } = this.#options;
+		const { kind, entry, resolution, plugins, memo } = this.#options;
 		const context = this.#own.context;
 		try {
 			// The kind's plugins build here while the base builds in its own process.
 			const scripts = plugins.scripts(kind, context);
 			scripts.catch(() => {});
-			const base = await buildBase(entry, this.#platform, this.#prefix, resolution, context);
+			// The conditions resolved once, for the build and the memo's key alike (`NODE_OPTIONS` may change meanwhile).
+			const conditions = resolution.conditions ?? processConditions(process.execArgv, process.env.NODE_OPTIONS);
+			const resolved = { ...resolution, conditions };
+			const fresh = () => buildBase(entry, this.#platform, this.#prefix, resolved, context);
+			const request = { entry, platform: this.#platform, prefix: this.#prefix, resolution: resolved };
+			const base = await (memo === undefined ? fresh() : memo.base(request, fresh, context));
 			const published = new PublishedScripts(this.#prefix, base.hash);
 			published.publish(await scripts);
 			this.#show(published.set);

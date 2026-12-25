@@ -32,6 +32,13 @@ const NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN = buildProviderErrorPattern([
 	// Zhipu/Z.ai (open.bigmodel.cn) error code 1308: the plan's usage limit is
 	// reached, sent as HTTP 429. It resets after hours, not seconds (#11537).
 	'"code"\\s*:\\s*"?1308(?![0-9])',
+
+	// Google AI Ultra plan: the monthly allowance shared by all plan models, and a model the plan does not
+	// include (a 429 with a limit of zero). The first is Google's own allowance text; the others are hints
+	// api/google-interactions-errors.ts adds to Google's text, which may read "429 ... rate limit exceeded".
+	"reached (?:your monthly|today's) .*?(?:allowance|limit)",
+	"Monthly Google AI Ultra allowance reached",
+	"is not available on the Google AI Ultra plan",
 ]);
 
 const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
@@ -112,6 +119,10 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	"timed? out",
 	"timeout",
 	"terminated",
+
+	// Claude 5.6 and later output that never matched a strict schema. The request is valid and a new
+	// attempt can succeed; Anthropic's adapter also sends the session's preferred strict tools non-strict.
+	"schema_enforcement_failed",
 
 	// WebSocket transports can report close/error text instead of HTTP/fetch text.
 	"websocket.?closed",

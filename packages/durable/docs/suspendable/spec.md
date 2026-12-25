@@ -297,8 +297,8 @@ A key's state lives in the task's memos under the reserved prefix
 holding `{ version, value }`, `{ expired: true }`, and, once a wake used it,
 `consumed: true`. Memos already have the needed lifetime (spec §5.2): kept
 through checkpoints, reconciliation, handover, and migration, dropped with the
-terminal or `completing` state. The `pi.` memo prefix is reserved for the
-Harness; hooks already prefix their memo names (spec §7.2).
+terminal or `completing` state. The `pi.` memo prefix is reserved for pi
+core; hooks already prefix their memo names (spec §7.2).
 
 Within one transaction, every write to a task record (a signal, the expiry and
 consumed marks, a state change) composes with the transaction's latest
@@ -607,7 +607,7 @@ as long as the nested call takes, also while that nested call is parked; only a
 tool that parks on its handles lets the Session go idle. Spec §5.4's "a nested
 call runs only while its replay-safe caller runs" no longer holds for callers
 that park on their handles. Code mode parking its VM this way is separate work
-(section 12).
+(section 12). (Built since: code mode parks on its scripts' parked calls, spec §7.6 "Parking".)
 
 ### 4.5 Waiting on a subagent
 
@@ -943,7 +943,7 @@ passes a park through unchanged.
    changes: its side effects are idempotent, and an approval binds to the
    arguments it saw (section 5.1).
 8. **A caller awaiting a parked nested call** (`executeTool()` with
-   `wait: true`, code mode today) keeps its invocation.
+   `wait: true`, code mode today) keeps its invocation. (Built since: code mode parks on its scripts' parked calls, spec §7.6 "Parking".)
 9. **A parked call keeps its run busy**: new messages queue and are placed
    after the round; Stop is the way out.
 10. **A host that idles** hands its next `at` to something durable before it
@@ -958,7 +958,7 @@ Decided (owner, 2026-11-09): an `afterTools` task can end the run with
 `terminate` ends; `RunEndTask`/`runEndTask` (released in 1.5.0) are renamed
 `HookTask`/`hookTask`, a task spawned by a hook; `run.yield` stays in `pi.live`; gating a model
 request (`beforeRequest` sleeping) is deferred; code mode parking its VM is
-separate work, earendil-works/pi#11981.
+separate work, earendil-works/pi#11981. (Built since: code mode parks on its scripts' parked calls, spec §7.6 "Parking".)
 
 ## 13. Examples
 

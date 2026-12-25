@@ -120,11 +120,11 @@ describe("input entries", () => {
 		await harness.close(context);
 	});
 
-	it("rejects an input entry whose kind is not a non-empty string or starts with pi., writing nothing", async () => {
+	it("rejects an input entry whose kind is not a non-empty string, writing nothing", async () => {
 		const setup = chatSetup();
 		const { harness, root } = await openChat(new MemoryStorage(), setup);
 		const before = (await allEntries(root)).length;
-		for (const kind of [123, "", "pi.user", "pi.compaction"]) {
+		for (const kind of [123, ""]) {
 			const draft = { type: "input", content: "x", entry: { kind } } as unknown as SubmissionDraft;
 			await expect(root.submit(draft, context)).rejects.toThrow("An input entry's kind must be");
 		}
@@ -133,6 +133,18 @@ describe("input entries", () => {
 		// Writes keep their kinds: reset() writes pi.reset.
 		await root.reset(undefined, context);
 		expect((await allEntries(root)).at(-1)?.kind).toBe("pi.reset");
+		await harness.close(context);
+	});
+
+	it("places an input as a `pi.` entry kind: the prefix is pi core's by convention, not checked", async () => {
+		const setup = chatSetup();
+		setup.faux.setResponses([answer("hi")]);
+		const { harness, root } = await openChat(new MemoryStorage(), setup);
+		const entry = { kind: "pi.harness.input", data: { author: "ann" } };
+		const settled = await (await root.submit({ type: "input", content: "hi", entry }, context)).wait(context);
+		const placed = (await allEntries(root)).find((record) => record.kind === "pi.harness.input")!;
+		expect(placed.data).toEqual({ author: "ann" });
+		expect(settled).toMatchObject({ status: "done", entry: placed.id });
 		await harness.close(context);
 	});
 
@@ -245,8 +257,18 @@ describe("input entries", () => {
 		const aborted = await root.submit({ type: "input", content: "x", entry: mention("x") }, context);
 		expect(await withdrawn.abort(context)).toBe("aborted");
 		expect((await inboxItems(harness, root)).map((item) => item.id)).toEqual([aborted.id]);
-		await root.abort(context);
-		for (const submission of [withdrawn, aborted]) {
+		const later = await root.submit(
+			{ type: "input", content: [{ type: "text", text: "y" }], whenBusy: "followUp" },
+			context,
+		);
+		// The abort returns what it withdrew, in ID order: a host can hand each input back.
+		expect(await root.abort(context)).toEqual({
+			withdrawn: [
+				{ conversationId: root.id, id: aborted.id, mode: "followUp", content: "x", entry: mention("x") },
+				{ conversationId: root.id, id: later.id, mode: "followUp", content: [{ type: "text", text: "y" }] },
+			],
+		});
+		for (const submission of [withdrawn, aborted, later]) {
 			expect(await submission.wait(context)).toMatchObject({ status: "unanswered", reason: "aborted" });
 		}
 		expect(await input.wait(context)).toMatchObject({ status: "unanswered", reason: "aborted" });
@@ -268,7 +290,8 @@ describe("input entries", () => {
 			{ type: "input", content: "k", entry: mention("k"), whenBusy: "followUp", onAbort: "keep" },
 			context,
 		);
-		await root.abort(context);
+		// The abort answers only what it withdrew: the kept input is not among them.
+		expect((await root.abort(context)).withdrawn.map((item) => item.id)).toEqual([withdrawn.id]);
 		expect(await withdrawn.wait(context)).toMatchObject({ status: "unanswered", reason: "aborted" });
 		expect(await input.wait(context)).toMatchObject({ status: "unanswered", reason: "aborted" });
 		// Kept as a failed run keeps its queue: still queued, no run started for it.

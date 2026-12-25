@@ -12,10 +12,18 @@ const PING = 6;
 
 const MAX_FRAME = 16 * 1024 * 1024;
 const PING_INTERVAL_MS = 5000;
-/** The daemon pings every five seconds; this much silence means the connection is gone. */
+/**
+ * The daemon pings every five seconds; this much silence after its `hello` means the connection is gone. Before `hello`,
+ * only `START_TIMEOUT_MS` applies: a daemon may take longer than this to start (a VM booting without KVM, say).
+ */
 const SILENCE_LIMIT_MS = 30_000;
 /** How long starting the daemon and its `hello` may take. */
 const START_TIMEOUT_MS = 60_000;
+/**
+ * How long a closed connection's daemon has on Windows to end what its commands started and exit before it is
+ * terminated. Elsewhere `kill` sends `SIGTERM`, on which the daemon does the same; Windows has no such signal.
+ */
+const STOP_GRACE_MS = 2000;
 /**
  * How long an aborted request waits for the daemon's answer to its cancel before it settles as aborted on its own. A live
  * daemon answers within a round trip, with its own result (an `exec`'s spill file); a connection that died unnoticed (a
@@ -50,6 +58,11 @@ export interface RemoteInfo {
 	os: string;
 	arch: string;
 	home: string;
+	/**
+	 * Windows: the folder the user's local data is in (`LOCALAPPDATA`), as the daemon's environment says; absent on other
+	 * systems and from older daemons (`remoteUploadsDir` then takes the default).
+	 */
+	dataHome?: string;
 	tmpdir: string;
 	/** Path separator: `/`, or `\\` on Windows. */
 	separator: string;
@@ -58,6 +71,8 @@ export interface RemoteInfo {
 	/** Windows: per-drive working directories (`C:` → `C:\\work`) of the `=C:` variables. */
 	driveCwds: Record<string, string>;
 	pid: number;
+	/** The daemon binary's full path, which starts its other modes (`openHttp`); absent from older daemons. */
+	exe?: string;
 	/** Operations added to protocol 1 that this daemon supports, such as `listFiles`; absent from older daemons. */
 	features?: string[];
 }
@@ -90,26 +105,31 @@ export interface TransportEvents {
 export interface Transport {
 	/** Bytes to the daemon: frames, as on its stdin. */
 	write(data: Uint8Array): void;
-	/** Ends the stream; the daemon then kills everything it started for it, as on stdin EOF. */
-	close(): void;
+	/**
+	 * Ends the stream, as on stdin EOF. Kept terminals detach; other programs stop. A promise resolves once the stream
+	 * is gone (a daemon's process exited, say): `Connection.close` waits for it.
+	 */
+	close(): void | Promise<void>;
 }
 
 export type ConnectionOptions = (
 	| {
 			/**
 			 * Command that starts the daemon, before its `serve --token <hex>` arguments, e.g. `["ssh", "-T", "--", "host",
-			 * "~/.pi/mobile/tools/pi-env"]`. A function computes it at each start (detecting and deploying first, for
-			 * example); its failure fails that start, and the next request tries again.
+			 * "~/.local/share/pi/tools/pi-env"]`. A function computes it at each start (detecting and deploying first, for
+			 * example); its failure fails that start, and the next request tries again. Its `signal` aborts when the
+			 * connection closes: what it runs then stops, and it settles once that is gone.
 			 */
-			command: readonly string[] | (() => Promise<readonly string[]>);
+			command: readonly string[] | ((signal: AbortSignal) => Promise<readonly string[]>);
 			transport?: undefined;
 	  }
 	| {
 			/**
 			 * Opens the byte stream to a daemon serving `token` (a relayed channel, say) instead of starting a command; its
-			 * events may begin once it resolved. A rejection fails that start, and the next request tries again.
+			 * events may begin once it resolved. A rejection fails that start, and the next request tries again. Its
+			 * `signal` aborts when the connection closes, as for `command`.
 			 */
-			transport: (token: string, events: TransportEvents) => Promise<Transport>;
+			transport: (token: string, events: TransportEvents, signal: AbortSignal) => Promise<Transport>;
 			command?: undefined;
 	  }
 ) & {
@@ -266,6 +286,10 @@ export class Connection {
 	#sessions = 0;
 	#nextId = 1;
 	#closed = false;
+	/** Aborted by `close`: a start in flight stops. */
+	readonly #life = new AbortController();
+	/** The transports closed and not gone yet, as far as they tell (`Transport.close`). */
+	readonly #closing = new Set<Promise<void>>();
 
 	constructor(options: ConnectionOptions) {
 		this.#options = options;
@@ -296,10 +320,16 @@ export class Connection {
 		return this.#send(session, op, json, options);
 	}
 
-	/** Stop the daemon; it kills everything it started. */
-	close(): void {
+	/**
+	 * Stop the daemon. Kept terminals detach; use `closeTerminal` to end them. Resolves once a start in flight stopped
+	 * (`command`'s and `transport`'s signal) and every transport is gone, as far as it tells (`Transport.close`).
+	 */
+	async close(): Promise<void> {
 		this.#closed = true;
+		this.#life.abort();
 		if (this.#session) this.#teardown(this.#session, closed());
+		await this.#ready?.catch(() => {});
+		await Promise.all(this.#closing);
 	}
 
 	/** Kill one `exec` without aborting it. */
@@ -385,9 +415,11 @@ export class Connection {
 		};
 		const option = this.#options;
 		try {
-			if (option.transport !== undefined) session.transport = await option.transport(token, events);
+			if (option.transport !== undefined)
+				session.transport = await option.transport(token, events, this.#life.signal);
 			else {
-				const command = typeof option.command === "function" ? await option.command() : option.command;
+				const command =
+					typeof option.command === "function" ? await option.command(this.#life.signal) : option.command;
 				if (this.#closed) throw closed();
 				session.transport = spawnTransport(command, token, events, () => ready);
 			}
@@ -400,7 +432,7 @@ export class Connection {
 			throw new RemoteError({ code: "spawn_error", message, lost: true });
 		}
 		if (this.#closed) {
-			session.transport.close();
+			this.#closeTransport(session.transport);
 			throw closed();
 		}
 		this.#session = session;
@@ -410,7 +442,7 @@ export class Connection {
 		);
 		session.timer = setInterval(() => {
 			this.#write(session, frame(PING, 0, {}));
-			if (Date.now() - session.lastSeen > SILENCE_LIMIT_MS) {
+			if (ready && Date.now() - session.lastSeen > SILENCE_LIMIT_MS) {
 				this.#teardown(session, lost("pi-env connection timed out"));
 			}
 		}, PING_INTERVAL_MS);
@@ -444,10 +476,17 @@ export class Connection {
 			this.#session = undefined;
 			this.#ready = undefined;
 		}
-		session.transport?.close();
+		if (session.transport !== undefined) this.#closeTransport(session.transport);
 		const pending = [...session.pending.values()];
 		session.pending.clear();
 		for (const request of pending) request.reject(error);
+	}
+
+	/** Closes `transport`, keeping its end for `close` until it is gone. */
+	#closeTransport(transport: Transport): void {
+		const gone = Promise.resolve(transport.close()).catch(() => {});
+		this.#closing.add(gone);
+		void gone.then(() => this.#closing.delete(gone));
 	}
 
 	#onData(session: Session, chunk: Buffer): void {
@@ -527,7 +566,12 @@ function spawnTransport(
 ): Transport {
 	const [program, ...args] = command;
 	if (program === undefined) throw new RemoteError({ code: "spawn_error", message: "No daemon command" });
-	const child = spawn(program, [...args, "serve", "--token", token], { stdio: ["pipe", "pipe", "pipe"] });
+	// Without `windowsHide` a daemon started by a process without a console (Pi's detached worker) gets a console of its
+	// own, which Windows shows as a new window; with it and every stdio a pipe, libuv starts it with `CREATE_NO_WINDOW`.
+	const child = spawn(program, [...args, "serve", "--token", token], {
+		stdio: ["pipe", "pipe", "pipe"],
+		windowsHide: true,
+	});
 	child.once("error", (error) =>
 		events.end(
 			ready()
@@ -544,11 +588,25 @@ function spawnTransport(
 		events.end(ready() ? "pi-env connection lost" : `pi-env exited with code ${code} before it was ready`),
 	);
 	child.stdin.on("error", () => {});
+	// Gone once the process exited; one that never started is gone already.
+	const exited = new Promise<void>((resolve) => {
+		child.once("exit", () => resolve());
+		child.once("error", () => {
+			if (child.pid === undefined) resolve();
+		});
+	});
 	return {
 		write: (data) => child.stdin.write(data),
 		close: () => {
+			// The end of its input stops the daemon as `SIGTERM` does.
 			child.stdin.end();
-			child.kill();
+			if (process.platform === "win32") {
+				const stop = setTimeout(() => child.kill(), STOP_GRACE_MS);
+				void exited.then(() => clearTimeout(stop));
+			} else {
+				child.kill();
+			}
+			return exited;
 		},
 	};
 }

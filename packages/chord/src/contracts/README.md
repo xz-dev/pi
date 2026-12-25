@@ -63,6 +63,12 @@ tickMapping(Notes, 1); // Map { export => ["export"], write => ["edit"] }
   column) optional and is no schema elsewhere. Any other JSON Schema object of the vocabulary below works too; a
   non-enumerable key (a TypeBox schema's metadata) is refused. `format` is an annotation: it is part of the normal form
   and the fingerprint, but no format is checked.
+- Brands (ERNDL-1537): `Brand<B, N>` and `str<T>()`, `int<T>()`, `num<T>()` (`StringSchema<T>`, `IntegerSchema<T>`,
+  `NumberSchema<T>`): the plain schema, typed as `T`, any string or number subtype (`str<WorkspaceId>()`, a foreign
+  brand such as Durable's `int<EntryId>()`; a literal union is the author's promise, not a check); same JSON, check and
+  fingerprint.
+  Names stack, so `WorkspaceId & Brand<string, "session">` is a sub-brand. Types only: an app makes a brand's values in
+  one place with a cast. Example 101.
 - `evolve(previous, (e) => e...)`: the next version from structured edits (`state`, `addState`, `removeState`, `args`,
   `result`, `method`, `addMethod`, `removeMethod`, `keyed`, `addKeyed`, `removeKeyed`, `event`, `addEvent`,
   `removeEvent`; the same for both kinds; a removed member leaves every tick's `gives`), and a remote contract's tick
@@ -90,8 +96,11 @@ tickMapping(Notes, 1); // Map { export => ["export"], write => ["edit"] }
 
 Rules:
 
-- Declarations are checked once and fail with an `Error` naming the path (`notes.methods.add.args`). A contract
-  keeps its own copies of its schemas: changing a schema object after declaring it changes nothing.
+- Declarations are checked once and fail with an `Error` naming the path (`notes.methods.add.args`). A schema is
+  checked against Chord's vocabulary (and a method's arguments for closed objects) at its snapshot's first read (the
+  version's fingerprint, a binding, a value's check), not at its declaration: a facet declares every contract of the
+  files it imports and binds few. A contract keeps the app's schema objects themselves (plain data, immutable by
+  convention: never copied).
 - A member name has one kind (state, keyed, method or event) for the whole history, and a name is a member or a tick,
   never both, across the whole history (the `kinds` map records `"tick"` too). Event schemas are JSON only (no
   `bytes()` leaf: refused at declaration). `ticks` is an unknown key in a local contract.
@@ -141,8 +150,8 @@ Rules:
   argument schema is `null`, so references and implementations omit the argument; `MembersImplementation` is a
   shape's members as a type; `memberOrder` (state members, methods and event members, each sorted): the names the
   wire's indexes point into.
-- A method's `args.bytes` and `result.bytes`: whether the schema has a `bytes()` leaf, decided once at declaration (a
-  link then encodes the method's values with byte segments).
+- A method's `args.bytes` and `result.bytes`: whether the schema has a `bytes()` leaf, decided once at its first read
+  (a link then encodes the method's values with byte segments).
 - `kindParams(kind)`: a declared host kind's `ParamsData` (a route checks addresses with it).
 - `isMessageData(value)`: whether plugin code handed a message as data (a tick's label, a denial's message).
 - `NORMAL_FORM_VERSION`: changing the normal form changes it and the fingerprints; it is a link-protocol change.

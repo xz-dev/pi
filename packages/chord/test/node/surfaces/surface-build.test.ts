@@ -1,7 +1,9 @@
 // Tests of a surface's build (`surface-build.ts`; owner decision "A" on startup cost): one build shared by every
 // waiter, the scripts object following the build's state (building, then each set: nothing pushed; ERNDL-1294, Q-11),
 // a rollout step's wait bounded by its context while the build goes on, a failed build answering 503 and failing its
-// step, and the close killing the build's child (ERNDL-1243 round 2, must 3).
+// step, and the close killing the build's child (ERNDL-1243 round 2, must 3). With a build memo (ERNDL-1586): a second
+// surface takes the first's base bundle; one under other conditions of its process (`NODE_OPTIONS`) builds its own; a
+// surface closed while it waits for another's base build fails, also when that build settles in the same turn.
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -11,19 +13,23 @@ import { hostKind } from "../../../src/contracts/index.ts";
 import { createHost } from "../../../src/host/index.ts";
 import { type ScriptsState, WebScripts } from "../../../src/index.ts";
 import { createPlugins, type Plugins } from "../../../src/node/plugins/index.ts";
+import { BuildMemo } from "../../../src/node/surfaces/build-memo.ts";
+import { buildBase } from "../../../src/node/surfaces/bundle.ts";
 import { scriptsFacet } from "../../../src/node/surfaces/current.ts";
-import { WEB_PREFIX } from "../../../src/node/surfaces/index.ts";
+import { WEB_PREFIX, webSurface } from "../../../src/node/surfaces/index.ts";
 import { SurfaceBuild } from "../../../src/node/surfaces/surface-build.ts";
 import { waitFor } from "../../wait-for.ts";
-import { tempDir } from "../app/support.ts";
 import { feedPipe, holdPipe, makePipe, readerHolds, untilHeld } from "../pipes.ts";
-import { writePlugin } from "../plugins/support.ts";
+import { tempRoot, writePlugin } from "../plugins/support.ts";
 
 type Principal = { readonly kind: "server" };
 
-/** A loaded server with the web surface's build of `entry` (its scripts objects served), and a cleanup. */
-async function surface(entry: string) {
-	const root = join(await tempDir(), "plugins");
+/**
+ * A loaded server with the web surface's build of `entry` (its scripts objects served), and a cleanup; with `memo`, its
+ * base bundle through it.
+ */
+async function surface(entry: string, memo?: BuildMemo) {
+	const root = join(await tempRoot(), "plugins");
 	await mkdir(root);
 	const server = createHost<Principal>({
 		address: hostKind("server")(),
@@ -37,7 +43,7 @@ async function surface(entry: string) {
 	const building = new SurfaceBuild(
 		"browser",
 		WEB_PREFIX,
-		{ kind: "web", entry, resolution: { conditions: [] }, plugins },
+		{ kind: "web", entry, resolution: { conditions: [] }, plugins, memo },
 		context,
 	);
 	await server.load([{ name: "chord.web", facet: scriptsFacet<Principal>("web", building) }], context);
@@ -51,7 +57,7 @@ async function surface(entry: string) {
 
 /** A directory with `files`, its `main.ts` the entry. */
 async function project(files: Readonly<Record<string, string>>): Promise<{ dir: string; entry: string }> {
-	const dir = await tempDir();
+	const dir = await tempRoot();
 	for (const [name, text] of Object.entries(files)) await writeFile(join(dir, name), text);
 	return { dir, entry: join(dir, "main.ts") };
 }
@@ -92,7 +98,7 @@ describe("one shared first build", () => {
 			expect(building.built).toEqual(first);
 			await waitFor(() => expect(seen.map((state) => state.kind)).toEqual(["building", "built"]));
 			expect(seen[1]).toMatchObject({ set: { base } });
-			expect((await building.file(`${WEB_PREFIX}base.${base}.js`)).kind).not.toBe("error");
+			expect((await building.file(`${WEB_PREFIX}base.${base}.js`, null)).kind).not.toBe("error");
 			scripts.release();
 		} finally {
 			await close();
@@ -133,23 +139,23 @@ describe("rollouts during the first build", () => {
 			const { plugins, building, close, root } = await surface(entry);
 			try {
 				const write = (version: number) =>
-					writePlugin(root, "p", "@test/p", { "web.ts": `export default { v: ${version} };` });
+					writePlugin(root, "p", { "web.ts": `export default { v: ${version} };` });
 				await write(1);
 				const first = building.build();
 				await untilHeld(join(dir, "held.ts"));
 				// The first set (made beside the held base build) is v1 before the edits: its build reads the file first.
 				await plugins.scripts("web", context);
 				await write(2);
-				const older = plugins.rollout([building.step("web")], await plugins.build(["@test/p"], context), context);
+				const older = plugins.rollout([building.step("web")], await plugins.build(["p"], context), context);
 				await write(3);
-				const newer = plugins.rollout([building.step("web")], await plugins.build(["@test/p"], context), context);
+				const newer = plugins.rollout([building.step("web")], await plugins.build(["p"], context), context);
 				held.release("export {};");
 				await first;
 				const [a, b] = await Promise.all([older, newer]);
 				const changed = (result: typeof a) =>
 					result.steps[0]?.hosts[0]?.kind === "reloaded" ? result.steps[0].hosts[0].report.plugins.changed : [];
 				// The older rollout's step publishes its own build (v2), then the newer one's (v3): each a change.
-				expect([changed(a), changed(b)]).toEqual([["@test/p"], ["@test/p"]]);
+				expect([changed(a), changed(b)]).toEqual([["p"], ["p"]]);
 			} finally {
 				held.close();
 				await close();
@@ -163,7 +169,7 @@ describe("a failed first build", () => {
 		const { entry } = await project({ "main.ts": "export const broken = ;\n" });
 		const { server, plugins, building, close } = await surface(entry);
 		try {
-			expect(await building.file(`${WEB_PREFIX}base.0.js`)).toEqual({ kind: "error", status: 503 });
+			expect(await building.file(`${WEB_PREFIX}base.0.js`, null)).toEqual({ kind: "error", status: 503 });
 			const outcome = await building.build();
 			expect(outcome.kind === "failed" ? String(outcome.error) : outcome).toMatch(/Unexpected ";"/);
 			const { hosts } = await step(building, plugins);
@@ -192,4 +198,127 @@ describe("the close", () => {
 			expect((await built).kind).toBe("failed");
 		},
 	);
+});
+
+describe("a build memo", () => {
+	it("gives a second surface the first one's base bundle", async () => {
+		const { dir, entry } = await project({ "main.ts": "globalThis.started = true;\n" });
+		const memo = new BuildMemo({ under: [dir] });
+		const first = await surface(entry, memo);
+		const second = await surface(entry, memo);
+		try {
+			const [one, two] = [await first.building.build(), await second.building.build()];
+			if (one.kind !== "built" || two.kind !== "built") throw new Error("a build failed");
+			expect(two.base).toBe(one.base);
+			// The same bundle: its record is the same object.
+			expect(two.inputs).toBe(one.inputs);
+		} finally {
+			await first.close();
+			await second.close();
+		}
+	});
+
+	it("builds a surface's base again when its process's conditions changed (NODE_OPTIONS, no conditions given)", async () => {
+		const dir = await tempRoot();
+		await mkdir(join(dir, "node_modules", "dep"), { recursive: true });
+		await writeFile(join(dir, "main.ts"), 'import { v } from "dep"; console.log(v);');
+		await writeFile(
+			join(dir, "node_modules", "dep", "package.json"),
+			JSON.stringify({ name: "dep", exports: { special: "./a.js", default: "./b.js" } }),
+		);
+		await writeFile(join(dir, "node_modules", "dep", "a.js"), 'export const v = "alpha";');
+		await writeFile(join(dir, "node_modules", "dep", "b.js"), 'export const v = "bravo";');
+		const plugins = createPlugins(
+			{ roots: [], kinds: { web: { platform: "browser", hostPackages: [] } }, onError: () => {} },
+			context,
+		);
+		const saved = process.env.NODE_OPTIONS;
+		/** The base hash a web surface on `entry` builds, through `memo` when given. */
+		const base = async (memo?: BuildMemo) => {
+			const web = webSurface({ entry: join(dir, "main.ts"), plugins, memo, routes: false }, context);
+			try {
+				const built = await web.build();
+				if (built.kind !== "built") throw built.error;
+				return built.base;
+			} finally {
+				web.close();
+			}
+		};
+		try {
+			const memo = new BuildMemo({ under: [dir] });
+			const first = await base(memo);
+			process.env.NODE_OPTIONS = `${saved ?? ""} --conditions=special`;
+			const want = await base();
+			expect(want).not.toBe(first);
+			expect(await base(memo)).toBe(want);
+		} finally {
+			plugins.close();
+			if (saved === undefined) delete process.env.NODE_OPTIONS;
+			else process.env.NODE_OPTIONS = saved;
+		}
+	});
+
+	it("fails a surface closed while it waits for another's base build; that build goes on", async () => {
+		const { dir, entry } = await project({ "main.ts": "globalThis.started = true;\n" });
+		const memo = new BuildMemo({ under: [dir] });
+		const request = { entry, platform: "browser", prefix: WEB_PREFIX, resolution: { conditions: [] } } as const;
+		const started = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		const owner = memo.base(
+			request,
+			async () => {
+				started.resolve();
+				await finish.promise;
+				return buildBase(entry, "browser", WEB_PREFIX, request.resolution, context);
+			},
+			context,
+		);
+		await started.promise;
+		const { building, close } = await surface(entry, memo);
+		try {
+			const built = building.build();
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			building.close();
+			expect((await built).kind).toBe("failed");
+			finish.resolve();
+			expect((await owner).hash).toMatch(/^[0-9a-f]{16}$/);
+		} finally {
+			finish.resolve();
+			await close();
+		}
+	});
+
+	// Astra, worker bases round 3: the memo's admission ran after a turn of file system calls, so a lookup asked before
+	// the close found the owner's build already kept and answered it.
+	it("fails a surface closed while it waits for another's base build that settles in the same turn", async () => {
+		const { dir, entry } = await project({ "main.ts": "globalThis.started = true;\n" });
+		const memo = new BuildMemo({ under: [dir] });
+		const request = { entry, platform: "browser", prefix: WEB_PREFIX, resolution: { conditions: [] } } as const;
+		const base = await buildBase(entry, "browser", WEB_PREFIX, request.resolution, context);
+		const started = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		const owner = memo.base(
+			request,
+			async () => {
+				started.resolve();
+				await finish.promise;
+				return base;
+			},
+			context,
+		);
+		await started.promise;
+		const { building, close, plugins } = await surface(entry, memo);
+		// The kind's set made first: only the base's wait can fail the build at the close.
+		await plugins.scripts("web", context);
+		try {
+			const built = building.build();
+			building.close();
+			finish.resolve();
+			expect(await owner).toBe(base);
+			expect((await built).kind).toBe("failed");
+		} finally {
+			finish.resolve();
+			await close();
+		}
+	});
 });

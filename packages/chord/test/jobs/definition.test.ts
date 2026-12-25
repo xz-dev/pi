@@ -22,21 +22,21 @@ const Keyed = defineDocument("app.keyed", {
 const args = obj({ command: str() });
 
 describe("defineJob", () => {
-	it("keeps its name, version, Chord's copies of its schemas, its state and concurrency", () => {
+	it("keeps its name, version, its schemas (the app's, never copied), its state and concurrency", () => {
 		const Shell = defineJob("app.shell", { version: 2, args, result: int(), state: Progress, concurrency: 1 });
 		expect(Shell).toMatchObject({ name: "app.shell", version: 2, state: Progress, concurrency: 1, accepts: {} });
-		expect(Shell.args.schema).not.toBe(args);
+		expect(Shell.args.schema).toBe(args);
 		expectTypeOf(Shell).toEqualTypeOf<JobDefinition<{ command: string }, number, { output: string }>>();
 		const Plain = defineJob("app.plain", { version: 1, args, result: str() });
 		expectTypeOf(Plain).toEqualTypeOf<JobDefinition<{ command: string }, string, undefined>>();
 	});
 
-	it('takes a restricted name only: lowercase [a-z0-9@/._~-] (decision "Restricted names")', () => {
-		for (const name of ["@app/jobs.run_1~x-y", "a"])
+	it('takes a restricted name only: lowercase [a-z0-9@/._-] (decision "Restricted names")', () => {
+		for (const name of ["@app/jobs.run_1-y", "a"])
 			expect(defineJob(name, { version: 1, args, result: int() }).name).toBe(name);
-		for (const name of ["", "App.run", "app:run", "app run", "a\0b", "a\uD800", "é"]) {
+		for (const name of ["", "App.run", "app:run", "app~run", "app run", "a\0b", "a\uD800", "é"]) {
 			expect(() => defineJob(name, { version: 1, args, result: int() })).toThrow(
-				`A job name ${JSON.stringify(name)}: expected lowercase [a-z0-9@/._~-]`,
+				`A job name ${JSON.stringify(name)}: expected lowercase [a-z0-9@/._-]`,
 			);
 		}
 		// Plugin code, not type-checked.
