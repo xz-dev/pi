@@ -66,7 +66,9 @@ if (darwinCross) {
 	const triple = targetArch() === "arm64" ? "aarch64-linux-musl" : "x86_64-linux-musl";
 	run(zig, ["cc", "-target", triple, "-shared", "-fPIC", "-I", include, "-o", out, source]);
 } else if (process.platform === "win32") {
-	run(zig, ["cc", "-shared", "-I", include, "-o", out, source, "-luserenv"]);
+	// Explicit target avoids zig's default -mcpu=native (which emits host-only AVX-512/AVX2 instructions on CI build runners).
+	const triple = `${targetArch() === "arm64" ? "aarch64" : "x86_64"}-windows-gnu`;
+	run(zig, ["cc", "-target", triple, "-shared", "-O2", "-fno-sanitize=undefined", "-I", include, "-o", out, source, "-luserenv"]);
 } else if (process.platform === "darwin") {
 	run("cc", ["-dynamiclib", "-undefined", "dynamic_lookup", "-I", include, "-o", out, source]);
 } else {
