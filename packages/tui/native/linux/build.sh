@@ -36,7 +36,7 @@ common_flags=(
     -Wall
     -Wextra
     -Werror
-    -Os
+    -O3
     -flto
     -fPIC
     -pthread
