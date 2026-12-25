@@ -370,13 +370,17 @@ describe("SettingsManager", () => {
 			const manager = SettingsManager.create(projectDir, agentDir, { projectTrusted: false });
 
 			expect(manager.getBackgroundToolPolicy()).toEqual({
-				kind: "allowlist",
+				kind: "policy",
+				allowlistMode: false,
+				disabledNames: [],
 				rules: { global_tool: { detachAfterSeconds: 11 } },
 			});
 
 			manager.setProjectTrusted(true);
 			expect(manager.getBackgroundToolPolicy()).toEqual({
-				kind: "allowlist",
+				kind: "policy",
+				allowlistMode: false,
+				disabledNames: [],
 				rules: {
 					global_tool: { detachAfterSeconds: 11 },
 					project_tool: { detachAfterSeconds: 22 },
@@ -385,12 +389,14 @@ describe("SettingsManager", () => {
 
 			manager.setProjectTrusted(false);
 			expect(manager.getBackgroundToolPolicy()).toEqual({
-				kind: "allowlist",
+				kind: "policy",
+				allowlistMode: false,
+				disabledNames: [],
 				rules: { global_tool: { detachAfterSeconds: 11 } },
 			});
 		});
 
-		it("keeps valid global background tool policy when project rules are invalid", () => {
+		it("disables background tool policy on first load when project rules are invalid", () => {
 			writeFileSync(
 				join(agentDir, "settings.json"),
 				JSON.stringify({ backgroundToolCalls: { global_tool: { detachAfterSeconds: 11 } } }),
@@ -401,10 +407,7 @@ describe("SettingsManager", () => {
 			);
 			const manager = SettingsManager.create(projectDir, agentDir);
 
-			expect(manager.getBackgroundToolPolicy()).toEqual({
-				kind: "allowlist",
-				rules: { global_tool: { detachAfterSeconds: 11 } },
-			});
+			expect(manager.getBackgroundToolPolicy()).toEqual({ kind: "disabled" });
 			expect(manager.drainErrors()).toMatchObject([
 				{ scope: "project", error: { message: expect.stringContaining("backgroundToolCalls.project_tool") } },
 			]);
@@ -909,11 +912,28 @@ describe("SettingsManager", () => {
 			manager.applyOverrides({ backgroundToolCalls: { added: {} } });
 
 			expect(manager.getBackgroundToolPolicy()).toEqual({
-				kind: "allowlist",
+				kind: "policy",
+				allowlistMode: false,
+				disabledNames: [],
 				rules: {
 					existing: { detachAfterSeconds: 7 },
 					added: {},
 				},
+			});
+		});
+
+		it("replaces an existing per-tool rule entry when overridden with an empty object", () => {
+			const manager = SettingsManager.inMemory({
+				backgroundToolCalls: { existing: { detachAfterSeconds: 7 } },
+			});
+
+			manager.applyOverrides({ backgroundToolCalls: { existing: {} } });
+
+			expect(manager.getBackgroundToolPolicy()).toEqual({
+				kind: "policy",
+				allowlistMode: false,
+				disabledNames: [],
+				rules: { existing: {} },
 			});
 		});
 
@@ -926,7 +946,9 @@ describe("SettingsManager", () => {
 				manager.applyOverrides({ backgroundToolCalls: { added: { detachAfterSeconds: 0 } } }),
 			).not.toThrow();
 			expect(manager.getBackgroundToolPolicy()).toEqual({
-				kind: "allowlist",
+				kind: "policy",
+				allowlistMode: false,
+				disabledNames: [],
 				rules: { existing: { detachAfterSeconds: 7 } },
 			});
 			expect(manager.drainErrors()).toMatchObject([
@@ -936,23 +958,99 @@ describe("SettingsManager", () => {
 	});
 
 	describe("background tool policy", () => {
-		it("treats missing settings and an empty denylist as the same fully open default", () => {
+		it("treats missing settings and an empty denylist as the same denylist default", () => {
 			const unset = SettingsManager.inMemory().getBackgroundToolPolicy();
-			expect(unset).toEqual({ kind: "denylist", names: [] });
+			expect(unset).toEqual({ kind: "policy", allowlistMode: false, disabledNames: [], rules: {} });
 			expect(SettingsManager.inMemory({ disabledBackgroundToolCalls: [] }).getBackgroundToolPolicy()).toEqual(unset);
 		});
 
-		it("keeps allowlist mode for an explicit empty object", () => {
+		it("keeps denylist mode when only backgroundToolCalls is set", () => {
 			expect(SettingsManager.inMemory({ backgroundToolCalls: {} }).getBackgroundToolPolicy()).toEqual({
-				kind: "allowlist",
+				kind: "policy",
+				allowlistMode: false,
+				disabledNames: [],
 				rules: {},
 			});
+			expect(
+				SettingsManager.inMemory({
+					backgroundToolCalls: { shell: { detachAfterSeconds: 900 } },
+				}).getBackgroundToolPolicy(),
+			).toEqual({
+				kind: "policy",
+				allowlistMode: false,
+				disabledNames: [],
+				rules: { shell: { detachAfterSeconds: 900 } },
+			});
+		});
+
+		it("allows explicit false mode to coexist with both disabledBackgroundToolCalls and backgroundToolCalls", () => {
+			const manager = SettingsManager.inMemory({
+				backgroundToolAllowlistMode: false,
+				disabledBackgroundToolCalls: ["report"],
+				backgroundToolCalls: { shell: { detachAfterSeconds: 900 } },
+			});
+
+			expect(manager.getBackgroundToolPolicy()).toEqual({
+				kind: "policy",
+				allowlistMode: false,
+				disabledNames: ["report"],
+				rules: { shell: { detachAfterSeconds: 900 } },
+			});
+			expect(manager.drainErrors()).toEqual([]);
+
+			const emptyLists = SettingsManager.inMemory({
+				backgroundToolAllowlistMode: false,
+				disabledBackgroundToolCalls: [],
+				backgroundToolCalls: {},
+			});
+			expect(emptyLists.getBackgroundToolPolicy()).toEqual({
+				kind: "policy",
+				allowlistMode: false,
+				disabledNames: [],
+				rules: {},
+			});
+			expect(emptyLists.drainErrors()).toEqual([]);
+		});
+
+		it("preserves global allowlist mode when project omits backgroundToolAllowlistMode and overrides on explicit false", () => {
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ backgroundToolAllowlistMode: true }));
+			writeFileSync(
+				join(projectDir, ".pi", "settings.json"),
+				JSON.stringify({
+					disabledBackgroundToolCalls: ["bash"],
+					backgroundToolCalls: { shell: { detachAfterSeconds: 900 } },
+				}),
+			);
+			const preserved = SettingsManager.create(projectDir, agentDir);
+			expect(preserved.getBackgroundToolPolicy()).toEqual({
+				kind: "policy",
+				allowlistMode: true,
+				disabledNames: ["bash"],
+				rules: { shell: { detachAfterSeconds: 900 } },
+			});
+			expect(preserved.drainErrors()).toEqual([]);
+
+			writeFileSync(
+				join(projectDir, ".pi", "settings.json"),
+				JSON.stringify({
+					backgroundToolAllowlistMode: false,
+					disabledBackgroundToolCalls: ["report"],
+				}),
+			);
+			const overridden = SettingsManager.create(projectDir, agentDir);
+			expect(overridden.getBackgroundToolPolicy()).toEqual({
+				kind: "policy",
+				allowlistMode: false,
+				disabledNames: ["report"],
+				rules: {},
+			});
+			expect(overridden.drainErrors()).toEqual([]);
 		});
 
 		it("carries exact denylist names", () => {
 			expect(
 				SettingsManager.inMemory({ disabledBackgroundToolCalls: ["bash", "report"] }).getBackgroundToolPolicy(),
-			).toEqual({ kind: "denylist", names: ["bash", "report"] });
+			).toEqual({ kind: "policy", allowlistMode: false, disabledNames: ["bash", "report"], rules: {} });
 		});
 
 		it("preserves both denylist layers when an unrelated setting is overridden", () => {
@@ -963,20 +1061,35 @@ describe("SettingsManager", () => {
 			);
 			const manager = SettingsManager.create(projectDir, agentDir);
 			manager.applyOverrides({ theme: "light" });
-			expect(manager.getBackgroundToolPolicy()).toEqual({ kind: "denylist", names: ["report", "deploy"] });
+			expect(manager.getBackgroundToolPolicy()).toEqual({
+				kind: "policy",
+				allowlistMode: false,
+				disabledNames: ["report", "deploy"],
+				rules: {},
+			});
 		});
 
 		it("preserves a foreground-only name when an unrelated setting is overridden", () => {
 			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ disabledBackgroundToolCalls: ["deploy"] }));
 			const manager = SettingsManager.create(projectDir, agentDir);
 			manager.applyOverrides({ theme: "light" });
-			expect(manager.getBackgroundToolPolicy()).toEqual({ kind: "denylist", names: ["deploy"] });
+			expect(manager.getBackgroundToolPolicy()).toEqual({
+				kind: "policy",
+				allowlistMode: false,
+				disabledNames: ["deploy"],
+				rules: {},
+			});
 		});
 
 		it("treats an unreadable settings file as unavailable policy instead of the open default", async () => {
 			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ disabledBackgroundToolCalls: ["deploy"] }));
 			const manager = SettingsManager.create(projectDir, agentDir);
-			expect(manager.getBackgroundToolPolicy()).toEqual({ kind: "denylist", names: ["deploy"] });
+			expect(manager.getBackgroundToolPolicy()).toEqual({
+				kind: "policy",
+				allowlistMode: false,
+				disabledNames: ["deploy"],
+				rules: {},
+			});
 			manager.drainErrors();
 
 			writeFileSync(join(agentDir, "settings.json"), "{ invalid json");
@@ -989,14 +1102,21 @@ describe("SettingsManager", () => {
 			expect(corrupt.getBackgroundToolPolicy()).toEqual({ kind: "disabled" });
 
 			await manager.reload();
-			expect(manager.getBackgroundToolPolicy()).toEqual({ kind: "denylist", names: ["deploy"] });
+			expect(manager.getBackgroundToolPolicy()).toEqual({
+				kind: "policy",
+				allowlistMode: false,
+				disabledNames: ["deploy"],
+				rules: {},
+			});
 		});
 
 		it("does not treat a missing or untrusted project file as unavailable", () => {
 			rmSync(join(projectDir, ".pi"), { recursive: true });
 			expect(SettingsManager.create(projectDir, agentDir).getBackgroundToolPolicy()).toEqual({
-				kind: "denylist",
-				names: [],
+				kind: "policy",
+				allowlistMode: false,
+				disabledNames: [],
+				rules: {},
 			});
 
 			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ theme: "dark" }));
@@ -1004,10 +1124,10 @@ describe("SettingsManager", () => {
 			writeFileSync(join(projectDir, ".pi", "settings.json"), "{ invalid json");
 			expect(
 				SettingsManager.create(projectDir, agentDir, { projectTrusted: false }).getBackgroundToolPolicy(),
-			).toEqual({ kind: "denylist", names: [] });
+			).toEqual({ kind: "policy", allowlistMode: false, disabledNames: [], rules: {} });
 		});
 
-		it("does not open background execution when a conflicting whitelist is malformed", () => {
+		it("does not open background execution when a coexisting timing rule is malformed", () => {
 			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ disabledBackgroundToolCalls: [] }));
 			writeFileSync(
 				join(projectDir, ".pi", "settings.json"),
@@ -1017,59 +1137,68 @@ describe("SettingsManager", () => {
 			expect(manager.getBackgroundToolPolicy()).toEqual({ kind: "disabled" });
 		});
 
-		it("merges same-mode layers and unions denylist names across layers", () => {
-			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ disabledBackgroundToolCalls: ["bash"] }));
+		it("unions denylist names and replaces per-tool timing entries across layers", () => {
+			writeFileSync(
+				join(agentDir, "settings.json"),
+				JSON.stringify({
+					disabledBackgroundToolCalls: ["bash"],
+					backgroundToolCalls: {
+						shell: { detachAfterSeconds: 900 },
+						other: { detachAfterSeconds: 300 },
+					},
+				}),
+			);
 			writeFileSync(
 				join(projectDir, ".pi", "settings.json"),
-				JSON.stringify({ disabledBackgroundToolCalls: ["report", "bash"] }),
+				JSON.stringify({
+					disabledBackgroundToolCalls: ["report", "bash"],
+					backgroundToolCalls: {
+						shell: {},
+					},
+				}),
 			);
 
 			expect(SettingsManager.create(projectDir, agentDir).getBackgroundToolPolicy()).toEqual({
-				kind: "denylist",
-				names: ["bash", "report"],
+				kind: "policy",
+				allowlistMode: false,
+				disabledNames: ["bash", "report"],
+				rules: {
+					shell: {},
+					other: { detachAfterSeconds: 300 },
+				},
 			});
 		});
 
-		it("diagnoses explicit empty values of both modes as a conflict, not as unconfigured", () => {
-			const manager = SettingsManager.inMemory({ backgroundToolCalls: {}, disabledBackgroundToolCalls: [] });
-
-			expect(manager.getBackgroundToolPolicy()).toEqual({ kind: "disabled" });
-			expect(manager.drainErrors()).toMatchObject([
-				{ scope: "global", error: { message: expect.stringContaining("cannot both be set") } },
+		it("rejects non-boolean backgroundToolAllowlistMode on first load and preserves last valid policy on reload", async () => {
+			const invalid = SettingsManager.inMemory({
+				backgroundToolAllowlistMode: "true" as unknown as boolean,
+			});
+			expect(invalid.getBackgroundToolPolicy()).toEqual({ kind: "disabled" });
+			expect(invalid.drainErrors()).toMatchObject([
+				{ scope: "global", error: { message: expect.stringContaining("backgroundToolAllowlistMode") } },
 			]);
-		});
 
-		it("diagnoses cross-layer mode conflicts and does not open background execution on first load", () => {
-			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ backgroundToolCalls: {} }));
-			writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ disabledBackgroundToolCalls: [] }));
-
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ backgroundToolAllowlistMode: true }));
 			const manager = SettingsManager.create(projectDir, agentDir);
-
-			expect(manager.getBackgroundToolPolicy()).toEqual({ kind: "disabled" });
-			const errors = manager.drainErrors();
-			expect(errors).toHaveLength(2);
-			expect(errors).toMatchObject([
-				{ scope: "global", error: { message: expect.stringContaining("both in effect") } },
-				{ scope: "project", error: { message: expect.stringContaining("both in effect") } },
-			]);
-		});
-
-		it("keeps the last valid policy when a reload introduces a conflict", async () => {
-			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ disabledBackgroundToolCalls: ["bash"] }));
-			writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ theme: "dark" }));
-			const manager = SettingsManager.create(projectDir, agentDir);
-			expect(manager.getBackgroundToolPolicy()).toEqual({ kind: "denylist", names: ["bash"] });
+			expect(manager.getBackgroundToolPolicy()).toEqual({
+				kind: "policy",
+				allowlistMode: true,
+				disabledNames: [],
+				rules: {},
+			});
 			manager.drainErrors();
 
-			writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ backgroundToolCalls: {} }));
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ backgroundToolAllowlistMode: "false" }));
 			await manager.reload();
-
-			expect(manager.getBackgroundToolPolicy()).toEqual({ kind: "denylist", names: ["bash"] });
-			expect(manager.drainErrors().length).toBeGreaterThan(0);
-
-			writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ theme: "dark" }));
-			await manager.reload();
-			expect(manager.getBackgroundToolPolicy()).toEqual({ kind: "denylist", names: ["bash"] });
+			expect(manager.getBackgroundToolPolicy()).toEqual({
+				kind: "policy",
+				allowlistMode: true,
+				disabledNames: [],
+				rules: {},
+			});
+			expect(manager.drainErrors()).toMatchObject([
+				{ scope: "global", error: { message: expect.stringContaining("backgroundToolAllowlistMode") } },
+			]);
 		});
 
 		it("does not open background execution for invalid first-load denylist settings", () => {
@@ -1097,27 +1226,59 @@ describe("SettingsManager", () => {
 		it("keeps the last valid denylist when a reload breaks the value", async () => {
 			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ disabledBackgroundToolCalls: ["bash"] }));
 			const manager = SettingsManager.create(projectDir, agentDir);
-			expect(manager.getBackgroundToolPolicy()).toEqual({ kind: "denylist", names: ["bash"] });
+			expect(manager.getBackgroundToolPolicy()).toEqual({
+				kind: "policy",
+				allowlistMode: false,
+				disabledNames: ["bash"],
+				rules: {},
+			});
 			manager.drainErrors();
 
 			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ disabledBackgroundToolCalls: [""] }));
 			await manager.reload();
 
-			expect(manager.getBackgroundToolPolicy()).toEqual({ kind: "denylist", names: ["bash"] });
+			expect(manager.getBackgroundToolPolicy()).toEqual({
+				kind: "policy",
+				allowlistMode: false,
+				disabledNames: ["bash"],
+				rules: {},
+			});
 			expect(manager.drainErrors()).toMatchObject([
 				{ scope: "global", error: { message: expect.stringContaining("disabledBackgroundToolCalls[0]") } },
 			]);
 		});
-		it("rejects SDK overrides that conflict with the configured mode", () => {
+
+		it("allows SDK overrides combining backgroundToolCalls and disabledBackgroundToolCalls", () => {
 			const manager = SettingsManager.inMemory({
 				disabledBackgroundToolCalls: ["bash"],
 			});
 
-			manager.applyOverrides({ backgroundToolCalls: {} });
+			manager.applyOverrides({ backgroundToolCalls: { shell: { detachAfterSeconds: 900 } } });
 
-			expect(manager.getBackgroundToolPolicy()).toEqual({ kind: "denylist", names: ["bash"] });
+			expect(manager.getBackgroundToolPolicy()).toEqual({
+				kind: "policy",
+				allowlistMode: false,
+				disabledNames: ["bash"],
+				rules: { shell: { detachAfterSeconds: 900 } },
+			});
+			expect(manager.drainErrors()).toEqual([]);
+		});
+
+		it("rejects non-boolean SDK overrides for backgroundToolAllowlistMode", () => {
+			const manager = SettingsManager.inMemory({
+				backgroundToolAllowlistMode: true,
+			});
+
+			manager.applyOverrides({ backgroundToolAllowlistMode: null as unknown as boolean });
+
+			expect(manager.getBackgroundToolPolicy()).toEqual({
+				kind: "policy",
+				allowlistMode: true,
+				disabledNames: [],
+				rules: {},
+			});
 			expect(manager.drainErrors()).toMatchObject([
-				{ scope: "global", error: { message: expect.stringContaining("cannot both be set") } },
+				{ scope: "global", error: { message: expect.stringContaining("backgroundToolAllowlistMode") } },
 			]);
 		});
 	});

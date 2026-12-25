@@ -44,8 +44,9 @@ See [Choose a Model](models.md) for model selection and thinking controls.
 | Setting | Type | Default | Description |
 |---|---|---|---|
 | `defaultTools` | `string[]` | `read`, `bash`, `edit`, `write` | Tools enabled at startup. Plain names replace the defaults; `+name` adds a tool and `-name` removes one. An empty array disables all built-in tools but not extension or SDK tools. |
-| `backgroundToolCalls` | object | Unset | Allow only `bash`, `powershell`, and the named tools to run in the background. A rule can set `detachAfterSeconds`. |
-| `disabledBackgroundToolCalls` | `string[]` | `[]` when neither setting is present | Keep the named tools in the foreground. Cannot be combined with `backgroundToolCalls`. |
+| `backgroundToolAllowlistMode` | boolean | `false` | Select the background execution mode. Only `true` enables allowlist mode (built-in `bash` and `powershell` minus `disabledBackgroundToolCalls`); omitted or `false` selects denylist mode. |
+| `backgroundToolCalls` | object | `{}` | Per-tool `detachAfterSeconds` auto-detach timing overrides. Its keys never grant or revoke background eligibility; can be combined with `disabledBackgroundToolCalls`. |
+| `disabledBackgroundToolCalls` | `string[]` | `[]` | Exact registered tool names that must stay in the foreground in both modes. Can be combined with `backgroundToolCalls`. |
 | `codemode.mode` | `"on"` \| `"only"` | `"on"` | How the `codemode` tool presents tools while it is active. `on`: declared tools get a note on calling them from scripts appended to their description, and the `codemode` prompt section lists only tools that are not declared. `only`: the section also lists the active built-in and extension tools with their declarations, and they are hidden from the model, so it reaches them through `codemode`. |
 | `codemode.inlineBudget` | number | `0` | Estimated tokens (characters / 4) the `codemode` prompt section may spend on tool declarations. Tools that do not fit are named, or only their namespace is listed, and scripts look up their APIs with `api()`. |
 
@@ -65,9 +66,38 @@ This replaces `bash` with `powershell` and enables `grep`: `["-bash", "+powershe
 
 The `tool_task` management tool remains available even with an empty `defaultTools` array; when using `--tools` with plain names, include `tool_task` explicitly when needed.
 
-By default, ordinary tools that the model can call can run in the background, including extension, SDK, and direct MCP tools. Use `"disabledBackgroundToolCalls": ["report"]` to keep `report` in the foreground. A direct call can still run, but it cannot detach, and `long_turn` cannot start it. Use exact registered names, including the full name of a direct MCP tool. Names disabled in either user or project settings stay disabled. The restriction also applies to targets dispatched through Pi by a background tool.
+The three background settings each have one meaning and do not depend on whether the others are set:
 
-To retain the old shell-only background defaults, set `"backgroundToolCalls": {}` explicitly. To allow another tool as well, use e.g. `"backgroundToolCalls": {"long_report": {"detachAfterSeconds": 900}}`. An empty rule uses 600 seconds. A threshold must be positive and finite. Do not set both list modes, even across user and project settings: Pi reports a configuration conflict.
+- `backgroundToolAllowlistMode` chooses the mode after user and project settings are merged. Omitted and `false` select denylist mode (every directly callable non-management tool minus `disabledBackgroundToolCalls`, including extension, SDK, and direct MCP tools). Only `true` selects allowlist mode (only built-in `bash` and `powershell` minus `disabledBackgroundToolCalls`; overriding plugins with the same name do not inherit built-in eligibility). Omitting this key in project settings does not override a user-level `true`; an explicit `false` in project settings does.
+- `disabledBackgroundToolCalls` lists exact registered tool names (including the full name of a direct MCP tool) that must stay in the foreground in both modes. A direct call can still run, but it cannot detach, and `long_turn` cannot start it. Names disabled in either user or project settings are unioned and stay disabled. The restriction also applies to targets dispatched through Pi by a background tool.
+- `backgroundToolCalls` only configures per-tool `detachAfterSeconds` auto-detach thresholds (positive finite numbers) for tools already allowed to run in the background. Its keys never add tools to the allowlist or remove them from the denylist. Project entries override user entries per tool name; an empty entry `{}` resets a tool's threshold to 600 seconds. Timing entries for disallowed tools are ignored.
+
+Both `backgroundToolCalls` and `disabledBackgroundToolCalls` may be set at the same time in either mode without conflict. Invalid values (a non-boolean switch, a non-positive or non-finite `detachAfterSeconds`, or malformed disabled names) and unreadable settings files never widen background execution: Pi keeps the last valid policy, or disables background execution when no valid policy has loaded yet.
+
+> **Breaking change:** Existing configurations that set only `backgroundToolCalls` without `backgroundToolAllowlistMode` now run in denylist mode with per-tool detach timing instead of acting as an allowlist. For example, setting only `ctx_execute` to 600 seconds no longer limits background execution to `ctx_execute`. To keep specific tools in the foreground, list them in `disabledBackgroundToolCalls`. Setting `"backgroundToolAllowlistMode": true` only allows built-in `bash` and `powershell` and does not restore an arbitrary-tool allowlist.
+
+Example — denylist mode keeping `report` in the foreground while giving `shell` a 900-second detach threshold (other allowed tools keep the 600-second default):
+
+```json
+{
+  "disabledBackgroundToolCalls": ["report"],
+  "backgroundToolCalls": {
+    "shell": { "detachAfterSeconds": 900 }
+  }
+}
+```
+
+Example — allowlist mode allowing only built-in `powershell` (`bash` is excluded by the denylist, and `shell` is ignored despite its timing entry):
+
+```json
+{
+  "backgroundToolAllowlistMode": true,
+  "disabledBackgroundToolCalls": ["bash"],
+  "backgroundToolCalls": {
+    "shell": { "detachAfterSeconds": 900 }
+  }
+}
+```
 
 For ordinary calls the default foreground wait is 600 seconds; waiting this long does not cancel the call. A call that detaches this way gets the same renewable lease and expiry notice as `long_turn`, counted from detach. Without an explicit shell rule, `bash` and `powershell` auto-detach only when their timeout is omitted or greater than 1200 seconds. User-entered `!` and `!!` commands are not managed. The `long_turn` and `tool_task` management tools cannot themselves run in the background. See [Manage long-running tool calls](usage.md#manage-long-running-tool-calls).
 
