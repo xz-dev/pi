@@ -137,6 +137,7 @@ jobs:
             +refs/heads/patch/extension-prebundle:refs/remotes/origin/patch/extension-prebundle \
             +refs/heads/patch/concurrent-session-branches:refs/remotes/origin/patch/concurrent-session-branches \
             +refs/heads/patch/tui-native-o3:refs/remotes/origin/patch/tui-native-o3 \
+            +refs/heads/patch/explicit-background-tool-mode:refs/remotes/origin/patch/explicit-background-tool-mode \
 
           # Driver source: the replay script comes
           # from the reviewed ci snapshot, never from a stale generated-main
@@ -227,6 +228,7 @@ jobs:
             extension-prebundle \
             concurrent-session-branches \
             tui-native-o3 \
+            explicit-background-tool-mode \
           ; do
             rebuild_args+=(--patch "$ref=$(git rev-parse "origin/patch/$ref")")
           done
