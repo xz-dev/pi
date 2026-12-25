@@ -908,7 +908,9 @@ describe("coding-agent managed tool executions", () => {
 		const busy = hangTool("busy");
 		const harness = await createHarness({
 			tools: [hang.tool, busy.tool],
-			settings: { backgroundToolCalls: { hang: { detachAfterSeconds: 1 } } },
+			settings: {
+				backgroundToolCalls: { hang: { detachAfterSeconds: 1 }, busy: { detachAfterSeconds: 1200 } },
+			},
 		});
 		harnesses.push(harness);
 		harness.setResponses([
