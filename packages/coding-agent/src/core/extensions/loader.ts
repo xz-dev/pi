@@ -1,5 +1,10 @@
 /**
- * Extension loader - loads TypeScript extension modules using jiti.
+ * Extension loader.
+ *
+ * The default follows the install plan: a prebundle when one was recorded, otherwise jiti.
+ * A bundle that fails to evaluate falls back to jiti in the same process. `PI_EXTENSION_LOADER=jiti`
+ * forces jiti, and `PI_EXTENSION_LOADER=bun-native` forces Bun's loader on the original source.
+ * Node has no Bun loader, so a recorded bundle is imported through jiti there.
  *
  */
 
@@ -48,9 +53,10 @@ import type {
 	ToolDefinition,
 	ToolNamespace,
 	ToolRendererResolver,
+	UsageRecord,
 } from "./types.ts";
 import { installExtensionNodeFallbackNodeHooks } from "./node-fallback-node-hooks.ts";
-import type { ToolRenderers, UsageRecord } from "./types.ts";
+import type { ToolRenderers } from "./types.ts";
 import {
 	bindExtensionNodeFallbackCallback,
 	type ExtensionNodeFallbackOwner,
@@ -66,6 +72,21 @@ import { extensionNodeFallbackLoaderOptions } from "./node-fallback-transform.ts
 
 const require = createRequire(import.meta.url);
 
+import { extensionJitiFsCacheDir } from "./extension-jiti-prewarm.ts";
+import {
+	extensionInstallRevision,
+	findExtensionLoadPlan,
+	noteExtensionLoad,
+	prepareInstalledExtension,
+} from "./extension-load-plan.ts";
+import { countExtensionFallback } from "./extension-startup-diagnostics.ts";
+import {
+	beginStartupFreshnessRound,
+	endStartupFreshnessRound,
+	readStartupDecision,
+	verifyStartupDecision,
+} from "./extension-startup-store.ts";
+
 const isNodeSeaBinary =
 	("sea" in process.features && process.features.sea === true) ||
 	process.getBuiltinModule("node:sea")?.isSea() === true;
@@ -79,6 +100,14 @@ function getCreateJiti(): Promise<typeof createJiti> {
 		(module) => module.createJiti,
 	);
 	return createJitiPromise;
+}
+
+/** Which loader will import the next extension. Unset follows the install plan, then jiti. */
+export function extensionLoaderKind(): "bun-native" | "jiti" | "installed" {
+	const requested = process.env.PI_EXTENSION_LOADER;
+	if (requested === "bun-native") return "bun-native";
+	if (requested === "jiti" || requested === "legacy") return "jiti";
+	return "installed";
 }
 
 let virtualModulesPromise: Promise<Record<string, unknown>> | undefined;
@@ -451,7 +480,9 @@ function createExtensionAPI(
 					return {
 						...(renderers.renderShell ? { renderShell: renderers.renderShell } : {}),
 						...(renderers.renderCall ? { renderCall: keep(renderers.renderCall, passed?.renderCall) } : {}),
-						...(renderers.renderResult ? { renderResult: keep(renderers.renderResult, passed?.renderResult) } : {}),
+						...(renderers.renderResult
+							? { renderResult: keep(renderers.renderResult, passed?.renderResult) }
+							: {}),
 					};
 				}) as ToolRendererResolver,
 			);
@@ -696,6 +727,176 @@ function isCurrentCacheToken(cacheToken: ExtensionCacheToken | undefined): cache
 	);
 }
 
+async function loadWithBunNative(
+	extensionPath: string,
+	cacheToken: ExtensionCacheToken | undefined,
+	owner: ExtensionNodeFallbackOwner | undefined,
+): Promise<ExtensionFactory | undefined> {
+	if (!isBunRuntime) {
+		throw new Error("PI_EXTENSION_LOADER=bun-native requires the Bun runtime");
+	}
+	const nativeLoader = await import("./bun-native-loader.ts");
+	const factory = await nativeLoader.loadWithBunNativeExtensionLoader(extensionPath, owner);
+	if (typeof factory !== "function") return undefined;
+	if (isCurrentCacheToken(cacheToken)) extensionCache.set(extensionPath, factory);
+	return factory;
+}
+
+async function loadWithJiti(
+	extensionPath: string,
+	cacheToken: ExtensionCacheToken | undefined,
+	owner: ExtensionNodeFallbackOwner | undefined,
+): Promise<ExtensionFactory | undefined> {
+	// Under Bun this branch is the compiled-binary loader: jiti/static, tryNative off, rewrite plugin.
+	// The non-static jiti entry's Babel hook does not run under Bun (`_transform is not a function`).
+	// Node never installs the plugin; it still rewrites child_process imports through jiti.
+	const emulateReleaseBunLoader = isBunRuntime;
+	const staticCreateJiti = () => import("./jiti-static-loader.ts").then((module) => module.createJiti);
+	if (isBundledNode) await installExtensionNodeFallbackNodeHooks();
+	const createJitiImpl = emulateReleaseBunLoader ? await staticCreateJiti() : await getCreateJiti();
+	const fallbackLoader = extensionNodeFallbackLoaderOptions();
+	const mergeVirtualModules = (base: Record<string, unknown> | undefined) => ({
+		virtualModules: { ...base, ...fallbackLoader.virtualModule },
+	});
+	// The cache key does not include Babel plugins. The Bun loader and prewarm share one directory
+	// and the same transform, so a hit is the rewritten source. Node keeps the cache off.
+	const transformOptions = emulateReleaseBunLoader
+		? {
+				transformOptions: fallbackLoader.transformOptions,
+				fsCache: extensionJitiFsCacheDir(),
+				interopDefault: true as const,
+			}
+		: { transformOptions: fallbackLoader.transformOptions, fsCache: false as const };
+	// Compiled binaries and the bundled Node distribution use embedded modules.
+	// Source TypeScript reuses host modules and root tsconfig paths. Unbundled
+	// Node builds use dist aliases and do not need the bundled virtual modules.
+	const resolutionOptions =
+		usesEmbeddedModules || emulateReleaseBunLoader
+			? { ...mergeVirtualModules(await getVirtualModules()), tryNative: false, ...transformOptions }
+			: isTypeScriptSourceRuntime
+				? { ...mergeVirtualModules(await getVirtualModules()), tsconfigPaths: true, ...transformOptions }
+				: { alias: getAliases(), ...mergeVirtualModules(undefined), ...transformOptions };
+	const jiti = createJitiImpl(import.meta.url, {
+		moduleCache: false,
+		...resolutionOptions,
+	});
+
+	const loadModule = () => jiti.import(extensionPath, { default: true });
+	const module = owner ? await runWithExtensionNodeFallbackOwner(owner, loadModule) : await loadModule();
+	const factory = module as ExtensionFactory;
+	if (typeof factory !== "function") {
+		return undefined;
+	}
+	if (isCurrentCacheToken(cacheToken)) {
+		extensionCache.set(extensionPath, factory);
+	}
+	return factory;
+}
+
+function packageRootForEntry(filename: string): string | undefined {
+	let directory = path.dirname(filename);
+	for (;;) {
+		if (fs.existsSync(path.join(directory, "package.json"))) return directory;
+		const parent = path.dirname(directory);
+		if (parent === directory) return undefined;
+		directory = parent;
+	}
+}
+
+async function ensureStartupDecision(extensionPath: string) {
+	const existing = readStartupDecision(extensionPath);
+	if (existing && verifyStartupDecision(existing).ok) return existing;
+	const root = packageRootForEntry(extensionPath);
+	const manifestPath = root ? path.join(root, "package.json") : undefined;
+	let managed = false;
+	if (root && manifestPath && fs.existsSync(manifestPath)) {
+		try {
+			const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as { pi?: { extensions?: string[] } };
+			managed = (manifest.pi?.extensions ?? []).some(
+				(entry) => canonicalizePath(path.resolve(root, entry)) === extensionPath,
+			);
+		} catch {
+			managed = false;
+		}
+	}
+	await prepareInstalledExtension(root ?? path.dirname(extensionPath), {
+		entries: [extensionPath],
+		...(managed ? {} : { packagePlan: "skip" as const }),
+		...(managed && root ? { revision: extensionInstallRevision(root) } : {}),
+	});
+	const decision = readStartupDecision(extensionPath);
+	if (decision && verifyStartupDecision(decision).ok) return decision;
+	return undefined;
+}
+
+async function loadBundle(
+	bundlePath: string,
+	extensionPath: string,
+	cacheToken: ExtensionCacheToken | undefined,
+	owner: ExtensionNodeFallbackOwner | undefined,
+	verified: boolean,
+): Promise<ExtensionFactory | undefined> {
+	const factory = isBunRuntime
+		? await loadWithBunNative(bundlePath, undefined, owner)
+		: await loadWithJiti(bundlePath, undefined, owner);
+	if (typeof factory !== "function") throw new Error("bundle did not export a factory");
+	if (isCurrentCacheToken(cacheToken)) extensionCache.set(extensionPath, factory);
+	return factory;
+}
+
+async function loadInstalledExtension(
+	extensionPath: string,
+	cacheToken: ExtensionCacheToken | undefined,
+	owner: ExtensionNodeFallbackOwner | undefined,
+): Promise<ExtensionFactory | undefined> {
+	const decision = await ensureStartupDecision(extensionPath);
+	const verifiedPath = decision?.choice === "bundle" ? decision.artifact?.path : undefined;
+	const hinted = decision ? undefined : findExtensionLoadPlan(extensionPath);
+	const hintedPath =
+		hinted?.entry.choice === "bundle" && hinted.bundlePath && fs.existsSync(hinted.bundlePath)
+			? hinted.bundlePath
+			: undefined;
+	const bundlePath = verifiedPath ?? hintedPath;
+	if (bundlePath) {
+		try {
+			const factory = await loadBundle(bundlePath, extensionPath, cacheToken, owner, verifiedPath !== undefined);
+			noteExtensionLoad({
+				choice: "bundle",
+				planned: "bundle",
+				reason: decision?.reason ?? hinted?.entry.reason ?? "prebundle",
+				entry: extensionPath,
+				actualPath: bundlePath,
+				hit: verifiedPath !== undefined,
+			});
+			return factory;
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			countExtensionFallback();
+			const factory = await loadWithJiti(extensionPath, cacheToken, owner);
+			// The bundle may have run top-level code before throwing. jiti evaluates the original source again.
+			noteExtensionLoad({
+				choice: "jiti",
+				planned: "bundle",
+				reason: `bundle failed (${message}); side effects from the bundle's top-level evaluation may already have run`,
+				entry: extensionPath,
+				actualPath: extensionPath,
+				hit: false,
+			});
+			return factory;
+		}
+	}
+	const factory = await loadWithJiti(extensionPath, cacheToken, owner);
+	noteExtensionLoad({
+		choice: "jiti",
+		planned: decision?.choice ?? hinted?.entry.choice ?? "jiti",
+		reason: decision?.reason ?? hinted?.entry.reason ?? "no install plan",
+		entry: extensionPath,
+		actualPath: extensionPath,
+		hit: decision?.choice === "jiti",
+	});
+	return factory;
+}
+
 async function loadExtensionModule(
 	extensionPath: string,
 	cacheToken?: ExtensionCacheToken,
@@ -708,41 +909,22 @@ async function loadExtensionModule(
 		}
 	}
 
-	if (isBundledNode) await installExtensionNodeFallbackNodeHooks();
-	const createJitiImpl = await getCreateJiti();
-	// Plain Bun already loads modules natively; the fallback exists only in the compiled Bun binary.
-	// Node runtimes use jiti's transform path either way, so tests exercise the same rewrite there.
-	const fallbackLoader = !isBunRuntime || isBunBinary ? extensionNodeFallbackLoaderOptions() : undefined;
-	const mergeVirtualModules = (base: Record<string, unknown> | undefined) => {
-		const merged = fallbackLoader ? { ...base, ...fallbackLoader.virtualModule } : base;
-		return merged ? { virtualModules: merged } : {};
-	};
-	// jiti's filesystem cache key does not include Babel plugins. Never share entries between
-	// the child_process rewrite and an untransformed load of the same extension file.
-	const transformOptions = fallbackLoader ? { transformOptions: fallbackLoader.transformOptions, fsCache: false } : {};
-	// Compiled binaries and the bundled Node distribution use embedded modules.
-	// Source TypeScript reuses host modules and root tsconfig paths. Unbundled
-	// Node builds use dist aliases and do not need the bundled virtual modules.
-	const resolutionOptions = usesEmbeddedModules
-		? { ...mergeVirtualModules(await getVirtualModules()), tryNative: false, ...transformOptions }
-		: isTypeScriptSourceRuntime
-			? { ...mergeVirtualModules(await getVirtualModules()), tsconfigPaths: true, ...transformOptions }
-			: { alias: getAliases(), ...mergeVirtualModules(undefined), ...transformOptions };
-	const jiti = createJitiImpl(import.meta.url, {
-		moduleCache: false,
-		...resolutionOptions,
-	});
-
-	const loadModule = () => jiti.import(canonicalizePath(extensionPath), { default: true });
-	const module = owner ? await runWithExtensionNodeFallbackOwner(owner, loadModule) : await loadModule();
-	const factory = module as ExtensionFactory;
-	if (typeof factory !== "function") {
-		return undefined;
+	const canonicalExtensionPath = canonicalizePath(extensionPath);
+	const kind = extensionLoaderKind();
+	if (kind === "bun-native") return loadWithBunNative(canonicalExtensionPath, cacheToken, owner);
+	if (kind === "jiti") {
+		const factory = await loadWithJiti(canonicalExtensionPath, cacheToken, owner);
+		noteExtensionLoad({
+			choice: "jiti",
+			planned: "jiti",
+			reason: "PI_EXTENSION_LOADER=jiti",
+			entry: canonicalExtensionPath,
+			actualPath: canonicalExtensionPath,
+			hit: false,
+		});
+		return factory;
 	}
-	if (isCurrentCacheToken(cacheToken)) {
-		extensionCache.set(extensionPath, factory);
-	}
-	return factory;
+	return loadInstalledExtension(canonicalExtensionPath, cacheToken, owner);
 }
 
 /**
@@ -859,39 +1041,44 @@ async function loadExtensionsInternal(
 	const extensions: Extension[] = [];
 	const errors: Array<{ path: string; error: string }> = [];
 	const warnings: Array<{ path: string; warning: string }> = [];
-	const cacheToken = useCache ? useExtensionCacheCwd(cwd) : undefined;
-	const resolvedCwd = cacheToken?.cwd ?? resolvePath(cwd);
-	const resolvedEventBus = eventBus ?? createEventBus();
-	const resolvedRuntime = runtime ?? createExtensionRuntime();
-	const resolvedPolicy = normalizeExtensionNodeFallbackPolicy(policy);
-	setExtensionNodeFallbackExclusions(resolvedRuntime, resolvedPolicy.exclusions);
+	beginStartupFreshnessRound();
+	try {
+		const cacheToken = useCache ? useExtensionCacheCwd(cwd) : undefined;
+		const resolvedCwd = cacheToken?.cwd ?? resolvePath(cwd);
+		const resolvedEventBus = eventBus ?? createEventBus();
+		const resolvedRuntime = runtime ?? createExtensionRuntime();
+		const resolvedPolicy = normalizeExtensionNodeFallbackPolicy(policy);
+		setExtensionNodeFallbackExclusions(resolvedRuntime, resolvedPolicy.exclusions);
 
-	for (const extPath of paths) {
-		const { extension, error } = await loadExtension(
-			extPath,
-			resolvedCwd,
-			resolvedEventBus,
-			resolvedRuntime,
-			cacheToken,
-			resolvedPolicy,
-		);
+		for (const extPath of paths) {
+			const { extension, error } = await loadExtension(
+				extPath,
+				resolvedCwd,
+				resolvedEventBus,
+				resolvedRuntime,
+				cacheToken,
+				resolvedPolicy,
+			);
 
-		if (error) {
-			errors.push({ path: extPath, error });
-			continue;
+			if (error) {
+				errors.push({ path: extPath, error });
+				continue;
+			}
+
+			if (extension) {
+				extensions.push(extension);
+			}
 		}
 
-		if (extension) {
-			extensions.push(extension);
-		}
+		return {
+			extensions,
+			errors,
+			warnings,
+			runtime: resolvedRuntime,
+		};
+	} finally {
+		endStartupFreshnessRound();
 	}
-
-	return {
-		extensions,
-		errors,
-		warnings,
-		runtime: resolvedRuntime,
-	};
 }
 
 export async function loadExtensions(
