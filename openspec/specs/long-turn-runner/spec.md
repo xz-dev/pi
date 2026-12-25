@@ -8,15 +8,15 @@
 
 ### Requirement: 立即托管已授权的命令
 
-Pi SHALL 接受 `long_turn({func_data:{name,arguments}, running_time_sec?})`，按当前会话解析注册名，用原工具的 JSON 参数执行一次。目标必须既能被模型直接调用，又允许后台执行；不按内置、扩展、SDK 或 MCP 来源划分资格。Pi SHALL 沿用原工具的权限、参数校验、调用钩子和执行约束；成功时立即返回一个能用 `tool_task` 管理的会话任务 ID。拒绝时 SHALL 不执行目标、不登记任务。`long_turn` 和 `tool_task` 本身不是可后台执行的目标。
+Pi SHALL 接受 `long_turn({func_data:{name,arguments}, running_time_sec?})`；`arguments` 是原工具的 JSON 对象。目标必须是当前会话可直接调用、并且按生效后台策略允许后台执行的普通工具。资格由 `backgroundToolAllowlistMode`、`disabledBackgroundToolCalls` 和内置 `bash`/`powershell` 规则决定，不由 `backgroundToolCalls` 的键决定，也不按内置、扩展、SDK 或 MCP 来源划分。Pi SHALL 沿用目标的参数校验、调用钩子和执行约束。启动成功 SHALL 返回一个会话任务 ID，使 agent 可立即使用 `tool_task`，无需等待命令完成或达到普通工具的自动转后台阈值。拒绝时 SHALL 不执行目标、不登记任务。`long_turn` 和 `tool_task` 本身不是可后台执行的目标。
 
 #### Scenario: 构建和其他工作并行
-- **WHEN** agent 用 `long_turn` 启动允许后台执行的 `bash` 构建
-- **THEN** 它立即得到任务 ID；命令只执行一次，不需要 `&`，也不等待自动转后台阈值。
+- **WHEN** agent 用 `{"func_data":{"name":"bash","arguments":{"command":"npm run build"}}}` 启动一个尚未完成、且后台策略允许的 `bash` 构建
+- **THEN** 它得到任务 ID，能在同一会话处理别的工作；命令只执行一次，不需要 `&`。
 
 #### Scenario: 包装不扩大权限
-- **WHEN** 目标未知、在当前会话不可直接调用、只允许前台执行、参数无效、被钩子拒绝，或会话不允许使用所需的 `tool_task` 管理工具
-- **THEN** Pi 返回可区分原因的错误，不运行目标或登记任务；同名覆盖不继承原生进程所有权，不能通过递归包装或调用管理工具绕过限制。
+- **WHEN** 目标未获准、后台策略不允许该注册名、参数无效、被钩子阻止，或工具白名单不允许提供 `tool_task` 管理手段
+- **THEN** Pi 不执行命令，也不留下不可管理的运行任务；不能用同名覆盖工具、递归 `long_turn`、`backgroundToolCalls` 的键或外部托管来绕过限制。
 
 #### Scenario: 启动允许后台执行的扩展或 MCP 工具
 - **WHEN** 模型用有效参数包装一个可直接调用的报告插件或 MCP 工具
@@ -182,25 +182,37 @@ Pi 的内置交互式 `Working` 指示 SHALL 在已有标签后以 ` | ` 分隔�
 - **WHEN** 目标调用预计需要 90 秒，但模型需要直接等待结果
 - **THEN** 描述指引直接调用原工具；耗时长本身不是使用 `long_turn` 的理由。
 
-### Requirement: 两种后台入口共享工具名单
+### Requirement: 后台模式只由显式开关决定
 
-Pi SHALL 用同一份生效设置判断普通调用能否自动转后台，以及 `long_turn` 能否立即托管。`backgroundToolCalls` 按注册名配置白名单及已有的单工具阈值；白名单与内置 `bash`、`powershell` 取并集。`disabledBackgroundToolCalls` 为按注册名精确匹配的黑名单；除管理工具外，不预置普通工具黑名单。两项均未设置 SHALL 等价于 `disabledBackgroundToolCalls: []`，而非 `backgroundToolCalls: {}`。两项同时生效 SHALL 报配置冲突，不静默放宽权限。默认自动转后台阈值仍为 600 秒；shell 既有的自动转后台条件与原工具超时继续独立生效。
+Pi SHALL 用合并后的 `backgroundToolAllowlistMode` 选择后台模式：缺省与 `false` 是黑名单模式，只有 `true` 是白名单模式；MUST NOT 按 `backgroundToolCalls` 或 `disabledBackgroundToolCalls` 是否出现推断模式。`disabledBackgroundToolCalls` 在两种模式都只表示精确禁止后台的注册名数组；`backgroundToolCalls` 在两种模式都只表示 `detachAfterSeconds?` 时间条目，其键 MUST NOT 授予或取消资格，两者可共存且不报冲突。黑名单模式允许可直接调用的普通工具扣除黑名单；白名单模式只允许内置 `bash`/`powershell` 扣除黑名单，同名插件不继承内置资格。`long_turn` 和 `tool_task` 在两种模式都不能后台。
 
-#### Scenario: 默认允许普通插件和直接 MCP 工具
-- **WHEN** 用户未设置两项，或只设置 `disabledBackgroundToolCalls: []`
-- **THEN** 可直接调用的普通工具都具备后台资格；普通插件调用在前台未完成且达到默认阈值时可以转后台，显式包装则无需先等待 600 秒。
+#### Scenario: 缺省是黑名单
+- **WHEN** 用户两个名单和开关都没写，或只写 `disabledBackgroundToolCalls: []`
+- **THEN** 可直接调用的普通工具都能后台。普通调用达到 600 秒可以转后台；`long_turn` 不需要先等 600 秒。
 
-#### Scenario: 白名单区分缺省与显式空对象
-- **WHEN** 用户设置 `backgroundToolCalls: {}`，或仅为 `report` 设置 `detachAfterSeconds: 90`
-- **THEN** 前者仅允许内置白名单；后者还允许 `report`，普通调用按 90 秒转后台。未列出的普通工具仍可直接在前台运行，但不能被 `long_turn` 包装。
+#### Scenario: 时间条目不改变资格
+- **WHEN** 开关缺省或为 `false`，黑名单含 `report`，并且 `backgroundToolCalls` 只给 `shell` 设置 `detachAfterSeconds: 900`
+- **THEN** `report` 可以前台调用，但不能自动转后台，也不能被 `long_turn` 启动。`shell` 可以后台，普通调用按 900 秒转后台。其它未列入黑名单的普通工具仍按 600 秒转后台。
 
-#### Scenario: 黑名单优先于内置 shell 的默认后台资格
-- **WHEN** 用户设置 `disabledBackgroundToolCalls: ["bash", "report"]`
-- **THEN** 两者在前台可调用，即使超过等待阈值仍不转后台；显式包装时在目标启动前即被拒绝。其余可调用的普通工具仍具备后台资格。
+#### Scenario: 白名单不能靠时间条目扩员
+- **WHEN** 用户设置 `backgroundToolAllowlistMode: true`，黑名单含 `bash`，并且 `backgroundToolCalls` 给 `shell` 设置了 `detachAfterSeconds`
+- **THEN** 只有内置 `powershell` 可以后台。内置 `bash` 被黑名单扣除。`shell` 不能后台，它的时间条目不生效。
 
-#### Scenario: 不能依靠空配置或管理工具绕过限制
-- **WHEN** 两项均显式设置（包括空值 `{}` 与 `[]`），或名单中显式包含 `tool_task` 或 `long_turn` 以尝试将它们后台化
-- **THEN** 前者诊断为冲突，不当作未配置；后者不能后台化管理工具，其正常管理操作仍可使用。
+#### Scenario: 显式 false 与两个名单共存
+- **WHEN** 用户同时设置 `backgroundToolAllowlistMode: false`、空的或非空的 `disabledBackgroundToolCalls`，以及 `backgroundToolCalls`
+- **THEN** Pi 按黑名单模式执行，不报告模式冲突，也不把 `backgroundToolCalls` 的键当成允许名单。
+
+### Requirement: 后台策略合并与时间规则保持失败关闭
+
+普通调用和 `long_turn` SHALL 共享同一份资格与时间规则：获准工具无条目时默认 600 秒，内置 `bash`/`powershell` 无条目时继续要求 `timeout` 缺省或大于 1200 秒；有条目时只用该 `detachAfterSeconds`，不再叠加 `timeout` 条件；不允许后台的工具忽略其条目。全局和项目设置 SHALL 先合并再解释缺省：缺省开关不得压掉另一层已有值，项目明确布尔值覆盖全局，合并仍无该键时才是 `false`；黑名单取并集；同一工具时间条目由项目覆盖全局。非法开关、非法时间或不可读文件 SHALL 保留上一份有效策略，首次加载不开放后台。
+
+#### Scenario: 项目层不能用缺省覆盖全局开关
+- **WHEN** 全局设置 `backgroundToolAllowlistMode: true`，项目设置没有这个键，但项目设置含有 `disabledBackgroundToolCalls` 或 `backgroundToolCalls`
+- **THEN** 生效模式仍是白名单。项目层若明确写 `false`，则覆盖为黑名单。
+
+#### Scenario: 无效配置不放宽后台
+- **WHEN** 开关不是布尔值、`detachAfterSeconds` 不是正的有限数，或全局或项目设置文件无法读取
+- **THEN** Pi 不把该状态解释成黑名单全开放。已有上一份有效策略时继续使用它；首次加载没有有效策略时，普通调用和 `long_turn` 都不进入后台。
 
 ### Requirement: 间接调度不能绕过前台限制
 
