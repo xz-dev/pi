@@ -5,6 +5,9 @@
 	"type": "module",
 	"browser": {
 		"@xz-dev/ai-transport": "./dist/utils/ai-transport-browser.js",
+		"@xz-dev/ai-transport/request-compression": "./dist/utils/ai-transport-browser.js",
+		"@xz-dev/ai-transport/transport-label": "./dist/utils/ai-transport-browser.js",
+		"@xz-dev/ai-transport/websocket-compression": "./dist/utils/ai-transport-browser.js",
 		"http-proxy-agent": false,
 		"https-proxy-agent": false
 	},
@@ -92,7 +95,7 @@
 		"@earendil-works/pi-telemetry": "1.11.0",
 		"@google/genai": "3.6.1",
 		"@smithy/node-http-handler": "4.12.1",
-		"@xz-dev/ai-transport": "git+https://github.com/xz-dev/pi-extension-utils.git#c5fbcc0290fc2a2e2b102708f4e92452f731f1e1",
+		"@xz-dev/ai-transport": "git+https://github.com/xz-dev/pi-extension-utils.git#b36630ebdb27afe4b79baba1dbf37f6a54f516aa",
 		"http-proxy-agent": "9.1.0",
 		"https-proxy-agent": "9.1.0",
 		"minimatch": "11.0.3",

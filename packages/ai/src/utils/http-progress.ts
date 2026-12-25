@@ -1,4 +1,4 @@
-import { transportLabel } from "@xz-dev/ai-transport";
+import { transportLabel } from "@xz-dev/ai-transport/transport-label";
 import { observeRequestDispatch, type RequestPhaseObserver } from "@xz-dev/ai-transport/progress";
 import type { StreamOptions } from "../types.ts";
 
