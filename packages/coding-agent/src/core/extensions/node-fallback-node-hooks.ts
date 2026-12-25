@@ -1,9 +1,10 @@
-/** Node module hooks that route native JS extension graphs through the private runtime and host SDK. */
+/** Node counterpart of the Bun fallback plugin: native JS graphs that jiti loads without transforming. */
 
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import { getPackageDir } from "../../config.ts";
 import { canonicalizePath, isPathWithin } from "../../utils/paths.ts";
+import { cachedNativeModuleSource } from "./extension-compat-cache.ts";
 import { extensionNodeFallbackChildProcess } from "./node-fallback-child-process.ts";
 import { extensionNodeFallbackModule } from "./node-fallback-module.ts";
 import { currentExtensionNodeFallbackOwner } from "./node-fallback-owner.ts";
@@ -37,6 +38,10 @@ function shimTarget(specifier: string): ShimKind | undefined {
 	return undefined;
 }
 
+function _shimObject(kind: ShimKind): Record<string, unknown> {
+	return kind === "child-process" ? extensionNodeFallbackChildProcess : extensionNodeFallbackModule;
+}
+
 /** ESM shim text whose named exports mirror the scoped binding. */
 function esmShimSource(kind: ShimKind): string {
 	const names = kind === "child-process" ? CHILD_PROCESS_EXPORTS : Object.keys(extensionNodeFallbackModule);
@@ -55,8 +60,8 @@ let installed: Promise<void> | undefined;
 
 /**
  * jiti hands plain `.cjs`, CommonJS `.js` and asynchronously imported `.mjs` files to Node unchanged,
- * so their `child_process` imports bypass the jiti rewrite. Node's synchronous hooks rewrite those files
- * only while an extension load or callback owns them.
+ * so their `child_process` imports bypass the jiti rewrite. Bun covers the same files with its plugin.
+ * Node's synchronous hooks rewrite those files only while an extension load or callback owns them.
  */
 export function installExtensionNodeFallbackNodeHooks(): Promise<void> {
 	installed ??= install();
@@ -151,6 +156,7 @@ async function install(): Promise<void> {
 				const commonjs = url.endsWith(".cjs");
 				const kind = url.slice(SHIM_SCHEME.length).replace(/\.[cm]js$/, "") as ShimKind;
 				if (commonjs) {
+					// CommonJS consumers receive the scoped binding object itself.
 					return {
 						format: "commonjs",
 						source: `module.exports = globalThis[Symbol.for("pi.extensionNodeFallbackShims")][${JSON.stringify(kind)}];\n`,
@@ -169,7 +175,9 @@ async function install(): Promise<void> {
 					: Buffer.from(loaded.source as Uint8Array).toString("utf8");
 			rewriting = true;
 			try {
-				const contents = nativeExtensionModuleSource(jiti, path, source);
+				const contents = cachedNativeModuleSource(loaded.format === "module" ? "esm" : "cjs", path, source, () =>
+					nativeExtensionModuleSource(jiti, path, source),
+				);
 				return { ...loaded, source: contents };
 			} catch {
 				return loaded;
