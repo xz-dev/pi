@@ -48,7 +48,7 @@ test("extension node fallback gates the Darwin build and the final Linux release
 	assert.equal(acceptEvidence.with["if-no-files-found"], "error");
 });
 
-test("windows binary builds package the native node launcher and fail without zig", () => {
+test("windows bun builds package the native node launcher while node builds skip it", () => {
 	const builder = readFileSync(new URL("./build-binaries.sh", import.meta.url), "utf8");
-	assert.match(builder, /if \[\[ "\$target" == windows-\* \]\]; then\n\t\tlauncher_dir="\$build_dir\/extension-node-fallback"\n\t\tbash native\/extension-node-fallback\/build-zig\.sh "\$launcher_dir"\n\t\tasset_args\+=\(--asset="\$launcher_dir"\)/);
+	assert.match(builder, /if \[\[ "\$\{PI_BUILD_RUNTIME:-node\}" == "bun" \]\]; then[\s\S]*?if \[\[ "\$target" == windows-\* \]\]; then\n\t\t\tlauncher_dir="\$build_dir\/extension-node-fallback"\n\t\t\tbash native\/extension-node-fallback\/build-zig\.sh "\$launcher_dir"\n\t\t\tasset_args\+=\(--asset="\$launcher_dir"\)/);
 });

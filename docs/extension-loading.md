@@ -2,7 +2,7 @@
 
 How an installed extension becomes a factory in the Pi process. One mechanism owns each concern. A later layer does not reimplement an earlier one, and a single package does not get its own loader.
 
-This is `patch/extension-prebundle`, applied after `patch/node-fallback-pi-fabric-compat`. The patch branch is in `PATCH_ORDER`.
+This is `patch/node-extension-runtime`, applied after `patch/extension-node-toolchain`. The patch branch is in `PATCH_ORDER`. (The legacy Bun branches `patch/extension-node-fallback`, `patch/node-fallback-pi-fabric-compat`, and `patch/extension-prebundle` remain intact on remote, retired from replay.)
 
 ## Fallback order
 

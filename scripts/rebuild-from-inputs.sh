@@ -220,15 +220,14 @@ PATCH_ORDER=(
 	tui-prompt-feedback
 	process-ownership
 	host-tool-ownership
-	extension-node-fallback
-	node-fallback-pi-fabric-compat
+	extension-node-toolchain
 	bun-native-sdk-import
 	distribution-retry-defaults
 	distribution-default-settings
 	stabilize-extension-message-clicks
 	tui-unconsumed-input
 	p4-mac-xcode-26
-	extension-prebundle
+	node-extension-runtime
 	concurrent-session-branches
 	tui-native-o3
 	explicit-background-tool-mode
@@ -284,9 +283,8 @@ CHAIN_EDGES=(
 	compact-input-dock:responsive-selectors
 	ws-retry-jitter:distribution-retry-defaults
 	async-compaction:distribution-default-settings
-	process-ownership:extension-node-fallback
-	extension-node-fallback:node-fallback-pi-fabric-compat
-	node-fallback-pi-fabric-compat:extension-prebundle
+	process-ownership:extension-node-toolchain
+	extension-node-toolchain:node-extension-runtime
 	tui-prompt-feedback:concurrent-session-branches
 )
 
