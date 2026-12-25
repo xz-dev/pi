@@ -10,7 +10,7 @@ esac
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 output="$script_dir/prebuilds/freebsd-$arch/freebsd-platform-x11.node"
 mkdir -p "$(dirname "$output")"
-"${CC:-cc}" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -Os \
+"${CC:-cc}" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -O3 \
 	-fPIC -pthread -fvisibility=hidden -shared -Wl,-z,nodelete \
 	-I/usr/local/include -L/usr/local/lib -Wl,-rpath,/usr/local/lib \
 	"$script_dir/../linux/src/linux-platform-x11.c" -lxcb -o "$output"
