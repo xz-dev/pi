@@ -1170,14 +1170,18 @@ describe("coding-agent managed tool executions", () => {
 
 		const manager = SettingsManager.create(tempDir, agentDir);
 		expect(manager.getBackgroundToolPolicy()).toEqual({
-			kind: "allowlist",
+			kind: "policy",
+			allowlistMode: false,
+			disabledNames: [],
 			rules: { hang: { detachAfterSeconds: 12 } },
 		});
 
 		writeFileSync(settingsPath, JSON.stringify({ backgroundToolCalls: { hang: { detachAfterSeconds: 0 } } }));
 		await manager.reload();
 		expect(manager.getBackgroundToolPolicy()).toEqual({
-			kind: "allowlist",
+			kind: "policy",
+			allowlistMode: false,
+			disabledNames: [],
 			rules: { hang: { detachAfterSeconds: 12 } },
 		});
 		expect(collectSettingsDiagnostics(manager).some((item) => /backgroundToolCalls/i.test(item.message))).toBe(true);

@@ -87,6 +87,17 @@ describe("generated configuration schemas", () => {
 		expect(settings.properties).toMatchObject({
 			quietStartup: { description: expect.stringContaining("hide all startup output") },
 			defaultTools: { description: expect.stringContaining("+name and -name") },
+			backgroundToolAllowlistMode: {
+				type: "boolean",
+				default: false,
+				description: expect.stringContaining("built-in bash and powershell"),
+			},
+			backgroundToolCalls: {
+				description: expect.stringContaining("do not grant or revoke background eligibility"),
+			},
+			disabledBackgroundToolCalls: {
+				description: expect.stringContaining("Can be combined with backgroundToolCalls"),
+			},
 			fullscreenWheelScrollLines: { description: expect.stringContaining("1 to 100") },
 		});
 	});
@@ -150,6 +161,9 @@ describe("generated configuration schemas", () => {
 				extensionSetting: { enabled: true },
 				queueMode: "all",
 				websockets: true,
+				backgroundToolAllowlistMode: false,
+				backgroundToolCalls: { shell: { detachAfterSeconds: 900 } },
+				disabledBackgroundToolCalls: ["report"],
 				skills: { enableSkillCommands: true, customDirectories: ["./skills"] },
 				retry: { maxDelayMs: 1000 },
 			},
