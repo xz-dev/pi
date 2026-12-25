@@ -63,6 +63,7 @@ import { isStdoutTakenOver } from "./output-guard.ts";
 import { type PiManifest, readPiManifest } from "./pi-manifest.ts";
 import type { PackageSource, SettingsManager, SkillOverrides } from "./settings-manager.ts";
 import { BUILTIN_PATH_PREFIX, getResourcePathKey } from "./source-info.ts";
+import { extensionInstallRevision } from "./extensions/extension-load-plan.ts";
 
 const NETWORK_TIMEOUT_MS = 10000;
 
@@ -1302,6 +1303,7 @@ export class DefaultPackageManager implements PackageManager {
 				if (!existsSync(resolved)) {
 					throw new Error(`Path does not exist: ${resolved}`);
 				}
+				await this.prepareInstalledPackage(resolved);
 				return;
 			}
 			throw new Error(`Unsupported install source: ${source}`);
@@ -1648,6 +1650,9 @@ export class DefaultPackageManager implements PackageManager {
 			}
 		});
 
+		for (const entry of sources) {
+			await this.prepareInstalledPackage(this.getNpmInstallPath(entry.parsed, scope));
+		}
 		this.reportUnchangedNpmUpdates(sources, scope);
 	}
 
@@ -1672,6 +1677,61 @@ export class DefaultPackageManager implements PackageManager {
 				message: `${entry.source} is still ${versionAfter} (registry reports ${entry.targetVersion}); npm registry metadata may be stale, try again in a few minutes`,
 			});
 		}
+	}
+
+	/** Bundle installed extensions and record the load plan. A failure here does not fail install. */
+	private async prepareInstalledPackage(dir: string): Promise<void> {
+		let pending = pendingExtensionPrepare.get(this);
+		if (!pending) {
+			pending = new Set();
+			pendingExtensionPrepare.set(this, pending);
+		}
+		pending.add(dir);
+		if ((extensionPrepareDepth.get(this) ?? 0) === 0) await this.settleInstalledExtensions();
+	}
+
+	/** Write decisions queued by install and update. A batch in progress waits until dependencies have settled. */
+	async settleInstalledExtensions(): Promise<void> {
+		if ((extensionPrepareDepth.get(this) ?? 0) > 0) return;
+		const pending = pendingExtensionPrepare.get(this);
+		if (!pending || pending.size === 0) return;
+		const dirs = [...pending];
+		pending.clear();
+		for (const dir of dirs) {
+			try {
+				const { prepareInstalledExtension } = await import("./extensions/extension-load-plan.ts");
+				await prepareInstalledExtension(dir, { revision: this.installedPackageRevision(dir) });
+				this.excludeExtensionLoadMetadata(dir);
+			} catch (error) {
+				if (process.env.PI_EXTENSION_LOAD_DEBUG === "1") {
+					const message = error instanceof Error ? error.message : String(error);
+					process.stderr.write(`pi: extension-load prepare failed ${dir} ${message}\n`);
+				}
+			}
+		}
+	}
+
+	/** Pi's load plan is not package source. A git checkout should not show it as untracked. */
+	private excludeExtensionLoadMetadata(dir: string): void {
+		const gitDir = join(dir, ".git");
+		if (!existsSync(gitDir)) return;
+		const excludePath = join(gitDir, "info", "exclude");
+		mkdirSync(dirname(excludePath), { recursive: true });
+		let text = "";
+		try {
+			text = readFileSync(excludePath, "utf8");
+		} catch {
+			text = "";
+		}
+		const lines = [".pi-extension-load.json", ".pi-bundles/"];
+		const missing = lines.filter((line) => !text.split("\n").includes(line));
+		if (missing.length === 0) return;
+		const prefix = text.length === 0 || text.endsWith("\n") ? text : `${text}\n`;
+		writeFileSync(excludePath, `${prefix}${missing.join("\n")}\n`);
+	}
+
+	private installedPackageRevision(dir: string): string | undefined {
+		return extensionInstallRevision(dir);
 	}
 
 	private async installNpmBatch(specs: string[], scope: InstalledSourceScope): Promise<void> {
@@ -2910,6 +2970,7 @@ export class DefaultPackageManager implements PackageManager {
 		const installRoot = this.getNpmInstallRoot(scope, temporary);
 		this.ensureNpmProject(installRoot);
 		await this.runNpmCommand(this.getNpmInstallArgs([source.spec], installRoot));
+		await this.prepareInstalledPackage(this.getNpmInstallPath(source, scope));
 	}
 
 	private async uninstallNpm(source: NpmSource, scope: SourceScope): Promise<void> {
@@ -2941,10 +3002,12 @@ export class DefaultPackageManager implements PackageManager {
 					"FETCH_HEAD",
 					update,
 				);
+				await this.prepareInstalledPackage(targetDir);
 				return;
 			}
 			const target = await this.getLocalGitUpdateTarget(targetDir);
 			await this.ensureGitRef(targetDir, target.fetchArgs, target.ref, update);
+			await this.prepareInstalledPackage(targetDir);
 			return;
 		}
 		const gitRoot = this.getGitInstallRoot(scope);
@@ -2988,6 +3051,7 @@ export class DefaultPackageManager implements PackageManager {
 			if (existsSync(packageJsonPath)) {
 				await this.runNpmCommand(this.getGitDependencyInstallArgs(), { cwd: targetDir, update });
 			}
+			await this.prepareInstalledPackage(targetDir);
 		} catch (error) {
 			rmSync(targetDir, { recursive: true, force: true });
 			this.pruneEmptyGitParents(targetDir, gitRoot);
@@ -3127,12 +3191,14 @@ export class DefaultPackageManager implements PackageManager {
 			} else {
 				await this.repairMissingGitDependencies(targetDir, update);
 			}
+			await this.prepareInstalledPackage(targetDir);
 			return;
 		}
 
 		writeFileSync(markerPath, "", "utf-8");
 		await this.runCommand("git", ["reset", "--hard", commitRef], { cwd: targetDir });
 		await this.cleanAndInstallGitDependencies(targetDir, markerPath, update);
+		await this.prepareInstalledPackage(targetDir);
 	}
 
 	private async refreshTemporaryGitSource(source: GitSource, sourceStr: string, installedPath: string): Promise<void> {
@@ -3938,4 +4004,57 @@ export class DefaultPackageManager implements PackageManager {
 		}
 		return (result.stdout || result.stderr || "").trim();
 	}
+}
+
+const extensionPrepareDepth = new WeakMap<DefaultPackageManager, number>();
+const pendingExtensionPrepare = new WeakMap<DefaultPackageManager, Set<string>>();
+
+function batchSettledExtensionPrepare<A extends unknown[], R>(
+	method: (this: DefaultPackageManager, ...args: A) => Promise<R>,
+): (this: DefaultPackageManager, ...args: A) => Promise<R> {
+	return async function (this: DefaultPackageManager, ...args: A): Promise<R> {
+		extensionPrepareDepth.set(this, (extensionPrepareDepth.get(this) ?? 0) + 1);
+		try {
+			return await method.call(this, ...args);
+		} finally {
+			const next = (extensionPrepareDepth.get(this) ?? 1) - 1;
+			extensionPrepareDepth.set(this, next);
+			if (next === 0) await this.settleInstalledExtensions();
+		}
+	};
+}
+
+// Private methods stay on the prototype. Wrapping them here, instead of inside the function bodies,
+// keeps the deferral in a trailing insertion so a later dependency-update patch can still merge.
+const prepareBatchProto = DefaultPackageManager.prototype as unknown as {
+	updateConfiguredSources(this: DefaultPackageManager, sources: ConfiguredUpdateSource[]): Promise<void>;
+	updateGit(this: DefaultPackageManager, source: GitSource, scope: SourceScope): Promise<unknown>;
+};
+prepareBatchProto.updateConfiguredSources = batchSettledExtensionPrepare(prepareBatchProto.updateConfiguredSources);
+prepareBatchProto.updateGit = batchSettledExtensionPrepare(prepareBatchProto.updateGit);
+
+// Dependency refresh is added by an earlier patch. Prepare only after it returns, so a
+// package whose version did not change still picks up the new dependency bytes.
+const dependencyProto = DefaultPackageManager.prototype as unknown as {
+	updateNpmDependencies?(
+		this: DefaultPackageManager,
+		sources: Array<{ parsed: { name: string; spec: string; version?: string; pinned: boolean } }>,
+		scope: SourceScope,
+	): Promise<unknown>;
+	prepareInstalledPackage(dir: string): Promise<void>;
+	getNpmInstallPath(
+		source: { name: string; spec: string; version?: string; pinned: boolean },
+		scope: SourceScope,
+	): string;
+};
+if (dependencyProto.updateNpmDependencies) {
+	const updateDependencies = dependencyProto.updateNpmDependencies;
+	dependencyProto.updateNpmDependencies = async function (sources, scope) {
+		const host = this as unknown as typeof dependencyProto;
+		const result = await updateDependencies.call(this, sources, scope);
+		for (const entry of sources) {
+			await host.prepareInstalledPackage(host.getNpmInstallPath(entry.parsed, scope));
+		}
+		return result;
+	};
 }
