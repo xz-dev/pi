@@ -991,16 +991,11 @@ export class AgentSession {
 	private _isBackgroundToolAllowed(toolName: string): boolean {
 		if (MANAGEMENT_TOOL_NAMES.has(toolName)) return false;
 		const policy = this.settingsManager.getBackgroundToolPolicy();
-		const restricted = policy.kind !== "denylist" || policy.names.length > 0;
+		if (policy.kind === "disabled") return false;
+		const restricted = policy.allowlistMode || policy.disabledNames.length > 0;
 		if (restricted && this._isKnownOpaqueMcpGateway(toolName)) return false;
-		switch (policy.kind) {
-			case "allowlist":
-				return this._isBuiltinShell(toolName) || Object.hasOwn(policy.rules, toolName);
-			case "denylist":
-				return !policy.names.includes(toolName);
-			case "disabled":
-				return false;
-		}
+		if (policy.disabledNames.includes(toolName)) return false;
+		return policy.allowlistMode ? this._isBuiltinShell(toolName) : true;
 	}
 
 	/** Automatic-detach rule for a tool exposed to the current model, or undefined when foreground-only. */
@@ -1008,8 +1003,12 @@ export class AgentSession {
 		if (!this.agent.state.tools.some((tool) => tool.name === toolName)) return undefined;
 		if (!this._isBackgroundToolAllowed(toolName)) return undefined;
 		const policy = this.settingsManager.getBackgroundToolPolicy();
-		const configured = policy.kind === "allowlist" ? policy.rules[toolName] : undefined;
-		if (this._isBuiltinShell(toolName) && configured === undefined) {
+		if (policy.kind === "disabled") return undefined;
+		const configured = Object.hasOwn(policy.rules, toolName) ? policy.rules[toolName] : undefined;
+		if (configured !== undefined) {
+			return { ...configured };
+		}
+		if (this._isBuiltinShell(toolName)) {
 			return {
 				detachAfterSeconds: 600,
 				shouldDetach: (argumentsValue) => {
@@ -1018,7 +1017,7 @@ export class AgentSession {
 				},
 			};
 		}
-		return configured ? { ...configured } : {};
+		return {};
 	}
 
 	private _isBuiltinShell(toolName: string): boolean {

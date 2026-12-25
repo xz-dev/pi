@@ -254,10 +254,18 @@ const PackageSourceSchema = Type.Union(
 );
 
 const BackgroundToolCallSettingSchema = Type.Object({
-	detachAfterSeconds: Type.Optional(Type.Number({ exclusiveMinimum: 0 })),
+	detachAfterSeconds: Type.Optional(
+		Type.Number({
+			exclusiveMinimum: 0,
+			description: "Auto-detach threshold in seconds for this tool when background execution is allowed.",
+		}),
+	),
 });
 
-const BackgroundToolCallsSettingsSchema = Type.Record(Type.String(), BackgroundToolCallSettingSchema);
+const BackgroundToolCallsSettingsSchema = Type.Record(Type.String(), BackgroundToolCallSettingSchema, {
+	description:
+		"Per-tool auto-detach timing overrides keyed by registered tool name. Its keys do not grant or revoke background eligibility; can be combined with disabledBackgroundToolCalls.",
+});
 
 const StringArraySchema = Type.Array(Type.String());
 const SkillsInputSchema = Type.Union(
@@ -472,11 +480,18 @@ export const SettingsSchema = Type.Object(
 					"Initial tool selection. Plain names replace the inherited selection; +name and -name entries add or remove tools.",
 			}),
 		),
+		backgroundToolAllowlistMode: Type.Optional(
+			Type.Boolean({
+				description:
+					"When true, only built-in bash and powershell (minus disabledBackgroundToolCalls) may run in the background. When omitted or false, denylist mode applies and any directly callable non-management tool not in disabledBackgroundToolCalls may run in the background.",
+				default: false,
+			}),
+		),
 		backgroundToolCalls: Type.Optional(BackgroundToolCallsSettingsSchema),
 		disabledBackgroundToolCalls: Type.Optional(
 			Type.Array(Type.String(), {
 				description:
-					"Exact registered tool names that must stay in the foreground. Cannot be combined with backgroundToolCalls; when neither is set, every callable tool may run in the background.",
+					"Exact registered tool names that must stay in the foreground in both allowlist and denylist modes. Can be combined with backgroundToolCalls.",
 			}),
 		),
 		doubleEscapeAction: Type.Optional(
