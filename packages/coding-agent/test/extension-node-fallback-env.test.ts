@@ -32,7 +32,8 @@ describe("extensionNodeChildEnv (Node.js distribution)", () => {
 			...mod,
 			packageDir,
 			runtimeDir: process.platform === "win32" ? join(packageDir, "../runtime") : join(packageDir, "../runtime/bin"),
-			restoreExecPath: () => Object.defineProperty(process, "execPath", { value: originalExecPath, configurable: true }),
+			restoreExecPath: () =>
+				Object.defineProperty(process, "execPath", { value: originalExecPath, configurable: true }),
 		};
 	}
 

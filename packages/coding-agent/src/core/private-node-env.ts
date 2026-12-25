@@ -26,7 +26,8 @@ export const nodeStartupKeys = [
 	"PI_PACKAGE_DIR",
 ];
 
-const toolVariables = /^(?:NODE|NVM_BIN|NVM_INC|npm_(?:execpath|node_execpath|config_(?:prefix|node_options|node_gyp|nodedir)))$/i;
+const toolVariables =
+	/^(?:NODE|NVM_BIN|NVM_INC|npm_(?:execpath|node_execpath|config_(?:prefix|node_options|node_gyp|nodedir)))$/i;
 
 /** Consume the launcher's handoff after procward re-exec and before loading any extensions. */
 export function isolatePrivateNode(privateBin: string): void {
@@ -41,7 +42,10 @@ export function isolatePrivateNode(privateBin: string): void {
 		delete process.env[saved];
 	}
 	// A child Pi can inherit the private toolchain's options, which do not belong in its agent shell.
-	if (state.shellValues.NODE_OPTIONS === privateNodeOptions && process.env.PATH?.split(delimiter).includes(privateBin)) {
+	if (
+		state.shellValues.NODE_OPTIONS === privateNodeOptions &&
+		process.env.PATH?.split(delimiter).includes(privateBin)
+	) {
 		state.shellValues.NODE_OPTIONS = undefined;
 	}
 	// npm scripts export their own executables and prefix. Keep registry, credentials and proxy configuration.

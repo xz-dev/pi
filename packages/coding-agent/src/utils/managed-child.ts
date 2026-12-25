@@ -348,7 +348,10 @@ function waitForManagedReady(
 		}
 		return {
 			observer,
-			record: current <= READY_STATE_FAILED ? null : Buffer.from(shared, Int32Array.BYTES_PER_ELEMENT, current).toString("ascii"),
+			record:
+				current <= READY_STATE_FAILED
+					? null
+					: Buffer.from(shared, Int32Array.BYTES_PER_ELEMENT, current).toString("ascii"),
 		};
 	} catch (error) {
 		observer.stop();
