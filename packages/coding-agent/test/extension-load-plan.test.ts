@@ -1,8 +1,6 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { createJiti } from "jiti/static";
 import { afterEach, describe, expect, it } from "vitest";
 import { extensionJitiFsCacheDir, prewarmExtensionJiti } from "../src/core/extensions/extension-jiti-prewarm.ts";
@@ -13,8 +11,6 @@ import {
 } from "../src/core/extensions/extension-load-plan.ts";
 import { clearExtensionCache, loadExtensions } from "../src/core/extensions/loader.ts";
 
-const bunBinary = join(process.env.HOME ?? "", ".bun", "bin", "bun");
-const bunAvailable = existsSync(bunBinary) || spawnSync("bun", ["--version"], { encoding: "utf8" }).status === 0;
 const directories: string[] = [];
 const previousLoader = process.env.PI_EXTENSION_LOADER;
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;

@@ -834,7 +834,6 @@ async function loadBundle(
 	extensionPath: string,
 	cacheToken: ExtensionCacheToken | undefined,
 	owner: ExtensionNodeFallbackOwner | undefined,
-	verified: boolean,
 ): Promise<ExtensionFactory | undefined> {
 	const factory = isBunRuntime
 		? await loadWithBunNative(bundlePath, undefined, owner)
@@ -859,7 +858,7 @@ async function loadInstalledExtension(
 	const bundlePath = verifiedPath ?? hintedPath;
 	if (bundlePath) {
 		try {
-			const factory = await loadBundle(bundlePath, extensionPath, cacheToken, owner, verifiedPath !== undefined);
+			const factory = await loadBundle(bundlePath, extensionPath, cacheToken, owner);
 			noteExtensionLoad({
 				choice: "bundle",
 				planned: "bundle",
