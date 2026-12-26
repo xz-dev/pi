@@ -528,6 +528,10 @@ fn ensure_extracted(
 
     let extract_res = (|| -> io::Result<u64> {
         let files = unpack_verified_targz(bounded, expected_sha256, &staging)?;
+        #[cfg(all(unix, not(target_os = "freebsd")))]
+        if is_runtime {
+            relocate_staged_interpreter(&staging, &target_dir)?;
+        }
         let ready_start = Instant::now();
         let mut ready = OpenOptions::new().create_new(true).write(true).open(staging.join(".ready"))?;
         ready.write_all(sha_hex.as_bytes())?;
@@ -630,7 +634,7 @@ fn bundled_icu_data_dir(runtime_dir: &Path) -> Option<PathBuf> {
 
 /// Bundled dynamic loader for portable Linux runtimes (musl or glibc), if present.
 #[cfg(all(unix, not(target_os = "freebsd")))]
-fn bundled_runtime_loader(runtime_dir: &Path) -> Option<PathBuf> {
+fn bundled_runtime_loader(runtime_dir: &Path) -> Option<&'static str> {
     for name in [
         "ld-musl-x86_64.so.1",
         "ld-musl-aarch64.so.1",
@@ -639,7 +643,7 @@ fn bundled_runtime_loader(runtime_dir: &Path) -> Option<PathBuf> {
     ] {
         let candidate = runtime_dir.join("lib").join(name);
         if candidate.is_file() {
-            return Some(candidate);
+            return Some(name);
         }
     }
     None
@@ -682,6 +686,39 @@ fn padded_interpreter(loader_bytes: &[u8], p_filesz: usize) -> io::Result<Vec<u8
     let mut updated = vec![0u8; p_filesz];
     updated[..loader_bytes.len()].copy_from_slice(loader_bytes);
     Ok(updated)
+}
+
+#[cfg(all(unix, not(target_os = "freebsd")))]
+fn interpreter_bytes(runtime_dir: &Path, name: &str) -> io::Result<Vec<u8>> {
+    let loader = runtime_dir.join("lib").join(name);
+    let mut bytes = loader.as_os_str().as_encoded_bytes().to_vec();
+    if bytes.contains(&0) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bundled runtime loader path contains NUL"));
+    }
+    bytes.push(0);
+    Ok(bytes)
+}
+
+/// Only staging is private. Close the writer before publishing so concurrent execs cannot hit ETXTBSY.
+#[cfg(all(unix, not(target_os = "freebsd")))]
+fn relocate_staged_interpreter(staging: &Path, target: &Path) -> io::Result<()> {
+    let Some(name) = bundled_runtime_loader(staging) else {
+        return Ok(());
+    };
+    let loader = interpreter_bytes(target, name)?;
+    check_trusted_dir(&staging.join("bin"))?;
+    let node = node_binary_path(staging);
+    let meta = fs::symlink_metadata(&node)?;
+    if !meta.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "expected a regular staged node binary"));
+    }
+    let mut file = OpenOptions::new().read(true).write(true).open(node)?;
+    let (offset, size) = read_interpreter_slot(&mut file)?;
+    if offset.checked_add(size as u64).is_none_or(|end| end > meta.len()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "ELF interpreter extends beyond node binary"));
+    }
+    file.seek(SeekFrom::Start(offset))?;
+    file.write_all(&padded_interpreter(&loader, size)?)
 }
 
 /// Replace `node` with a copy whose PT_INTERP is `updated`, without ever opening the
@@ -769,11 +806,7 @@ fn relocate_runtime_interpreter(runtime_dir: &Path) -> io::Result<()> {
         return Ok(());
     };
     let node = node_binary_path(runtime_dir);
-    let mut loader_bytes = loader.as_os_str().as_encoded_bytes().to_vec();
-    if loader_bytes.contains(&0) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "bundled runtime loader path contains NUL"));
-    }
-    loader_bytes.push(0);
+    let loader_bytes = interpreter_bytes(runtime_dir, loader)?;
     let (current, updated) = read_interpreter_state(&node, &loader_bytes)?;
     if current == updated {
         return Ok(());
@@ -1044,7 +1077,7 @@ mod tests {
             for (path, data) in entries {
                 let mut header = tar::Header::new_gnu();
                 header.set_size(data.len() as u64);
-                header.set_mode(0o644);
+                header.set_mode(if *path == "bin/node" { 0o755 } else { 0o644 });
                 header.set_cksum();
                 builder.append_data(&mut header, path, *data).unwrap();
             }
@@ -1209,6 +1242,45 @@ mod tests {
         file.seek(SeekFrom::Start(offset)).unwrap();
         file.read_exact(&mut slot).unwrap();
         slot
+    }
+
+    #[cfg(all(unix, not(target_os = "freebsd")))]
+    #[test]
+    fn extraction_publishes_relocated_node_without_legacy_replacement() {
+        use std::os::unix::fs::MetadataExt;
+        let root = temp_dir("publish");
+        let node = fake_musl_node(b"/lib/ld-musl-x86_64.so.1\0", 4096);
+        let (payload, digest) = make_targz_with_padding(
+            &[("bin/node", &node), ("lib/ld-musl-x86_64.so.1", b"loader")], b"",
+        );
+        let exe = root.join("exe");
+        fs::write(&exe, &payload).unwrap();
+        let extract = || ensure_extracted(&exe, &root, 0, payload.len() as u64, &digest, true, &Timing::from_env());
+        let runtime = extract().unwrap();
+        let published = runtime.join("bin/node");
+        assert_eq!(interp_of(&published), expected_interp(&runtime));
+        let ino = fs::metadata(&published).unwrap().ino();
+        relocate_runtime_interpreter(&extract().unwrap()).unwrap();
+        assert_eq!(fs::metadata(&published).unwrap().ino(), ino);
+        assert!(!runtime.join(".node-interp.lock").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(all(unix, not(target_os = "freebsd")))]
+    #[test]
+    fn extraction_rejects_short_interpreter_slot_before_publication() {
+        let root = temp_dir("short-slot");
+        let node = fake_musl_node(b"/ld\0", 4);
+        let (payload, digest) = make_targz_with_padding(
+            &[("bin/node", &node), ("lib/ld-linux-x86-64.so.2", b"loader")], b"",
+        );
+        let exe = root.join("exe");
+        fs::write(&exe, &payload).unwrap();
+        let parent = root.join("runtime");
+        let err = ensure_extracted(&exe, &parent, 0, payload.len() as u64, &digest, true, &Timing::from_env()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(fs::read_dir(parent).unwrap().next().is_none());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(all(unix, not(target_os = "freebsd")))]
@@ -1386,7 +1458,7 @@ mod tests {
             ("ld-linux-aarch64.so.1", &b"/lib/ld-linux-aarch64.so.1\0"[..]),
         ] {
             let runtime = fake_portable_runtime(&format!("detect-{loader_name}"), loader_name, orig_interp);
-            assert_eq!(bundled_runtime_loader(&runtime), Some(runtime.join("lib").join(loader_name)));
+            assert_eq!(bundled_runtime_loader(&runtime), Some(loader_name));
             relocate_runtime_interpreter(&runtime).unwrap();
             let mut expected = runtime.join("lib").join(loader_name).as_os_str().as_encoded_bytes().to_vec();
             expected.push(0);
