@@ -8,7 +8,7 @@ const start = workflow.indexOf('          upstream_sha="$(git rev-parse upstream
 const end = workflow.indexOf("          git fetch origin", start);
 assert(start >= 0 && end > start);
 const selection = workflow.slice(start, end).replace(/^ {10}/gm, "");
-const cwd = mkdtempSync("/var/tmp/pi-sync-input-test-");
+const cwd = mkdtempSync(`${process.env.TMPDIR || "/var/tmp"}/pi-sync-input-test-`);
 after(() => rmSync(cwd, { recursive: true, force: true }));
 const env = {
 	PATH: process.env.PATH,
@@ -60,7 +60,7 @@ test("workflow fetch and explicit replay vector include every declared patch exa
 	const supplied = [...workflow.match(/          for ref in \\\n([\s\S]*?)          ; do/)[1].matchAll(/^\s+([\w-]+) \\$/gm)].map(match => match[1]);
 	assert.deepEqual(fetched.map(match => match[1]).sort(), [...order].sort());
 	assert.deepEqual(supplied.sort(), [...order].sort());
-	assert.equal(order.at(-1), "shared-transport-subpaths");
+	assert.deepEqual(order.slice(-2), ["shared-transport-subpaths", "align-minimatch-pin"]);
 	assert.equal(order[order.indexOf("node-extension-runtime") + 1], "concurrent-session-branches");
 	assert.equal(order[order.indexOf("concurrent-session-branches") + 1], "tui-native-o3");
 	assert.equal(order[order.indexOf("tui-native-o3") + 1], "explicit-background-tool-mode");
