@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -96,6 +96,76 @@ test("packaging fails when a required host package cannot be resolved inside the
 	try {
 		rmSync(join(appDir, "node_modules/@earendil-works/pi-tui"), { recursive: true, force: true });
 		assert.throws(() => assertDistributionResolution(appDir), /pi-tui/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("packaged host manifests keep declared runtime dependencies", () => {
+	const { root, appDir } = stageApp();
+	try {
+		const sourceAi = JSON.parse(readFileSync(join(repoRoot, "packages/ai/package.json"), "utf8"));
+		const piAi = JSON.parse(readFileSync(join(appDir, "node_modules/@earendil-works/pi-ai/package.json"), "utf8"));
+		assert.equal(piAi.dependencies?.["@earendil-works/pi-schema"], sourceAi.dependencies["@earendil-works/pi-schema"]);
+		assert.equal(existsSync(join(appDir, "node_modules/@earendil-works/pi-schema/package.json")), true);
+		const sourceTui = JSON.parse(readFileSync(join(repoRoot, "packages/tui/package.json"), "utf8"));
+		const tui = JSON.parse(readFileSync(join(appDir, "node_modules/@earendil-works/pi-tui/package.json"), "utf8"));
+		assert.equal(tui.dependencies?.marked, sourceTui.dependencies.marked);
+		assert.equal(existsSync(join(appDir, "node_modules/marked/package.json")), true);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("a runner file outside the distribution loads host packages from the package root", () => {
+	const { root, appDir } = stageApp();
+	try {
+		const runnerDir = join(root, "home", ".pi", "agent", "git", "pi-subagents");
+		mkdirSync(join(runnerDir, "node_modules/@earendil-works/pi-tui"), { recursive: true });
+		writeFileSync(
+			join(runnerDir, "node_modules/@earendil-works/pi-tui/package.json"),
+			`${JSON.stringify({ name: "@earendil-works/pi-tui", type: "module", exports: "./index.js" })}\n`,
+		);
+		writeFileSync(join(runnerDir, "node_modules/@earendil-works/pi-tui/index.js"), 'export const Key = "decoy";\n');
+		const aliases = {
+			"@earendil-works/pi-tui": join(appDir, "node_modules/@earendil-works/pi-tui/dist/index.js"),
+			"@earendil-works/pi-coding-agent": join(appDir, "dist/bundle/index.js"),
+			"@earendil-works/pi-ai": join(appDir, "node_modules/@earendil-works/pi-ai/dist/extension-view.js"),
+			"@earendil-works/pi-ai/compat": join(appDir, "node_modules/@earendil-works/pi-ai/dist/extension-view.js"),
+			"@earendil-works/pi-agent-core": join(appDir, "node_modules/@earendil-works/pi-agent-core/dist/index.js"),
+			typebox: join(appDir, "node_modules/typebox/build/index.mjs"),
+		};
+		writeFileSync(
+			join(runnerDir, "runner.mjs"),
+			`import { pathToFileURL } from "node:url";
+import { registerHooks } from "node:module";
+const aliases = ${JSON.stringify(aliases)};
+registerHooks({
+	resolve(specifier, context, nextResolve) {
+		if (aliases[specifier]) return { url: pathToFileURL(aliases[specifier]).href, shortCircuit: true };
+		return nextResolve(specifier, context);
+	},
+});
+const { Key } = await import("@earendil-works/pi-tui");
+const { createAgentSession } = await import("@earendil-works/pi-coding-agent");
+const { StringEnum } = await import("@earendil-works/pi-ai");
+const { Agent } = await import("@earendil-works/pi-agent-core");
+const { Type } = await import("typebox");
+if (Key === "decoy") throw new Error("resolved the runner's official decoy package");
+if (!Key) throw new Error("missing packaged Key");
+if (typeof createAgentSession !== "function") throw new Error("missing createAgentSession");
+if (typeof StringEnum !== "function") throw new Error("missing StringEnum");
+if (typeof Agent !== "function") throw new Error("missing Agent");
+if (!Type) throw new Error("missing Type");
+console.log("ok");
+`,
+		);
+		const output = execFileSync(process.execPath, ["runner.mjs"], {
+			cwd: runnerDir,
+			encoding: "utf8",
+			env: { ...process.env, NODE_OPTIONS: "--no-global-search-paths", NODE_PATH: "" },
+		});
+		assert.equal(output.trim(), "ok");
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
