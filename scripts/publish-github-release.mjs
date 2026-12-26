@@ -4,6 +4,13 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { BUN_TARGET_IDS, releaseArchiveName } from "./lib/bun-targets.mjs";
+import {
+  ANDROID_TARGET_IDS,
+  SYSTEM_NODE_TARGET_IDS,
+  androidReleaseArchiveName,
+  companionAssetFiles,
+  systemNodeArchiveName,
+} from "./lib/github-release.mjs";
 
 const EXPECTED_REPOSITORY = "xz-dev/pi";
 const EXPECTED_REF = "refs/heads/main";
@@ -56,6 +63,19 @@ function readManifest(path) {
   ) {
     fail("Invalid GitHub Release manifest");
   }
+  // Companion assets are mandatory for publication: the 4 Android bundled ZIPs
+  // and the system-node ZIP of every OS/CPU target (14 canonical + 4 Android).
+  const companions = manifest.companionAssets;
+  if (
+    !companions ||
+    typeof companions !== "object" ||
+    JSON.stringify(Object.keys(companions.android ?? {}).sort()) !== JSON.stringify([...ANDROID_TARGET_IDS].sort()) ||
+    JSON.stringify(Object.keys(companions.systemNode ?? {}).sort()) !== JSON.stringify([...SYSTEM_NODE_TARGET_IDS].sort()) ||
+    !ANDROID_TARGET_IDS.every((target) => companions.android[target]?.file === androidReleaseArchiveName(target)) ||
+    !SYSTEM_NODE_TARGET_IDS.every((target) => companions.systemNode[target]?.file === systemNodeArchiveName(target))
+  ) {
+    fail("Release manifest must record every Android bundled and system-node companion asset");
+  }
   return manifest;
 }
 
@@ -66,6 +86,7 @@ function releaseAssetPaths(releaseDir, manifest) {
     fail(`Missing or empty attestation bundle: ${subjectsPath}`);
   const expectedSubjects = [
     ...Object.values(manifest.bundles).map((bundle) => bundle.file),
+    ...companionAssetFiles(manifest),
     "release-manifest.json",
     "binary-acceptance.json",
     "THIRD_PARTY_NOTICES.md",

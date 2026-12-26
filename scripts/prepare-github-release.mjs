@@ -14,8 +14,14 @@ import {
 	MANIFEST_SCHEMA_VERSION,
 	PACKAGING_BINARY,
 	REPOSITORY,
+	ANDROID_RELEASE_ENTRY_NAME,
+	ANDROID_TARGET_IDS,
+	SYSTEM_NODE_TARGET_IDS,
+	androidReleaseArchiveName,
 	assertExecutableAsset,
 	binaryArchiveName,
+	createReleaseArchive,
+	systemNodeArchiveName,
 	forkDistributionVersion,
 	formatSha256Sums,
 	platformNativeInfo,
@@ -36,13 +42,15 @@ const NOTICES_FILENAME = "THIRD_PARTY_NOTICES.md";
 
 function usage() {
 	return [
-		"Usage: node scripts/prepare-github-release.mjs --out <dir> [--prebuilt <dir>] [--skip-deps] [--skip-build] [--platform <target>]",
+		"Usage: node scripts/prepare-github-release.mjs --out <dir> [--prebuilt <dir>] [--skip-deps] [--skip-build] [--platform <target>] [--android <dir>] [--system-node <dir>]",
 		"",
 		"  --out <dir>         external temporary output directory (required)",
 		"  --skip-deps         skip installing cross-platform native bindings (local speed; CI builds all)",
 		"  --skip-build        skip the npm package build (use when dist/ is already built)",
 		`  --platform <name>   build only selected targets (repeatable; default: all ${BINARY_PLATFORMS.length} canonical targets)`,
 		"  --prebuilt <dir>    assemble a candidate from matrix-built raw executables",
+		"  --android <dir>     add the 4 Android bundled executables (pi-android-<arch>) as pi-android-<arch>.zip",
+		"  --system-node <dir> add every pi-<target>-system-node.zip (14 canonical + 4 Android targets)",
 		"  --distribution-version <v>  expected probed version (default: derived from GITHUB_RUN_* + commit)",
 		"  --commit <sha>      manifest commit (default: HEAD); needed for locally versioned fixtures",
 		"",
@@ -59,10 +67,19 @@ function parseArgs(argv) {
 	let prebuiltDir;
 	let distributionVersion;
 	let commit;
+	let androidDir;
+	let systemNodeDir;
 	const platforms = [];
 	for (let index = 0; index < args.length; index += 1) {
 		const arg = args[index];
-		if (arg === "--out" || arg === "--platform" || arg === "--prebuilt" || arg === "--distribution-version" || arg === "--commit") {
+		if (arg === "--android" || arg === "--system-node") {
+			const value = args[index + 1];
+			if (!value || value.startsWith("--")) throw new Error(`Missing value for ${arg}
+${usage()}`);
+			if (arg === "--android") androidDir = resolve(value);
+			else systemNodeDir = resolve(value);
+			index += 1;
+		} else if (arg === "--out" || arg === "--platform" || arg === "--prebuilt" || arg === "--distribution-version" || arg === "--commit") {
 			const value = args[index + 1];
 			if (!value || value.startsWith("--")) throw new Error(`Missing value for ${arg}\n${usage()}`);
 			if (arg === "--out") outDir = value;
@@ -91,7 +108,13 @@ function parseArgs(argv) {
 			throw new Error(`Invalid platform ${platform}; expected one of ${BINARY_PLATFORMS.join(", ")}`);
 		}
 	}
-	return { outDir: resolved, skipDeps, skipBuild, platforms: selected, prebuiltDir, distributionVersion, commit };
+	if ((androidDir || systemNodeDir) && selected.length !== BINARY_PLATFORMS.length) {
+		throw new Error("--android/--system-node companion assets require the full canonical target set");
+	}
+	if (Boolean(androidDir) !== Boolean(systemNodeDir)) {
+		throw new Error("--android and --system-node must be passed together so every OS/CPU variant ships");
+	}
+	return { outDir: resolved, skipDeps, skipBuild, platforms: selected, prebuiltDir, distributionVersion, commit, androidDir, systemNodeDir };
 }
 
 function writeJson(path, value) {
@@ -131,8 +154,46 @@ function probeCandidate(executablePath, platform) {
 	}
 }
 
+function identity(path, file) {
+	return { file, bytes: readFileSync(path).byteLength, sha256: sha256File(path) };
+}
+
+/**
+ * Stage the companion assets: wrap each Android bundled executable as
+ * `pi-android-<arch>.zip` (entry `pi`, same deterministic layout as the canonical
+ * bundled ZIPs) and copy every system-node ZIP unchanged.
+ */
+function stageCompanionAssets(outDir, androidDir, systemNodeDir) {
+	const android = {};
+	for (const id of ANDROID_TARGET_IDS) {
+		const executablePath = join(androidDir, `pi-${id}`);
+		if (!existsSync(executablePath)) throw new Error(`Missing Android bundled executable: ${executablePath}`);
+		const body = readFileSync(executablePath);
+		if (body.byteLength === 0) throw new Error(`Android bundled executable is empty: ${executablePath}`);
+		const archiveName = androidReleaseArchiveName(id);
+		const archivePath = join(outDir, archiveName);
+		writeFileSync(archivePath, createReleaseArchive(ANDROID_RELEASE_ENTRY_NAME, body));
+		android[id] = {
+			...identity(archivePath, archiveName),
+			executable: { file: `pi-${id}`, bytes: body.byteLength, sha256: sha256File(executablePath) },
+		};
+	}
+	const systemNode = {};
+	for (const id of SYSTEM_NODE_TARGET_IDS) {
+		const archiveName = systemNodeArchiveName(id);
+		const source = join(systemNodeDir, archiveName);
+		if (!existsSync(source)) throw new Error(`Missing system-node variant: ${source}`);
+		const body = readFileSync(source);
+		if (body.byteLength < 4 || body.readUInt32LE(0) !== 0x04034b50) throw new Error(`system-node variant is not a ZIP archive: ${source}`);
+		const destination = join(outDir, archiveName);
+		copyFileSync(source, destination);
+		systemNode[id] = identity(destination, archiveName);
+	}
+	return { android, systemNode };
+}
+
 function main() {
-	const { outDir, skipDeps, skipBuild, platforms, prebuiltDir, distributionVersion: requestedVersion, commit: requestedCommit } = parseArgs(process.argv);
+	const { outDir, skipDeps, skipBuild, platforms, prebuiltDir, distributionVersion: requestedVersion, commit: requestedCommit, androidDir, systemNodeDir } = parseArgs(process.argv);
 	const rootPackageJson = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
 	if (rootPackageJson.name !== "pi-monorepo") throw new Error("Run this script from the repository root");
 	const entryPackageJson = JSON.parse(readFileSync(join(REPO_ROOT, "packages", "coding-agent", "package.json"), "utf8"));
@@ -201,6 +262,8 @@ function main() {
 	run("node", [join(SCRIPT_DIR, "generate-third-party-notices.mjs"), join(outDir, NOTICES_FILENAME)], { cwd: REPO_ROOT });
 	const notices = { file: NOTICES_FILENAME, bytes: readFileSync(join(outDir, NOTICES_FILENAME)).byteLength, sha256: sha256File(join(outDir, NOTICES_FILENAME)) };
 
+	const companionAssets = androidDir ? stageCompanionAssets(outDir, androidDir, systemNodeDir) : undefined;
+
 	const manifest = {
 		schemaVersion: MANIFEST_SCHEMA_VERSION,
 		repository: REPOSITORY,
@@ -210,6 +273,7 @@ function main() {
 		commit,
 		packaging: PACKAGING_BINARY,
 		bundles,
+		...(companionAssets ? { companionAssets } : {}),
 		acceptance: { file: ACCEPTANCE_FILENAME, targetCount: BINARY_PLATFORMS.length },
 		attestation: {
 			repository: REPOSITORY,
@@ -225,6 +289,8 @@ function main() {
 	// internal to the candidate.
 	const checksummedAssets = [
 		...Object.values(bundles).map((entry) => entry.file),
+		...(companionAssets ? Object.values(companionAssets.android).map((entry) => entry.file) : []),
+		...(companionAssets ? Object.values(companionAssets.systemNode).map((entry) => entry.file) : []),
 		MANIFEST_FILENAME,
 		NOTICES_FILENAME,
 	];
@@ -242,6 +308,10 @@ function main() {
 
 	console.log(`Prepared GitHub Release ${tag} (${PACKAGING_BINARY})`);
 	console.log(`Executables: ${platforms.length}`);
+	if (companionAssets) {
+		console.log(`Android bundled archives: ${Object.keys(companionAssets.android).length}`);
+		console.log(`system-node archives: ${Object.keys(companionAssets.systemNode).length}`);
+	}
 	console.log(`Notices: ${notices.sha256}`);
 	console.log(manifestPath);
 	console.log(sumsPath);
