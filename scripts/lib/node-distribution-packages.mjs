@@ -110,6 +110,12 @@ function writePackagedManifest(dest, manifest, name) {
 		types: manifest.types,
 		exports: sanitizeExports(manifest.exports),
 	};
+	// Keep declared runtime dependencies so the staged tree stays a normal package
+	// and copyImportedDependencies can require them instead of only scanning imports.
+	if (manifest.dependencies) packaged.dependencies = manifest.dependencies;
+	if (manifest.optionalDependencies) packaged.optionalDependencies = manifest.optionalDependencies;
+	if (manifest.peerDependencies) packaged.peerDependencies = manifest.peerDependencies;
+	if (manifest.peerDependenciesMeta) packaged.peerDependenciesMeta = manifest.peerDependenciesMeta;
 	if (name === "@earendil-works/pi-agent-core") {
 		packaged.exports = {
 			...packaged.exports,
