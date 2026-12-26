@@ -1,7 +1,37 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import test from "node:test";
-import { parseMachO, verifyCodeSignature } from "./verify-darwin-package.mjs";
+import { parseMachO, verifyCodeSignature, verifySystemNodeZip } from "./verify-darwin-package.mjs";
+
+test("Darwin checks the last addon even when the SDK ZIP listing exceeds 1 MiB", { skip: process.platform !== "linux" }, (t) => {
+	const work = mkdtempSync(join(tmpdir(), "pi-darwin-zip-"));
+	t.after(() => rmSync(work, { recursive: true, force: true }));
+	const target = "darwin-arm64";
+	const root = `pi-${target}-system-node`;
+	const prefix = `${root}/app/node_modules/${("sdk".repeat(44) + "/").repeat(4)}`;
+	const files = Array.from({ length: 2048 }, (_, i) => `${prefix}${i}.js`);
+	const addon = `${root}/app/native/last.node`;
+	const executables = [`${root}/pi`, `${root}/app/native/procward/host/procward`, addon];
+	mkdirSync(join(work, prefix), { recursive: true });
+	for (const name of files) writeFileSync(join(work, name), "");
+	for (const name of executables) {
+		mkdirSync(dirname(join(work, name)), { recursive: true });
+		writeFileSync(join(work, name), "");
+		chmodSync(join(work, name), 0o755);
+	}
+	const input = [...files, ...executables].join("\n") + "\n";
+	assert.ok(input.length > 1024 * 1024);
+	const pack = (name) => execFileSync("zip", ["-q", name, "-@"], { cwd: work, input });
+	pack("valid.zip");
+	assert.equal(verifySystemNodeZip(join(work, "valid.zip"), target, work), 3);
+	chmodSync(join(work, addon), 0o644);
+	pack("invalid.zip");
+	assert.throws(() => verifySystemNodeZip(join(work, "invalid.zip"), target, work), /last\.node is not 0755/);
+});
 
 const CPU_ARM64 = 0x0100000c;
 
