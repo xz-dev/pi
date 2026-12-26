@@ -1220,7 +1220,7 @@ test("combined system-node verification, chmod hygiene, and Android 4-arch job s
   const freebsdScript = readFileSync(join(ROOT, "scripts", "freebsd-release.sh"), "utf8");
   assert.match(freebsdScript, /system-node\.zip/);
   assert.match(freebsdScript, /unset PI_NO_PROCESS_OWNERSHIP/);
-  assert.match(freebsdScript, /test "\$empty_rc" -eq 127/);
+  assert.match(freebsdScript, /node scripts\/smoke-system-node\.mjs "\$target" "\$sysnode_root" "\$version"/);
   const androidJob = workflow.jobs["build-android"];
   assert.ok(androidJob, "build-android job must be defined");
   assert.deepEqual(androidJob.permissions, { contents: "read" });
@@ -1237,7 +1237,11 @@ test("system-node smoke runs on the native build even without bundled smoke", { 
   t.after(() => rmSync(work, { recursive: true, force: true }));
   const app = join(work, "app");
   mkdirSync(join(app, "dist/bundle"), { recursive: true });
-  writeFileSync(join(app, "dist/bundle/cli.js"), 'console.log("1.2.3");');
+  writeFileSync(join(app, "dist/bundle/cli.js"), `
+    if (process.argv[2] === "--version") console.log("1.2.3");
+    else if (process.argv[2] === "--help" && process.env.PI_OFFLINE === "1" && !process.env.PI_NO_PROCESS_OWNERSHIP) console.log("Usage: pi");
+    else process.exit(1);
+  `);
   const windows = process.platform === "win32";
   const os = windows ? "windows" : "linux";
   const id = `${os}-${process.arch}${windows ? "" : "-gnu"}${process.arch === "x64" ? "-modern" : ""}`;
@@ -1250,6 +1254,12 @@ test("system-node smoke runs on the native build even without bundled smoke", { 
   assert.equal(ok.status, 0, ok.stderr);
   assert.match(ok.stdout, /empty-PATH exit=127, PATH-node --version=1\.2\.3/);
   assert.notEqual(probe(id, "wrong").status, 0);
+  // A working version shortcut cannot prove that the owner-backed CLI starts.
+  const cli = join(work, `pi-${id}-system-node`, "app/dist/bundle/cli.js");
+  writeFileSync(cli, 'console.log("1.2.3");');
+  assert.notEqual(probe(id, "1.2.3").status, 0);
+  writeFileSync(cli, 'if (process.argv[2] === "--help") process.exit(19); console.log("1.2.3");');
+  assert.match(probe(id, "1.2.3").stderr, /--help exit 19/);
   for (const target of ["darwin-arm64", "linux-arm64-musl"]) assert.match(probe(target, "wrong").stdout, /runtime not_run/);
 });
 
