@@ -76,6 +76,7 @@ Features:
 
 Fixes:
 
+- A bare `pi --version` or `pi -v` skips starting the process owner. Help still loads extension flags under [process ownership](docs/process-ownership.md).
 - [Discover slash-command arguments](docs/downstream-changes.md#tui-and-display) with Space or a second Tab, without typing a prefix
 - Esc aborts stuck hooks and streams ([#6234](https://github.com/earendil-works/pi/issues/6234)). A focused overlay, including Escape that closes it, gets the key first; extensions can watch what it did not consume
 - Ctrl-D quits during the Radius startup intro. Ctrl-C still only leaves that animation
@@ -88,15 +89,14 @@ Fixes:
 - Model picker keeps your selection during refresh
 - Empty messages from extensions no longer break Gemini
 - Two processes can append to one session on every release target. Tests and the publish build compile that target's session lock; a missing addon fails the run
+- [Windows HTTP cancellation](docs/downstream-changes.md#extensions-and-environment) uses the environment daemon's connected socket so a blocked read can stop
 - An HTTP timeout that no OS clock can schedule is rejected before the daemon connects
 
 ## Installation
 
 xz-dev Pi is distributed through immutable [GitHub Releases](https://github.com/xz-dev/pi/releases). The core Release matrix covers 14 targets: FreeBSD amd64 and arm64; Darwin x64 baseline/modern and arm64; Linux GNU and musl x64 baseline/modern and arm64; and Windows x64 baseline/modern and arm64, named `pi-<target>.zip` (each holding the single-file launcher executable `pi` or `pi.exe`). Android adds 4 architecture targets (`android-arm64`, `android-arm`, `android-x64`, `android-x86`). Every OS/CPU target also emits a `pi-<target>-system-node.zip` variant in the same packaging run, sharing the exact same app tree without a bundled Node.js runtime (using the first supported `node` on `PATH`, or exiting 127 when absent). Most targets bundle official `nodejs.org` v26.15.1 builds; `linux-arm64-musl` uses `unofficial-builds.nodejs.org`. Both Linux variant families are now portable across libc environments: `linux-*-gnu` bundles pinned Debian 13 (`trixie`) glibc 2.41 + GCC runtime + `libnss_compat` + `libxcb` libraries (`DT_RPATH` + relocated `PT_INTERP`, minimum kernel 3.2.0 x64 / 3.7.0 arm64, unaffected by `gcompat`), while `linux-*-musl` remains in the release matrix and bundles pinned Alpine musl loader and C++ runtime libraries so it runs on glibc hosts too. On Linux, both `pi-node-launcher` and `procward` are statically linked against musl (including in `system-node` variants). FreeBSD bundles official `pkg.freebsd.org` packages with ports shared libs, ICU data, and X11 libraries; Android bundles Termux Node.js 26.15.1 packages with OpenSSL config/CA roots and a static musl `procward` helper. On Linux, `gnu` is recommended as the default (faster, official Node.js build, also runs on Alpine/musl), and `musl` remains available for musl-native environments. The extracted bundled executable is the complete product with no external Node.js, Bun, npm, or package manager required.
 
-The executable embeds Bun's JIT runtime and precompiled JavaScript bytecode. All 14 Release targets use `--minify --bytecode --format=esm`, moving parsing and initial bytecode generation to build time without disabling runtime JIT.
-
-The executable materializes its embedded runtime assets (docs, themes, native clipboard helper) into a per-user tmpdir cache at `os.tmpdir()/pi-resources-<uid>/<target>/<version>` on first use; a nonempty cache directory is reused as-is. Linux clipboard support follows upstream: the native X11 helper uses the system's `libxcb.so.1` and an available X11 display. Their absence does not prevent basic CLI or TUI startup; clipboard availability and fallback tools depend on the desktop environment.
+The launcher verifies and caches the bundled Node.js runtime and app separately in the user's platform data directory. Releases with the same runtime digest reuse the extracted runtime. Linux clipboard access requires an available X11 display. Its absence does not prevent basic CLI or TUI startup.
 
 ### Linux and macOS
 
@@ -144,7 +144,7 @@ git clone --branch scoop --single-branch https://github.com/xz-dev/pi.git $bucke
 scoop install xz-dev/pi
 ```
 
-Scoop installs the x64 `modern` ZIP, or the native arm64 ZIP on Windows arm64, and shims the extracted `pi.exe`. The x64 asset uses the same runtime-dispatched Bun target as the `baseline` alias. Update with `scoop update pi`.
+Scoop installs the x64 `modern` ZIP, or the native arm64 ZIP on Windows arm64, and shims the extracted `pi.exe`. Update with `scoop update pi`.
 
 The Scoop install writes an empty `.scoop.managed.lock` next to the executable, so `pi update --self` refuses and points at `scoop update pi` instead; scoop owns the upgrade. Direct ZIP downloads carry no lock file and keep self-update enabled.
 
@@ -196,7 +196,7 @@ bash scripts/build-binaries.sh --platform linux-x64-gnu-baseline --without-x11
 
 ### Source checkout
 
-A documented source installation uses the xz-dev checkout and is user-managed. Source/npm execution requires Node.js **22.22.2+ within 22.x, 24.15.0+ within 24.x, or 26+** (`^22.22.2 || ^24.15.0 || >=26.0.0`) for the hardened Sigstore verifier. Standalone Release executables retain their embedded Bun runtime and do not require Node.js.
+A documented source installation uses the xz-dev checkout and is user-managed. Source/npm execution requires Node.js **22.22.2+ within 22.x, 24.15.0+ within 24.x, or 26+** (`^22.22.2 || ^24.15.0 || >=26.0.0`) for the hardened Sigstore verifier. Bundled Release executables include Node.js and do not require a system installation.
 
 ```bash
 git clone https://github.com/xz-dev/pi.git
