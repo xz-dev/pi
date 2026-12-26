@@ -213,8 +213,7 @@ export class NestedToolCallRunner {
 				isError: true,
 			};
 		} else {
-			const exclusive =
-				!scope.holdsQueue && (this.host.isSequential() || target?.executionMode === "sequential");
+			const exclusive = !scope.holdsQueue && (this.host.isSequential() || target?.executionMode === "sequential");
 			let release: (() => void) | undefined;
 			if (exclusive) {
 				const previous = this.queueTail;
