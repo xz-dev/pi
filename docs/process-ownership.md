@@ -9,8 +9,8 @@ Ownership is on by default and needs no setup, cgroup changes or administrator r
 | Owner | What Pi stops |
 | --- | --- |
 | Pi session | Everything Pi started, when Pi exits or its owner is lost |
-| `bash` tool and `!` commands | The command's tree when it finishes, is cancelled or times out, or when `process_kill` stops it |
-| Extension `pi.exec` | The command's tree, the same way |
+| Every built-in and extension tool call, including a replacement `bash` | The call's ordinary child processes on return, error, cancellation or timeout |
+| `!` commands and extension `pi.exec` | Each command's tree when the command ends or is cancelled |
 | MCP stdio servers | The server's tree when the server is closed |
 
 Each command has its own owner. Stopping one task never stops another task or an unrelated process of the same user.
@@ -29,8 +29,8 @@ procward run                                        session owner
    └─ ...
 ```
 
-1. **Session owner.** At startup Pi re-executes itself under `procward run` (Windows starts it as a child instead). Pi accepts the hand-off only from its live direct parent through a one-time contract, then clears it from the environment of everything it starts. `--version` and `--help` stay transparent.
-2. **Task owners.** The `bash` tool, `!` commands, `pi.exec` and MCP stdio servers start their command under its own `procward run` with a private control channel. For an ordinary command, primary exit starts cleanup of the whole task tree; Pi reports the command result only after cleanup is confirmed or bounded waiting proves it unconfirmed. Explicitly detached tool executions keep running under their task owner after Pi returns their task ID, and MCP stdio servers belong to their connection rather than to one RPC.
+1. **Session owner.** At startup Pi re-executes itself under `procward run` (Windows starts it as a child instead). Pi accepts the hand-off only from its live direct parent through a one-time contract, then clears it from the environment of everything it starts. Only a standalone `--version` or `-v` skips owner lookup and launch. Pi still validates any bootstrap hand-off first. `--help` and `-h` run under the owner because extensions register help flags at load time.
+2. **Task owners.** Pi scopes each tool execution to its session, tool name and call ID. This includes nested calls and `long_turn` targets. Extensions need no ownership API. Pi wraps asynchronous Node `child_process` launches under `procward run` with a private control channel. Synchronous launches use procward without a task ID. IPC children keep their IPC channel and Pi tracks their PIDs for cleanup. The `!` command, `pi.exec` and MCP stdio servers also have task owners. For an ordinary command, primary exit starts cleanup of the whole task tree; Pi reports the command result only after cleanup is confirmed or bounded waiting proves it unconfirmed. Explicitly detached tool executions keep running under their task owner after Pi returns their task ID, and MCP stdio servers belong to their connection rather than to one RPC.
 3. **Confirmed cleanup.** A task is confirmed clean only when its owner reports the result, reports the tree empty, and closes the control channel. Anything less is reported as `unconfirmed` and kept in the task list for inspection, never as success. Cleanup evidence never replaces the command's own exit status, cancellation or timeout reason.
 
 ## Process tools
@@ -47,6 +47,8 @@ procward run                                        session owner
 ## Work that must outlive Pi
 
 For concurrent work inside the same session, use [`long_turn` and `tool_task`](../packages/coding-agent/docs/usage.md#manage-long-running-tool-calls). The shell stays owned by Pi. `tool_task` uses the session's string task ID, not the numeric process tree ID from `process_list`. On an owned shell, manual `tool_task cancel` waits for the same native cleanup result as `process_kill`. Both report `unconfirmed` if the evidence is missing.
+
+After a successful call, Pi can transfer an unreferenced child or a detached child with independent streams to a managed session task. Failed and cancelled calls do not transfer children.
 
 Explicitly detached work stops when it finishes, is cancelled, or Pi exits. Only for work the user explicitly wants to keep running after Pi exits, the built-in `persistent-background-tasks` skill explains how to hand it to an external service manager or an already running tmux server outside Pi's tree. `nohup` and `setsid` do not escape ownership.
 
