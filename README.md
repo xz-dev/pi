@@ -35,6 +35,7 @@ Highlights only; full details with use cases, limits, and patch branches: [docs/
 Features:
 
 - Single executable, no system Node.js needed (private Node.js v26.15.1 runtime + V8 compile cache, long-term runtime reuse, strict environment isolation), plus a `system-node` variant (`pi-<target>-system-node.zip`) built and tested in the same run for every OS/CPU
+- Node distribution carries its own copies of the host SDK packages under the official names, so extension child processes load this fork's built modules rather than a separate official install of the same name
 - [Nix installation](#nix) from fixed, authenticated Release archives
 - FreeBSD support (official `pkg.freebsd.org` Node runtime with bundled ports libs, ICU data for `npm`/`npx`/`corepack`, and cross-built X11 clipboard helper)
 - Android 4-arch support (`arm64`, `arm`, `x64`, `x86`, Termux Node.js 26.15.1 with bundled libs, OpenSSL config/CA roots, and static musl `procward` helpers)
