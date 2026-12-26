@@ -42,7 +42,7 @@
 #      explicit decision.
 #   5. Tree and conflicts. The integration tree is exactly the tree the
 #      previous mechanism produced: a squash merge for an independent input,
-#      a predecessor-relative range diff (package-lock.json excluded) for a
+#      a predecessor-relative range diff (generated root and installer locks excluded) for a
 #      chain descendant, with the same ci conflict policy (README.md,
 #      AGENTS.md, the fork-owned workflows and test.sh take the incoming side;
 #      APPROVED_CONTRIBUTORS and publish-model-catalog.yml stay deleted;
@@ -770,19 +770,18 @@ stage_squash() {
 	fi
 }
 
+INSTALL_LOCK_DIR=packages/coding-agent/install-lock
+
 stage_range() {
 	# stage_range <name> <msg> <predecessor-patch-name>
 	# Stages the predecessor_tip..tip delta for a chain descendant.
 	# No resolvers: any conflict fails closed with a rebase instruction.
-	# package-lock.json is excluded from the delta outright: it is generated
-	# output rebuilt by integrate_lockfile from the merged package.json set, so
-	# carrying it through a range apply can only produce meaningless conflicts.
-	# A patch that needs transitive resolution control must say so in
-	# package.json overrides, not in lockfile edits.
+	# The installer lock projects the merged root lock, not a leaf's dependency graph.
+	# Keep its manifest and all other nested locks in the range.
 	local name="$1" msg="$2" pred="$3"
 	require_ancestor "$pred" "$name"
 	verify_range_history "${INPUT_SHA[$pred]}" "${INPUT_SHA[$name]}" "$msg"
-	git diff --binary "${INPUT_SHA[$pred]}" "${INPUT_SHA[$name]}" -- . ':(exclude)package-lock.json' >"$TMPDIR_WORK/$name.patch"
+	git diff --binary "${INPUT_SHA[$pred]}" "${INPUT_SHA[$name]}" -- . ':(exclude)package-lock.json' ":(exclude)$INSTALL_LOCK_DIR/package-lock.json" >"$TMPDIR_WORK/$name.patch"
 	if ! git apply --3way --index "$TMPDIR_WORK/$name.patch"; then
 		local conflicts
 		mapfile -t conflicts < <(git diff --name-only --diff-filter=U)
@@ -856,15 +855,14 @@ defer_replay_conflicts() {
 	fi
 }
 
-restore_head_lockfile() {
-	# Chain ranges exclude package-lock.json. Put the parent version back so a
-	# replayed commit does not carry a generated lockfile delta.
-	if git cat-file -e "HEAD:package-lock.json" 2>/dev/null; then
-		git checkout HEAD -- package-lock.json
-	elif git diff --cached --name-only -- package-lock.json | grep -qx 'package-lock.json' || [[ -e package-lock.json ]]; then
-		git rm -f --quiet --ignore-unmatch -- package-lock.json >/dev/null 2>&1 || true
-		rm -f package-lock.json
-	fi
+restore_head_lockfiles() {
+	# Match the range exclusions even when a leaf creates a previously absent lock.
+	local path
+	for path in package-lock.json "$INSTALL_LOCK_DIR/package-lock.json"; do
+		if ! git diff --cached --quiet HEAD -- "$path"; then
+			git restore --source=HEAD --staged --worktree -- "$path"
+		fi
+	done
 }
 
 commit_replayed() {
@@ -926,7 +924,7 @@ replay_one() {
 	rm -f "$pick_err"
 	git cherry-pick --quit >/dev/null 2>&1 || true
 	if [[ -n "$pred" ]]; then
-		restore_head_lockfile
+		restore_head_lockfiles
 	fi
 	if git diff --cached --quiet && git diff --quiet; then
 		if ((deferred)); then
@@ -1157,6 +1155,14 @@ run_replay() {
 	fi
 
 	integrate_lockfile
+	if ((DIAGNOSTIC == 0)); then
+		node scripts/generate-coding-agent-install-lock.mjs
+		node scripts/generate-coding-agent-install-lock.mjs --check
+		git add -- "$INSTALL_LOCK_DIR/package.json" "$INSTALL_LOCK_DIR/package-lock.json"
+		if ! git diff --cached --quiet; then
+			bot_commit -m "regenerate coding-agent install lock after upstream integration"
+		fi
+	fi
 	commit_input_marker
 	say "rebuild complete: $(git rev-parse --short HEAD)"
 }
