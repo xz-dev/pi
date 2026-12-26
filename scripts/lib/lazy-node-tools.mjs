@@ -48,7 +48,7 @@ function buildLazyWrapper(cli, presentPackages) {
 		'\tmkdir_bin=$(find_cmd mkdir || { echo "pi: mkdir not found" >&2; exit 127; })',
 		'\trm_bin=$(find_cmd rm || { echo "pi: rm not found" >&2; exit 127; })',
 		'\tmv_bin=$(find_cmd mv || { echo "pi: mv not found" >&2; exit 127; })',
-		'\tstage="$modules/.extract-tools-$"',
+		'\tstage="$modules/.extract-tools-$$-${RANDOM:-0}"',
 		'\ttrap \'$rm_bin -rf "$stage"\' EXIT HUP INT TERM',
 		'\t"$mkdir_bin" -p "$stage"',
 		'\tPATH="${PATH:+${PATH}:}/usr/bin:/bin:/system/bin" "$tar_bin" -xzf "$archive" -C "$stage"',
