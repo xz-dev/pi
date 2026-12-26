@@ -78,6 +78,32 @@ test("feature detection reads the emitted capability, not obsolete builder prese
 	assert.equal(processOwnerEnabled(f.root), false);
 });
 
+test("default Node packaging stages procward but leaves native addons to the single-file packager", { skip: process.platform === "win32" }, t => {
+	const f = fixture(t, true);
+	delete f.env.PI_BUILD_RUNTIME;
+	put(join(f.root, "packages/coding-agent/native/session-lock/build.mjs"), 'throw Error("duplicate session lock build");');
+	put(join(f.root, "scripts/build-node-single-file.mjs"), `
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const args = process.argv.slice(2);
+const owner = args[args.indexOf("--procward-dir") + 1];
+writeFileSync(args[args.indexOf("--out") + 1], JSON.stringify({ args, helper: readFileSync(join(owner, "procward"), "utf8") }));
+`);
+	const targets = ["linux-x64-gnu-modern", "linux-arm64-musl", "windows-arm64", "freebsd-x64", "darwin-arm64"];
+	const args = ["scripts/build-binaries.sh", "--skip-install", "--skip-build", "--out", "out", "--distribution-version", "1.2.3", "--clipboard-musl-dir", "clipboard"];
+	const result = spawnSync("bash", [...args, ...targets.flatMap(id => ["--platform", id])], { cwd: f.root, env: f.env, encoding: "utf8" });
+	assert.equal(result.status, 0, result.stderr);
+	for (const id of targets) {
+		const path = join(f.root, "out", `pi-${id}${id.startsWith("windows-") ? ".exe" : ""}`);
+		const output = JSON.parse(readFileSync(path, "utf8"));
+		assert.equal(output.helper, "DO NOT EXECUTE");
+		assert.deepEqual(output.args.slice(0, 9), ["--target", id, "--out", path, "--distribution-version", "1.2.3", "--musl-clipboard-dir", "clipboard", "--procward-dir"]);
+	}
+	assert.equal(calls(f).some(event => event.command === "bun"), false);
+	assert.notEqual(run(f, "freebsd-x64", { ...f.env, BAD_NEEDED: "1" }).status, 0);
+	assert.notEqual(run(f, undefined, { ...f.env, DYNAMIC_PROCWARD: "1" }).status, 0);
+});
+
 test("real CI packer requests canonical Cargo target and embeds process-owner plus literal true", { skip: process.platform === "win32" }, t => {
 	const f = fixture(t, true);
 	const result = run(f);

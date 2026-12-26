@@ -23,7 +23,7 @@ for (const path of [posix, win32]) {
 
 const workflow = YAML.parse(readFileSync(new URL("../.github/workflows/publish-github-release.yml", import.meta.url), "utf8"));
 
-test("extension node fallback gates the Darwin build and the final Linux release archive", () => {
+test("extension node fallback gates Windows builds and the final Linux release archive", () => {
 	const buildSteps = workflow.jobs["build-target"].steps;
 	const buildGate = buildSteps.find(step => step.name === "Verify extension node fallback without a system node");
 	assert.equal(buildGate.if, "matrix.smokeInBuild || startsWith(matrix.id, 'windows-')");
@@ -50,5 +50,6 @@ test("extension node fallback gates the Darwin build and the final Linux release
 
 test("windows bun builds package the native node launcher while node builds skip it", () => {
 	const builder = readFileSync(new URL("./build-binaries.sh", import.meta.url), "utf8");
-	assert.match(builder, /if \[\[ "\$\{PI_BUILD_RUNTIME:-node\}" == "bun" \]\]; then[\s\S]*?if \[\[ "\$target" == windows-\* \]\]; then\n\t\t\tlauncher_dir="\$build_dir\/extension-node-fallback"\n\t\t\tbash native\/extension-node-fallback\/build-zig\.sh "\$launcher_dir"\n\t\t\tasset_args\+=\(--asset="\$launcher_dir"\)/);
+	assert.match(builder, /if \[\[ "\$\{PI_BUILD_RUNTIME:-node\}" == "bun" \]\]; then\s+build_bun\s+else/);
+	assert.match(builder, /build_bun\(\) \{[\s\S]*?if \[\[ "\$target" == windows-\* \]\]; then[\s\S]*?launcher_dir="\$build_dir\/extension-node-fallback"\s+bash native\/extension-node-fallback\/build-zig\.sh "\$launcher_dir"\s+asset_args\+=\(--asset="\$launcher_dir"\)/);
 });
