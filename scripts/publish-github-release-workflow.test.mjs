@@ -342,13 +342,16 @@ test("upstream sync regenerates package-lock.json instead of merging it", () => 
   assert.match(script, /bot_commit -m "regenerate package-lock\.json after upstream integration"/);
   // The regeneration must land before the input marker commit so the pushed
   // tree carries the consistent lockfile.
-  assert.match(script, /\tintegrate_lockfile\n\tcommit_input_marker/);
+  assert.match(script, /\tintegrate_lockfile\n\tif \(\(DIAGNOSTIC == 0\)\); then\n\t\tnode scripts\/generate-coding-agent-install-lock\.mjs\n\t\tnode scripts\/generate-coding-agent-install-lock\.mjs --check\n[\s\S]*?\n\tfi\n\tcommit_input_marker/);
   // npm resolves with the pinned toolchain, so the workflow must select Node
   // before the rebuild, not only before the gates.
   const syncSteps = syncWorkflow.jobs["sync-main-with-squash-branches"].steps;
   const nodeIndex = syncSteps.findIndex((step) => step.name === "Select supported Node for the rebuild and pre-push gates");
   const rebuildIndex = syncSteps.findIndex((step) => step.name === "Rebuild main from upstream and squash branches");
   assert.ok(nodeIndex >= 0 && rebuildIndex > nodeIndex, "setup-node must precede the rebuild");
+  const install = syncSteps.findIndex(step => step.run === "npm ci --ignore-scripts");
+  const verify = syncSteps.findIndex(step => step.run === "node scripts/generate-coding-agent-install-lock.mjs --check");
+  assert.ok(install > rebuildIndex && verify > install, "verify the rebuilt installer lock after npm ci");
 });
 
 test("upstream sync requires ci to merge cleanly without source rewriting", () => {
