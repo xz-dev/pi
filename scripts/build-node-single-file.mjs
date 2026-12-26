@@ -326,12 +326,16 @@ async function stageAppTree(target, appDir, { muslClipboardDir, withoutX11, dist
 	mkdirSync(dirname(sessionLockOut), { recursive: true });
 	if (target.os === "android") {
 		buildAndroidSessionLock(target, sessionLockOut);
-	} else
-	execFileSync(
-		process.execPath,
-		[join(source, "native/session-lock/build.mjs"), "--target", target.id, "--out", sessionLockOut],
-		{ cwd: source, stdio: "inherit" },
-	);
+	} else {
+		execFileSync(
+			process.execPath,
+			[join(source, "native/session-lock/build.mjs"), "--target", target.id, "--out", sessionLockOut],
+			{ cwd: source, stdio: "inherit" },
+		);
+	}
+	if (!existsSync(sessionLockOut) || !statSync(sessionLockOut).isFile()) {
+		throw new Error(`session lock addon missing for ${target.id}`);
+	}
 }
 
 function buildFooter({ runtimeOffset, runtimeLen, runtimeSha256, appOffset, appLen, appSha256 }) {
