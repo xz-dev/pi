@@ -1818,8 +1818,14 @@ if (args[0] === "root") console.log(${JSON.stringify(join(tempDir, "explicit roo
 					const [command, args] = callArgs as [string, string[]];
 					if (command === "git" && args[0] === "clone") {
 						mkdirSync(targetDir, { recursive: true });
-						writeFileSync(join(targetDir, "package.json"), JSON.stringify({ name: "locked-repo", version: "1.0.0" }));
-						writeFileSync(join(targetDir, "package-lock.json"), JSON.stringify({ name: "locked-repo", lockfileVersion: 3 }));
+						writeFileSync(
+							join(targetDir, "package.json"),
+							JSON.stringify({ name: "locked-repo", version: "1.0.0" }),
+						);
+						writeFileSync(
+							join(targetDir, "package-lock.json"),
+							JSON.stringify({ name: "locked-repo", lockfileVersion: 3 }),
+						);
 					}
 				});
 
@@ -1850,7 +1856,10 @@ if (args[0] === "root") console.log(${JSON.stringify(join(tempDir, "explicit roo
 					const [command, args] = callArgs as [string, string[]];
 					if (command === "git" && args[0] === "clone") {
 						mkdirSync(targetDir, { recursive: true });
-						writeFileSync(join(targetDir, "package.json"), JSON.stringify({ name: "unlocked-repo", version: "1.0.0" }));
+						writeFileSync(
+							join(targetDir, "package.json"),
+							JSON.stringify({ name: "unlocked-repo", version: "1.0.0" }),
+						);
 					}
 				});
 

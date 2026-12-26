@@ -1,5 +1,5 @@
-import { transportLabel } from "@xz-dev/ai-transport/transport-label";
 import { observeRequestDispatch, type RequestPhaseObserver } from "@xz-dev/ai-transport/progress";
+import { transportLabel } from "@xz-dev/ai-transport/transport-label";
 import type { StreamOptions } from "../types.ts";
 
 export type HttpOptions = Pick<StreamOptions, "env" | "fetch"> & { onRequestPhase?: RequestPhaseObserver };

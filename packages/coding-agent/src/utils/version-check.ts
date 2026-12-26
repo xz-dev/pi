@@ -1,5 +1,11 @@
 import { compare, valid } from "semver";
-import { DISTRIBUTION, detectInstallMethod, isStandaloneBinaryInstallMethod, getAgentDir, PACKAGE_NAME } from "../config.ts";
+import {
+	DISTRIBUTION,
+	detectInstallMethod,
+	getAgentDir,
+	isStandaloneBinaryInstallMethod,
+	PACKAGE_NAME,
+} from "../config.ts";
 import { SettingsManager } from "../core/settings-manager.ts";
 import { fetchWithRetry } from "./management-http.ts";
 import { getPiUserAgent } from "./pi-user-agent.ts";
