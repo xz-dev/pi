@@ -651,6 +651,19 @@ export function findNodePackageDir(startDir: string): string {
 	return startDir;
 }
 
+/** This process's session-lock addon, or undefined when the package has none. Never searches cwd or PATH. */
+export function getSessionLockPath(): string | undefined {
+	const candidate = join(
+		getPackageDir(),
+		"native",
+		"session-lock",
+		"prebuilds",
+		`${process.platform}-${process.arch}`,
+		"session-lock.node",
+	);
+	return existsSync(candidate) ? candidate : undefined;
+}
+
 export function getPackageDir(): string {
 	// Allow override via environment variable (useful for Nix/Guix where store paths tokenize poorly)
 	const envDir = process.env.PI_PACKAGE_DIR;
