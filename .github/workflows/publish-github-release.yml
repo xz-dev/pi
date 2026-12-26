@@ -255,18 +255,7 @@ jobs:
           test -d "$root/app"
           forbidden=$(find "$root" -type f \( -name 'node' -o -name 'node.exe' \) -size +1048576c)
           test -z "$forbidden"
-          if [[ '${{ matrix.smokeInBuild }}' == 'true' ]]; then
-            empty_rc=0
-            env -i HOME="$work" PATH="$work/empty" /bin/sh "$root/pi" --version >"$work/empty.out" 2>"$work/empty.err" || empty_rc=$?
-            echo "system-node empty-PATH exit=$empty_rc"
-            test "$empty_rc" -eq 127
-            node_dir=$(dirname "$(command -v node)")
-            ok_rc=0
-            node_out=$(env -i HOME="$work" PI_CODING_AGENT_DIR="$work/agent" PI_SKIP_VERSION_CHECK=1 PATH="$node_dir:/usr/bin:/bin" /bin/sh "$root/pi" --version 2>"$work/ok.err") || ok_rc=$?
-            echo "system-node PATH-node exit=$ok_rc out=$node_out"
-            test "$ok_rc" -eq 0
-            test "$node_out" = "$RELEASE_VERSION"
-          fi
+          node scripts/smoke-system-node.mjs '${{ matrix.id }}' "$root" "$RELEASE_VERSION"
           rm -rf "$work"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: matrix.smokeInBuild || startsWith(matrix.id, 'darwin-')
@@ -425,7 +414,7 @@ jobs:
           env -i HOME="$work" PATH="$work/empty" /bin/sh "$root/pi" --version >"$work/empty.out" 2>"$work/empty.err" || empty_rc=$?
           echo "Android ${{ matrix.id }} system-node empty-PATH exit=$empty_rc"
           test "$empty_rc" -eq 127
-          echo "::notice::Android ${{ matrix.id }} bundled+system-node artifacts built and structurally verified; Android device/emulator and native app runtime execution is NOT RUN on ubuntu-24.04 runners."
+          echo "::notice::Android ${{ matrix.id }} bundled+system-node artifacts built and structurally verified; Android device/emulator and native app runtime execution is NOT RUN (system-node runtime not_run) on ubuntu-24.04 runners."
           rm -rf "$work"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
