@@ -3,8 +3,8 @@
 // real ESM packages built by this fork. Dynamic CommonJS forwarding is not used.
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire, isBuiltin } from "node:module";
-import { dirname, join, relative, sep } from "node:path";
+import { isBuiltin } from "node:module";
+import { join, relative, sep } from "node:path";
 
 const HOST_PACKAGES = [
 	{ name: "@earendil-works/pi-coding-agent", dir: "packages/coding-agent", entries: ["package.json", "dist"] },
@@ -157,41 +157,36 @@ function sanitizeCondition(condition) {
 }
 
 function copyImportedDependencies(repoRoot, appDir) {
-	const pending = [...HOST_PACKAGES.map((pkg) => pkg.name)];
-	const seen = new Set();
+	const root = { source: repoRoot, dest: appDir };
+	const pending = HOST_PACKAGES.map(({ name, dir }) => [
+		{ source: join(repoRoot, dir), dest: join(appDir, "node_modules", name) }, root,
+	]);
+	const seen = new Set(pending.map(([pkg]) => pkg.dest));
 	while (pending.length > 0) {
-		const name = pending.pop();
-		if (seen.has(name)) continue;
-		seen.add(name);
-		const packageDir = join(appDir, "node_modules", name);
-		if (!existsSync(join(packageDir, "package.json"))) {
-			throw new Error(`Distribution package missing after copy: ${name}`);
-		}
+		const parents = pending.pop();
+		const packageDir = parents[0].dest;
 		const manifest = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8"));
-		for (const specifier of Object.keys(manifest.dependencies ?? {})) {
-			enqueueDependency(repoRoot, appDir, specifier, pending, seen, true);
-		}
-		for (const specifier of Object.keys(manifest.optionalDependencies ?? {})) {
-			enqueueDependency(repoRoot, appDir, specifier, pending, seen, false);
-		}
-		for (const specifier of importedPackages(packageDir)) {
-			enqueueDependency(repoRoot, appDir, specifier, pending, seen, false);
+		const optional = new Set(Object.keys(manifest.optionalDependencies ?? {}));
+		const required = Object.keys(manifest.dependencies ?? {});
+		// Mirror npm's installed tree. A dependency can be hoisted to any ancestor,
+		// and two importers can bind the same name to different versions.
+		for (const name of new Set([...required, ...optional, ...importedPackages(packageDir)])) {
+			if (!/^(?:@[\w.-]+\/)?[\w-][\w.-]*$/.test(name)) continue;
+			const index = parents.findIndex(({ source }) => existsSync(join(source, "node_modules", name, "package.json")));
+			if (index < 0) {
+				if (required.includes(name) && !optional.has(name)) {
+					throw new Error(`Runtime dependency missing from ${manifest.name}: ${name}`);
+				}
+				continue;
+			}
+			const dest = join(parents[index].dest, "node_modules", name);
+			if (seen.has(dest)) continue;
+			seen.add(dest);
+			const source = realpathSync(join(parents[index].source, "node_modules", name));
+			if (!existsSync(join(dest, "package.json"))) copyPackageTree(source, dest);
+			pending.push([{ source, dest }, ...parents.slice(index)]);
 		}
 	}
-}
-
-function enqueueDependency(repoRoot, appDir, specifier, pending, seen, required) {
-	if (seen.has(specifier) || pending.includes(specifier)) return;
-	const dest = join(appDir, "node_modules", specifier);
-	if (!existsSync(join(dest, "package.json"))) {
-		const source = resolveRepoPackage(repoRoot, specifier);
-		if (!source) {
-			if (required) throw new Error(`Runtime dependency missing from the build tree: ${specifier}`);
-			return;
-		}
-		copyResolvedPackage(repoRoot, specifier, dest);
-	}
-	pending.push(specifier);
 }
 
 function importedPackages(packageDir) {
@@ -232,28 +227,6 @@ function listJsFiles(dir) {
 	};
 	visit(dir);
 	return files;
-}
-
-function copyResolvedPackage(repoRoot, name, dest) {
-	const source = resolveRepoPackage(repoRoot, name);
-	if (!source) throw new Error(`Runtime dependency missing from the build tree: ${name}`);
-	mkdirSync(dirname(dest), { recursive: true });
-	copyPackageTree(source, dest);
-}
-
-// Optional dependencies that are absent from this install are skipped. A declared
-// dependency that is present is copied even when no scanned file imports it yet.
-
-function resolveRepoPackage(repoRoot, name) {
-	const require = createRequire(join(repoRoot, "package.json"));
-	try {
-		const resolved = require.resolve(`${name}/package.json`);
-		return dirname(realpathSync(resolved));
-	} catch {
-		const direct = join(repoRoot, "node_modules", name);
-		if (existsSync(join(direct, "package.json"))) return realpathSync(direct);
-		return null;
-	}
 }
 
 function copyPackageTree(source, dest) {
