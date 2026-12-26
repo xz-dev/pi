@@ -949,6 +949,30 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: [`${T}/test/plain-list.test.tsx`],
 		fails: "at the end again",
 	},
+	{
+		rule: "a move up soon after a change of heights, within it and a viewport (WebKit's scrolling thread), doesn't leave the end",
+		file: `${T}/list/plain-list.tsx`,
+		find: "\t\t\telement.clientHeight !== s.lastClient ||\n\t\t\t(performance.now() - s.changedAt < SETTLE_MS && up <= Math.min(s.changedBy, element.clientHeight));",
+		replace: "\t\t\telement.clientHeight !== s.lastClient;",
+		tests: [`${T}/test/plain-list.test.tsx`],
+		fails: "at the end again",
+	},
+	{
+		rule: "where a glide keeps no row (WebKit), rows are drawn above only at rest",
+		file: `${T}/list/plain-list.tsx`,
+		find: "if (!waits) drawFrom(s.from - STEP_ROWS);",
+		replace: "drawFrom(s.from - STEP_ROWS);",
+		tests: PAGE,
+		fails: "no row drawn above while the reader moves the list",
+	},
+	{
+		rule: "a finger that moved is no tap: a quick flick's glide holds the writes",
+		file: `${T}/list/gesture.ts`,
+		find: "if (this.#down) this.#movedDown = true;\n\t}\n\n\t/** It lifted",
+		replace: "}\n\n\t/** It lifted",
+		tests: [`${T}/test/gesture.test.ts`],
+		fails: "the glide coming up is the reader's",
+	},
 ];
 
 await mutate(MUTATIONS);

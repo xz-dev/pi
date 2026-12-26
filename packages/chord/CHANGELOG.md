@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- `host.updatePrincipal(update, ctx)`: what the principals of open links are now, for what the principal key leaves out (a renamed person's name). No link closes; calls that start after it see the new principal, here and at the hosts behind this one's routes (the new `principal` message). `PROTOCOL_VERSION` is 6: hosts of another version refuse each other at the handshake.
+
+## [1.12.0] - 2026-12-25
+
 ### Breaking Changes
 
 - `@earendil-works/chord/workers/child` is now `@earendil-works/chord/workers`: `processLock`, `processLockState`, the crossing of errors and reload reports, and the comparison of what a worker runs. Import them from there.
@@ -17,6 +23,7 @@
 
 ### Fixed
 
+- Discovery no longer refuses a plugin whose `node_modules` holds another root's plugins (an app's built-ins installed in a plugin author's folder, as a plugin's own tests run them) as overlapping it: nothing in `node_modules` is part of the plugin around it.
 - A plugin no longer shows as changed (`dirty`) with no file edited: a facet whose build copied a file from a folder watched only since another facet that copied from it runs (an installed root's contract, both facets' first sets made in one apply, or a page asked for as a worker starts) is built again at once instead of counting as differing until the next apply.
 
 ### Removed
