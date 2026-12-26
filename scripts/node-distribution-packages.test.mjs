@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -42,6 +43,7 @@ import { createAgentSession } from "@earendil-works/pi-coding-agent";
 import { Agent } from "@earendil-works/pi-agent-core";
 import { StringEnum, Type as AiType } from "@earendil-works/pi-ai";
 import { StringEnum as CompatStringEnum } from "@earendil-works/pi-ai/compat";
+import "@earendil-works/pi-ai/api/openai-responses-websocket";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 if (!Key) throw new Error("missing Key");
@@ -60,6 +62,30 @@ console.log("ok");
 		);
 		const output = execFileSync(process.execPath, ["named.mjs"], { cwd: appDir, encoding: "utf8" });
 		assert.equal(output.trim(), "ok");
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("each importer resolves its installed version, including nested and hoisted dependencies", () => {
+	const { root, appDir } = stageApp();
+	try {
+		for (const [source, staged] of [
+			["packages/ai", "node_modules/@earendil-works/pi-ai"],
+			["node_modules/proxy-agent", "node_modules/proxy-agent"],
+			["node_modules/proxy-agent/node_modules/https-proxy-agent", "node_modules/proxy-agent/node_modules/https-proxy-agent"],
+		]) {
+			const from = join(repoRoot, source, "package.json");
+			const to = join(appDir, staged, "package.json");
+			for (const name of Object.keys(JSON.parse(readFileSync(from, "utf8")).dependencies)) {
+				const version = (file) => {
+					const dir = createRequire(file).resolve.paths(name).find((path) => existsSync(join(path, name, "package.json")));
+					if (file === to) assert.ok(dir.startsWith(appDir), name);
+					return JSON.parse(readFileSync(join(dir, name, "package.json"), "utf8")).version;
+				};
+				assert.equal(version(to), version(from), `${source} -> ${name}`);
+			}
+		}
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
