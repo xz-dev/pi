@@ -8,6 +8,8 @@ Pi Durable 的现有代码或公共接口满足需求时，优先直接复用，
 
 ## 下游发行原则
 
+保留上游 Pi Agent 的用户功能和扩展能力。不得为了加速、打包或通过 CI 而删除或禁用功能、放宽验收。变更前后核对受影响的行为。
+
 上游流程是参考，不是下游的发布清单。按 `xz-dev/pi` 实际分发的产物、渠道和授权范围决定发布步骤，保留适用的测试、构建和验收。上游专属的发布步骤不适用时，明确说明原因，不把验证通过当作已发布。
 
 例如，`p4-mac` 在下游只做构建验证：保留主线 CI 校验、严格格式检查、Swift 测试、构建和 ad hoc 签名冒烟测试，不使用上游 Apple 身份做发行签名、公证，也不向上游更新频道上传。这不改变 CLI 的发布和验收要求。
@@ -18,7 +20,7 @@ Pi Durable 的现有代码或公共接口满足需求时，优先直接复用，
 
 下游**绝不**运行 `npm run release:patch|minor|major`、`npm version`，也不在 main 上 commit 版本 bump 或 `Release vX.Y.Z` 提交。原因：
 
-- 基础版本号（`0.87.x`）唯一来源是 `packages/*/package.json` 的 `version` 字段，由**上游 release** bump，经 upstream-sync replay 流入我们的 main。
+- 基础版本号唯一来源是 `packages/*/package.json` 的 `version` 字段，由**上游 release** bump，经 upstream-sync replay 流入我们的 main。
 - 下游发布是 **CI 自动的**：每次 main push，`publish-github-release.yml` 用 `package.json.version + "-xz." + GITHUB_RUN_NUMBER + ".1.g" + SHA` 生成 tag 并发布（第三段固定为 1，与重跑次数无关，所以 `gh run rerun --failed` 只重建部分平台也能对齐版本）。run number 单调递增，无需人工发版。
 - main 由 sync workflow 重建（upstream + 各下游输入的原始提交 replay），main-only 的 `Release vX.Y.Z` commit 会在下次重建时被丢弃 → package.json 版本回退 → 后续 publish 产出更低 semver 的更新构建 → GitHub 将其标为 Latest → `pi update self` 因 `latest < current` 拒绝安装 → 用户永久卡在旧版。
 - 若误发了一个高 semver 的下游 release（如 `0.87.2-xz.210` 在上游仍是 `0.87.1` 时），必须删除该 GitHub Release + 其 `xz-v*` tag + 对应本地/远端 `v*` tag，否则版本链断裂后所有用户无法 update。
@@ -143,21 +145,13 @@ Binding for Chord v2 (`packages/chord/src/`) and its tests, when writing and whe
 - Git hooks live in `.husky/` (tracked). In the main checkout, `npm install` (`prepare`) and `npm run build` set `core.hooksPath` to `.husky` if unset (`scripts/git-hooks.mjs`). Linked worktrees share this setting and never change it during setup. To enable the hooks for one commit without changing shared config, use `git -c core.hooksPath=.husky commit`.
 - Pre-commit blocks lockfile commits unless `PI_ALLOW_LOCKFILE_CHANGE=1`. Don't bypass unless the user wants the lockfile change committed.
 
-## Bun Compiler Version
+## Node.js and downstream dependency versions
 
-Release and gate binaries are compiled with a pinned Bun version, never `latest` — a floating compiler can break a publish without any code change (a Bun runtime regression would ship silently into every binary).
+**Before starting work, check Node.js and the dependencies maintained by this fork.** Follow [the version checklist](MAINTAIN.md#downstream-version-checks). Compare the current pins with official stable releases. Read the release notes and check security advisories, platform support and actual callers before upgrading.
 
-**Before starting work in this repo, check for a newer Bun release** (`gh api repos/oven-sh/bun/releases --jq '.[0].tag_name'`). If it is newer than the pinned version, update the pin first, then start the work — the update rides the next sync into main automatically, so the next release is built with it. When updating, skim the Bun release notes for runtime/compiler regressions before pinning the new version.
-
-Update ALL of these places together, on the `ci` branch:
-
-1. `.github/workflows/publish-github-release.yml` — two `bun-version:` spots (build job, accept job). These compile and smoke-test the shipping binaries.
-2. `.github/workflows/upstream-sync.yml` — one `bun-version:` spot in the pre-push gates. The gates must test with the same compiler the release uses.
-3. `scripts/lib/bun-targets.mjs` — the two `docker.io/oven/bun@sha256:` digests (x64 and arm64) of the musl build containers. Get the new version's per-platform digests with `docker buildx imagetools inspect oven/bun:<version>` — the per-platform manifest digests, not the index digest.
-
-Exception: `.github/workflows/probe-windows-rename.yml` pins the Bun version of the historical failure it reproduces, not release policy — leave it unless the probe's purpose changes.
-
-Verify after updating: grep for the old version string and for `bun-version: "latest"` / `bun-version: latest` — nothing outside test fixtures may remain. After the next publish, check the release's `binary-acceptance.json`: the embedded Bun version of every target must match the pin.
+- Upgrade and pin each verified compatible update on its owning branch. Test the changed consumers and the combined replay. Report the source, current and candidate versions, checks and any reason for deferral. An unavailable source or missing test is not a pass.
+- Leave dependencies inherited through Pi sync to upstream, except for necessary security fixes. Never bump Pi's own version.
+- Bun is not the shipping runtime. Do not track Bun releases. Preserve the pinned compatibility tools, test images, explicit fallback and historical probes while they have callers.
 
 ## Git
 
