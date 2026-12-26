@@ -4,11 +4,21 @@ How an installed extension becomes a factory in the Pi process. One mechanism ow
 
 This is `patch/node-extension-runtime`, applied after `patch/extension-node-toolchain`. The patch branch is in `PATCH_ORDER`. (The legacy Bun branches `patch/extension-node-fallback`, `patch/node-fallback-pi-fabric-compat`, and `patch/extension-prebundle` remain intact on remote, retired from replay.)
 
-## Fallback order
+## Node distribution
 
-1. **Recorded bundle.** `pi install` and `pi update` write `.pi-extension-load.json` next to the installed package. `Bun.build`, which the compiled binary already contains, writes `.pi-bundles/<hash>.mjs`. When the entry's choice is `bundle` and that file exists, Bun imports it (`loadInstalledExtension` in `packages/coding-agent/src/core/extensions/loader.ts`). The hash is the bundle contents. Replacing the bytes means a new filename, because Bun keeps a module in the process for the lifetime of its URL. A `?rev=` query does not drop that entry. A Node process has no `Bun.build` and records jiti with reason `Bun.build is not available`.
+The bundled-Node and `system-node` packages use the same application build (`PI_BUNDLED_NODE=true`). Both load extensions from source through jiti. Neither needs Bun or an extension bundler.
+
+When startup installs a missing configured package, Pi prepares its extensions after the dependencies are in place. `pi install` and extension updates use the same preparation step. `prewarmExtensionJiti` transforms the entry and resolvable static imports without evaluating the extension or calling its factory. This guarantee does not cover package-manager lifecycle scripts.
+
+The loader reads those transforms from `<agent dir>/cache/extensions/node-<process.versions.node>/jiti-v<rewrite rule version>`. The transform key includes the source content. A changed file or a missing transform compiles on demand, including on an offline restart. An installed package needs no second preparation step at startup. Pi does not write a package load plan or use a recorded bundle on this path.
+
+Set `PI_EXTENSION_LOAD_DEBUG=1` to compare `extension-prepare` with `extension-load`. For example, a new entry with one TypeScript import can show `jitiTransforms=2` during preparation and `jitiTransforms=0` at load. `hit=false` refers to the private startup decision, not the jiti cache. The Node distribution bypasses that decision at load and reports `Node extension cache` by default.
+
+## Bun fallback order
+
+1. **Recorded bundle.** `pi install` and `pi update` write `.pi-extension-load.json` next to the installed package. `Bun.build`, which the compiled binary already contains, writes `.pi-bundles/<hash>.mjs`. When the entry's choice is `bundle` and that file exists, Bun imports it (`loadInstalledExtension` in `packages/coding-agent/src/core/extensions/loader.ts`). The hash is the bundle contents. Replacing the bytes means a new filename, because Bun keeps a module in the process for the lifetime of its URL. A `?rev=` query does not drop that entry. An unbundled Node process has no `Bun.build`. If preparation attempts a bundle there, it records jiti with reason `Bun.build is not available`.
 2. **jiti, same process.** The choice is `jiti`, the bundle file is missing, evaluating the bundle throws, or the install's revision (git commit or package version, plus lockfile digests) no longer matches the plan. jiti then loads the original source (`jiti/static` under Bun, with the node-fallback rewrite plugin). `PI_EXTENSION_LOAD_DEBUG=1` prints `pi: extension-load <choice> <entry> <reason>` plus the planned loader, actual path, hit, and counts of builds, compatibility parses, jiti transforms, fallbacks, and freshness reads. The same record is `globalThis.__piExtensionLoad`. Ordinary output and RPC stay quiet when the variable is unset.
-3. **Real Node, another process.** Only when the extension starts a `node` program. In-process `import()` never hops to Node. See [Node selection](#node-selection) and [native addons](#native-addons).
+3. **Real Node, another process.** Only when the extension starts a `node` program. In-process `import()` never hops to Node. See [Node selection under Bun](#node-selection-under-bun) and [native addons under Bun](#native-addons-under-bun).
 
 `PI_EXTENSION_LOADER=jiti` forces step 2. `PI_EXTENSION_LOADER=bun-native` imports the original source with Bun and does not read the plan. Unset and `installed` use the order above. With no plan, the loader uses jiti.
 
@@ -16,7 +26,7 @@ If a bundle throws after it has already started top-level evaluation, those side
 
 `Bun.build` runs inside the compiled binary, so a shipped `pi install` can record `bundle`. esbuild remains a repository tool for the coding-agent bundle, Chord, and p4. It is not on the extension install path.
 
-## Who owns what
+## Bun loader responsibilities
 
 | Concern | Owner | Not owned by |
 |---|---|---|
@@ -35,7 +45,7 @@ The install scan looks at the extension entry and its relative local imports. It
 
 Install and update prepare an entry only after that install's dependencies have settled. A package whose own version did not change is still prepared after a dependency refresh, so `pi update --extensions` does not leave the previous dependency bytes in the bundle. `pi update` with no package target does not prepare extensions. An unchanged set of input bytes is not bundled again.
 
-## Startup decisions
+## Bun startup decisions
 
 The private decision is `<agent dir>/extension-startup/v2/entries/<sha256>`. Format is 2. It is valid only for this Pi version, Bun, platform, architecture, and rewrite rule. The package's `.pi-extension-load.json` is a hint from install: a later process may try that bundle path when no fresh private decision exists, and `hit` stays false until the private decision verifies. A forged flag inside the package does not register the fast path.
 
@@ -53,13 +63,13 @@ Counts are the work since the previous line, taken after the import. The same re
 
 The JavaScriptCore JIT stays on unless the process sets `BUN_JSC_useJIT=0`. JIT machine code is not a portable cache. The bytecode disk cache, `BUN_RUNTIME_TRANSPILER_CACHE_PATH`, jiti's `<agent dir>/jiti-fs-cache/v1`, and the native rewrite cache are separate. The rewrite cache stores the final ESM and CommonJS text, including a file that needed no rewrite, and it is not jiti's filesystem cache.
 
-## jiti cache
+## Bun jiti cache
 
-jiti's on-disk key is the filename, a hash of the source, and `.mjs` when the transform is async. It does not include Babel plugins. The Bun loader and the install prewarm therefore share one directory, `<agent dir>/jiti-fs-cache/v1`, and the same transform (`jiti/static`, `tryNative: false`, `interopDefault: true`, the child_process Babel plugin). Prewarm calls `transform({ async: true })` only. It does not import or evaluate the extension. Node's loader keeps `fsCache: false`, which is what the Node and SEA loader tests assert. The native ESM and CommonJS rewrites keep their own result cache, including files that needed no rewrite. That cache is not jiti's, and it is not the host bytecode or the JavaScriptCore JIT.
+jiti's on-disk key is the filename, a hash of the source, and `.mjs` when the transform is async. It does not include Babel plugins. The Bun loader and the install prewarm therefore share one directory, `<agent dir>/jiti-fs-cache/v1`, and the same transform (`jiti/static`, `tryNative: false`, `interopDefault: true`, the child_process Babel plugin). Prewarm calls `transform({ async: true })` only. It does not import or evaluate the extension. Unbundled Node and SEA use `fsCache: false`. The Node distribution uses the separate directory described above. The native ESM and CommonJS rewrites keep their own result cache, including files that needed no rewrite. That cache is not jiti's, and it is not the host bytecode or the JavaScriptCore JIT.
 
 The default jiti directory for a compiled binary is the temp dir (`import.meta.url` is inside `bunfs`), and that moves when `TMPDIR` changes. The agent directory does not.
 
-## Native addons
+## Native addons under Bun
 
 Measured on Bun 1.4.5 (`process.versions.modules` 147), which both `xz-v1.8.0-xz.467` (before the node-fallback commit `67ca974c7`) and `xz-v1.9.0-xz.488` embed:
 
@@ -69,7 +79,7 @@ Measured on Bun 1.4.5 (`process.versions.modules` 147), which both `xz-v1.8.0-xz
 
 The jiti plugin used to treat a probe such as `better_sqlite3.node.cjs` or `better_sqlite3.node/index.cjs` as JavaScript and send jiti to open a `.pi-node-fallback.cjs` path that was never written. `bindings` then threw `ENOENT` instead of trying the next candidate. `isNativeAddonProbe` (`node-fallback-bun-plugin.ts`) leaves `.node` files and those probes to the runtime. A missing addon stays a normal failed resolve. A N-API `.node` that Bun can open is opened by Bun. A V8 addon still fails with Bun's own error, and the extension runs it by spawning `node`.
 
-## Node selection
+## Node selection under Bun
 
 When an extension runs `node`, `npm`, `npx`, or `corepack`:
 
@@ -86,7 +96,7 @@ These stay. They own a concern the bundle does not cover:
 - The synchronous object-loader return of `module.exports` for CommonJS `require()` (semver's `Comparator`, ponytail's hook).
 - `tryNative: false` for extension JavaScript, so jiti applies the rewrite. Native `.node` files are the exception above: they are not JavaScript, and Bun's loader opens them.
 
-## Install metadata
+## Bun install metadata
 
 `.pi-extension-load.json` at the package root:
 
