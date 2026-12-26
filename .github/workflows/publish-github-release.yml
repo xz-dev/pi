@@ -440,7 +440,7 @@ jobs:
           retention-days: 14
 
   aggregate-release-candidate:
-    needs: [release-matrix, validate-source, build-target, build-freebsd]
+    needs: [release-matrix, validate-source, build-target, build-freebsd, build-android]
     runs-on: ubuntu-24.04
     permissions: { contents: read }
     steps:
@@ -450,11 +450,19 @@ jobs:
         with: { node-version: "^22.22.2" }
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with: { pattern: "github-release-target-${{ github.sha }}-*", path: "${{ runner.temp }}/prebuilt", merge-multiple: true }
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: { pattern: "github-release-android-${{ github.sha }}-*", path: "${{ runner.temp }}/android", merge-multiple: true }
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: { pattern: "github-release-system-node-${{ github.sha }}-*", path: "${{ runner.temp }}/system-node", merge-multiple: true }
       - run: |
           test "$(find "$RUNNER_TEMP/prebuilt" -maxdepth 1 -type f -name 'pi-*' ! -name '*.zip' | wc -l)" -eq 14
+          # Android artifacts carry the raw bundled executable plus its system-node ZIP.
+          test "$(find "$RUNNER_TEMP/android" -maxdepth 1 -type f -name 'pi-android-*' ! -name '*.zip' | wc -l)" -eq 4
+          cp "$RUNNER_TEMP"/android/pi-android-*-system-node.zip "$RUNNER_TEMP/system-node/"
+          test "$(find "$RUNNER_TEMP/system-node" -maxdepth 1 -type f -name 'pi-*-system-node.zip' | wc -l)" -eq 18
           # Artifact zips drop POSIX mode bits.
           find "$RUNNER_TEMP/prebuilt" -maxdepth 1 -type f -name 'pi-*' ! -name '*.zip' -exec chmod +x {} +
-          node scripts/prepare-github-release.mjs --out "$RUNNER_TEMP/pi-github-release" --prebuilt "$RUNNER_TEMP/prebuilt"
+          node scripts/prepare-github-release.mjs --out "$RUNNER_TEMP/pi-github-release" --prebuilt "$RUNNER_TEMP/prebuilt" --android "$RUNNER_TEMP/android" --system-node "$RUNNER_TEMP/system-node"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with: { name: "github-release-candidate-${{ github.sha }}", path: "${{ runner.temp }}/pi-github-release", if-no-files-found: error, overwrite: true, retention-days: 14 }
 
@@ -692,7 +700,7 @@ jobs:
             subject_count=$((subject_count + 1))
             gh attestation verify "$candidate/$subject" --bundle "$bundle" --repo xz-dev/pi --signer-workflow xz-dev/pi/.github/workflows/publish-github-release.yml --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
           done < "$subjects"
-          test "$subject_count" -eq 18
+          test "$subject_count" -eq 40
           empty_gh_config="$RUNNER_TEMP/empty-gh-config"; mkdir "$empty_gh_config"; GH_CONFIG_DIR="$empty_gh_config" GH_TOKEN= GITHUB_TOKEN= gh attestation verify "$candidate/binary-acceptance.json" --bundle "$bundle" --repo xz-dev/pi --signer-workflow xz-dev/pi/.github/workflows/publish-github-release.yml --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners --format json > "$RUNNER_TEMP/public-attestation-verification.json"
           cp "$bundle" "$subjects"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -812,7 +820,7 @@ jobs:
             gh attestation verify "$subject" --bundle "$candidate/attestation-subjects.jsonl" --repo xz-dev/pi --cert-identity 'https://github.com/xz-dev/pi/.github/workflows/publish-github-release.yml@refs/heads/main' --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
             subject_count=$((subject_count + 1))
           done
-          test "$subject_count" -eq 18
+          test "$subject_count" -eq 40
       - name: Publish immutable GitHub Release
         env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: node scripts/publish-github-release.mjs "${{ runner.temp }}/pi-github-release/release-manifest.json"

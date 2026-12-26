@@ -759,7 +759,7 @@ test("acceptance matrix is generated from explicit per-target smoke descriptors"
   const publicationVerification = workflow.jobs["publish-release"].steps.find((step) => step.name === "Reverify signed Release subjects before publication");
   assert.match(publicationVerification.run, /gh attestation verify/);
   assert.match(publicationVerification.run, /--bundle "\$candidate\/attestation-subjects\.jsonl"/);
-  assert.match(publicationVerification.run, /test "\$subject_count" -eq 18/);
+  assert.match(publicationVerification.run, /test "\$subject_count" -eq 40/);
   // The packaging verifier consumes a filename list, not the staged signed JSONL bundle.
   assert.ok(!workflow.jobs["publish-release"].steps.some((step) => step.run?.includes("verify-github-release.mjs all")));
   assert.equal(workflow.jobs["attest-release-candidate"].if, "github.ref == 'refs/heads/main'");
@@ -987,7 +987,7 @@ test("publication attests final subjects before draft publication and keeps audi
   assert.match(workflowText, /GH_CONFIG_DIR="\$empty_gh_config" GH_TOKEN= GITHUB_TOKEN=/);
   assert.doesNotMatch(workflowText, /mapfile|readarray/);
   assert.match(workflowText, /while IFS= read -r subject/);
-  assert.match(workflowText, /test "\$subject_count" -eq 18/);
+  assert.match(workflowText, /test "\$subject_count" -eq 40/);
   assert.match(workflowText, /gh attestation verify/);
   assert.match(workflowText, /--bundle "\$bundle"/);
   assert.match(workflowText, /--source-digest "\$GITHUB_SHA"/);
