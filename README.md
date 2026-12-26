@@ -159,7 +159,7 @@ Expand-Archive pi-<target>.zip -DestinationPath pi
 
 Download `pi-<target>.zip` from the exact `xz-v<VERSION>` Release instead of Latest, then extract and run it using the same commands above. Minimal Debian/Ubuntu images need `apt install unzip` first; `bsdtar -xf pi-<target>.zip` also works.
 
-Release assets include `SHA256SUMS`, `attestation-subjects.jsonl`, and `binary-acceptance.json` (all 14 targets). GitHub build-provenance attestations cover the archives. Scoop and Nix installs are channel-managed and refuse `pi update --self`.
+Release assets include the 14 bundled `pi-<target>.zip` archives, the 4 Android `pi-android-<arch>.zip` archives, and a `pi-<target>-system-node.zip` for every OS/CPU, plus `SHA256SUMS`, `attestation-subjects.jsonl`, and `binary-acceptance.json` (all 14 targets). GitHub build-provenance attestations cover 40 subjects: those 36 ZIPs, the manifest, the acceptance record, the notices, and `SHA256SUMS`. Scoop and Nix installs are channel-managed and refuse `pi update --self`.
 
 ### Install through a GitHub mirror
 
