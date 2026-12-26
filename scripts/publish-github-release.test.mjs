@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { BUN_TARGET_IDS, binaryArchiveName, releaseArchiveName } from "./lib/bun-targets.mjs";
+import { ANDROID_TARGET_IDS, SYSTEM_NODE_TARGET_IDS, androidReleaseArchiveName, systemNodeArchiveName } from "./lib/github-release.mjs";
 import { publishGitHubRelease } from "./publish-github-release.mjs";
 
 const SHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -37,6 +38,8 @@ function fixture() {
     ["SHA256SUMS", Buffer.from("sums")],
     ["binary-acceptance.json", Buffer.from("acceptance")],
     ["THIRD_PARTY_NOTICES.md", Buffer.from("# Third-Party Notices\n")],
+    ...ANDROID_TARGET_IDS.map((id) => [androidReleaseArchiveName(id), Buffer.from(`android:${id}`)]),
+    ...SYSTEM_NODE_TARGET_IDS.map((id) => [systemNodeArchiveName(id), Buffer.from(`system-node:${id}`)]),
   ]);
   const manifest = {
     schemaVersion: 7,
@@ -57,6 +60,29 @@ function fixture() {
         },
       ]),
     ),
+    companionAssets: {
+      android: Object.fromEntries(
+        ANDROID_TARGET_IDS.map((id) => [
+          id,
+          {
+            file: androidReleaseArchiveName(id),
+            bytes: files.get(androidReleaseArchiveName(id)).byteLength,
+            sha256: digest(files.get(androidReleaseArchiveName(id))),
+            executable: { file: `pi-${id}`, bytes: 1, sha256: "d".repeat(64) },
+          },
+        ]),
+      ),
+      systemNode: Object.fromEntries(
+        SYSTEM_NODE_TARGET_IDS.map((id) => [
+          id,
+          {
+            file: systemNodeArchiveName(id),
+            bytes: files.get(systemNodeArchiveName(id)).byteLength,
+            sha256: digest(files.get(systemNodeArchiveName(id))),
+          },
+        ]),
+      ),
+    },
     acceptance: { file: "binary-acceptance.json", targetCount: PLATFORMS.length },
     attestation: {
       repository: "xz-dev/pi",

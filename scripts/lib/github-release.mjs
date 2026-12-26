@@ -19,6 +19,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { crc32, deflateRawSync, inflateRawSync } from "node:zlib";
 import { BUN_TARGET_IDS, bunTarget, releaseArchiveName, releaseEntryName } from "./bun-targets.mjs";
+import { ANDROID_TARGETS } from "./android-targets.mjs";
 
 export { releaseArchiveName, releaseEntryName };
 
@@ -257,4 +258,32 @@ export function readTargetArchive(archivePath, platform) {
 
 export function stableStringify(value) {
 	return `${JSON.stringify(value, undefined, "\t")}\n`;
+}
+
+// Companion Release assets published beside the 14 canonical bundled ZIPs:
+// the 4 Android bundled targets (`pi-android-<arch>.zip`, a single-entry ZIP
+// holding the executable as `pi`) and the system-node variant of every OS/CPU
+// target (`pi-<target>-system-node.zip`, 14 canonical + 4 Android).
+export const ANDROID_TARGET_IDS = Object.freeze(ANDROID_TARGETS.map(({ id }) => id));
+export const SYSTEM_NODE_TARGET_IDS = Object.freeze([...BUN_TARGET_IDS, ...ANDROID_TARGET_IDS]);
+export const ANDROID_RELEASE_ENTRY_NAME = "pi";
+
+export function androidReleaseArchiveName(id) {
+	if (!ANDROID_TARGET_IDS.includes(id)) throw new Error(`Unknown Android Release target: ${id}`);
+	return `pi-${id}.zip`;
+}
+
+export function systemNodeArchiveName(id) {
+	if (!SYSTEM_NODE_TARGET_IDS.includes(id)) throw new Error(`Unknown system-node Release target: ${id}`);
+	return `pi-${id}-system-node.zip`;
+}
+
+/** Companion asset filenames recorded in a manifest, or [] for manifests without companions. */
+export function companionAssetFiles(manifest) {
+	const companions = manifest?.companionAssets;
+	if (companions === undefined) return [];
+	return [
+		...Object.values(companions.android ?? {}).map((entry) => entry.file),
+		...Object.values(companions.systemNode ?? {}).map((entry) => entry.file),
+	];
 }
