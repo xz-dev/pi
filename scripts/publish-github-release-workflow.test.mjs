@@ -728,9 +728,10 @@ test("manual macOS verification stays available on demand only", () => {
 
 test("acceptance matrix is generated from explicit per-target smoke descriptors", () => {
   const updateHarness = readFileSync(join(ROOT, "scripts", "e2e-binary-self-update.mjs"), "utf8");
-  assert.match(workflowText, /bun-targets\.mjs --smoke-matrix/);
+  assert.match(workflowText, /bun-targets\.mjs --acceptance-matrix/);
+  assert.match(workflowText, /fromJSON\(needs\.release-matrix\.outputs\.acceptance-matrix\)/);
   assert.match(workflowText, /fromJSON\(needs\.release-matrix\.outputs\.update-matrix\)/);
-  assert.doesNotMatch(workflowText, /fromJSON\(needs\.release-matrix\.outputs\.smoke-matrix\)/);
+  assert.doesNotMatch(workflowText, /smoke-matrix/);
   assert.match(workflowText, /runs-on: \$\{\{ matrix\.runner \}\}/);
   assert.match(workflowText, /matrix\.executor == 'native'/);
   assert.match(workflowText, /matrix\.executor == 'pinned-musl-container'/);
@@ -823,9 +824,10 @@ printf 'update ran; allow-no-old=%s\\n' "\${PI_XZ_E2E_ALLOW_NO_OLD:-0}"
 test("Linux archive smoke provisions a headless display without bypassing clipboard", () => {
   const smoke = readFileSync(join(ROOT, "scripts", "smoke-binary-release.mjs"), "utf8");
   const syncSteps = syncWorkflow.jobs["sync-main-with-squash-branches"].steps;
-  const syncDisplay = syncSteps.find((step) => step.name === "Install Linux smoke display");
+  const syncDisplay = syncSteps.find((step) => step.name === "Install test system dependencies");
   const syncSmoke = syncSteps.find((step) => step.name === "Smoke test host binary packaging path");
-  assert.match(syncDisplay?.run ?? "", /apt-get install -y xvfb/);
+  assert.match(syncDisplay.run, /apt-get install -y .*xvfb libxcb1/);
+  assert.equal(syncWorkflowText.match(/apt-get update/g).length, 1);
   assert.match(syncSmoke?.run ?? "", /Xvfb :99[^\n]*-nolisten tcp -ac/);
   assert.match(syncSmoke?.run ?? "", /test -S \/tmp\/\.X11-unix\/X99/);
   assert.match(syncSmoke?.run ?? "", /DISPLAY=:99 node scripts\/smoke-binary-release\.mjs/);
@@ -888,16 +890,28 @@ test("smoke failure diagnostics upload as a separate always-artifact outside acc
   assert.doesNotMatch(workflowText.slice(attestIndex, verifyIndex), /diagnostics/);
 });
 
-test("final native smoke proves every executable contains bytecode", () => {
+test("native smoke requires the Node V8 compile cache or fallback Bun bytecode", () => {
   const smoke = readFileSync(join(ROOT, "scripts", "smoke-binary-release.mjs"), "utf8");
+  assert.match(smoke, /nodeDistribution \? !hasV8CompileCache : !bytecode\.stderr/);
+  assert.match(smoke, /Node distribution did not populate its V8 compile cache/);
   assert.match(smoke, /run\("bytecode", executable/);
   assert.match(smoke, /BUN_JSC_verboseDiskCache: "1"/);
   assert.match(smoke, /\[Disk Cache\] Cache hit for sourceCode/);
   assert.match(smoke, /did not load its entrypoint from embedded bytecode/);
 });
-test("FreeBSD uses the same pinned Bun release as the other binary targets", () => {
-  const setup = workflow.jobs["build-target"].steps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
-  const version = setup.with["bun-version"];
+
+test("only native smoke and test harnesses install host Bun", () => {
+  const setup = (job) => job.steps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
+  const build = workflow.jobs["build-target"];
+  const accept = workflow.jobs["accept-release-candidate"];
+  assert.equal(setup(workflow.jobs["build-android"]), undefined);
+  assert.equal(setup(build).if, "matrix.smokeInBuild");
+  assert.ok(build.steps.indexOf(setup(build)) > build.steps.findIndex((step) => step.id === "build"));
+  assert.equal(setup(accept).if, "matrix.executor == 'native'");
+  const version = setup(accept).with["bun-version"];
+  for (const job of [build, workflow.jobs["validate-source"], syncWorkflow.jobs["sync-main-with-squash-branches"]]) {
+    assert.equal(setup(job).with["bun-version"], version);
+  }
   assert.match(version, /^\d+\.\d+\.\d+$/);
   const script = readFileSync(join(ROOT, "scripts", "freebsd-release.sh"), "utf8");
   assert.ok(script.includes(`https://github.com/oven-sh/bun/releases/download/bun-v${version}/$bun_asset.zip`));
@@ -927,7 +941,7 @@ test("Windows ConPTY uses Bun's native Terminal implementation", () => {
   assert.match(harness, /if \(!startupBenchmark\)/);
 });
 
-test("stages upstream musl helpers with provenance and uses an optimized pinned Bun", () => {
+test("stages upstream musl helpers with provenance and retains Bun fallback flags", () => {
   assert.match(workflowText, /build-musl-clipboard\.sh/);
   assert.match(workflowText, /--clipboard-musl-dir/);
   assert.match(workflowText, /bun-version: ["']?\d+\.\d+\.\d+/);

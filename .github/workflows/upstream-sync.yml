@@ -332,7 +332,7 @@ jobs:
         # Upstream ci.yml installs these before npm test; grep/find tool tests need them.
         run: |
           sudo apt-get update
-          sudo apt-get install -y libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev fd-find ripgrep
+          sudo apt-get install -y libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev fd-find ripgrep xvfb libxcb1
           sudo ln -sf $(which fdfind) /usr/local/bin/fd
 
       - name: Test update retries and safety
@@ -486,9 +486,7 @@ jobs:
       - name: Build the pi-env daemon
         run: npm run build:daemon --workspace packages/env
 
-      # test.sh's other group runs npm run test:scripts. Those tests compile
-      # with Bun (session-lock embed) and run the TUI harness. Install the
-      # release pin before the suite; the later packaging step reuses it.
+      # Bun runs the session-lock fixture and PTY probes, not the Node packager.
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -516,13 +514,9 @@ jobs:
             "$release_dir/node/pi" --version
           )
 
+      # Unlike test.sh's isolated other group, this gate uses the runner environment.
       - name: Test release packaging scripts
         run: npm run test:scripts
-
-      - name: Install Linux smoke display
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y xvfb libxcb1
 
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - name: Install the host smoke musl Rust target
