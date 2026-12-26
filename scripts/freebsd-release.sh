@@ -83,7 +83,10 @@ npm run build:offline
 node scripts/prepare-github-release.mjs --out "$work/candidate" --skip-build --platform "$target"
 version=$(node -p 'require(process.argv[1]).distributionVersion' "$work/candidate/release-manifest.json")
 # DISPLAY is deliberately absent for the basic TUI, then set for clipboard reads.
-env -u DISPLAY -u WAYLAND_DISPLAY PI_OFFLINE=1 PI_CODING_AGENT_DIR="$work/agent" TERM=xterm-256color PI_XZ_TUI_TIMEOUT_MS="$interactive_ms" bun scripts/smoke-bun-tui.mjs "$work/candidate/pi-$target"
+# Only the emulated guest risks spending the last 22.5s of its cold PTY budget waiting to send keys.
+pty_args=()
+if [[ $target == freebsd-arm64 ]]; then pty_args+=(--wait-for-frame); fi
+env -u DISPLAY -u WAYLAND_DISPLAY PI_OFFLINE=1 PI_CODING_AGENT_DIR="$work/agent" TERM=xterm-256color PI_XZ_TUI_TIMEOUT_MS="$interactive_ms" bun scripts/smoke-bun-tui.mjs "$work/candidate/pi-$target" "${pty_args[@]}"
 Xvfb :99 -screen 0 1024x768x24 -nolisten tcp -ac >"$work/xvfb.log" 2>&1 &
 xvfb_pid=$!
 for _ in {1..300}; do
