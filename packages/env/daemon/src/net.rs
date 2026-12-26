@@ -60,14 +60,14 @@ fn bracketed(host: &str) -> String {
 }
 
 /// A connection: plain TCP, or TLS over it.
-pub enum Stream {
-    Plain(TcpStream),
-    Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
+pub enum Stream<S: Read + Write = TcpStream> {
+    Plain(S),
+    Tls(Box<StreamOwned<ClientConnection, S>>),
 }
 
-impl Stream {
+impl<S: Read + Write> Stream<S> {
     /// The TCP socket below, for timeouts, nonblocking mode and shutdown.
-    pub fn tcp(&self) -> &TcpStream {
+    pub fn tcp(&self) -> &S {
         match self {
             Stream::Plain(tcp) => tcp,
             Stream::Tls(tls) => &tls.sock,
@@ -75,7 +75,7 @@ impl Stream {
     }
 }
 
-impl Read for Stream {
+impl<S: Read + Write> Read for Stream<S> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         match self {
             Stream::Plain(tcp) => tcp.read(buffer),
@@ -84,7 +84,7 @@ impl Read for Stream {
     }
 }
 
-impl Write for Stream {
+impl<S: Read + Write> Write for Stream<S> {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         match self {
             Stream::Plain(tcp) => tcp.write(buffer),
@@ -138,7 +138,11 @@ pub fn connect_any(addresses: &[SocketAddr], timeout: Duration) -> io::Result<Tc
 }
 
 /// TLS for `host` over `tcp`, through the handshake; the socket's timeouts bound it.
-pub fn handshake(tcp: TcpStream, host: &str, config: Arc<ClientConfig>) -> io::Result<Stream> {
+pub fn handshake<S: Read + Write>(
+    tcp: S,
+    host: &str,
+    config: Arc<ClientConfig>,
+) -> io::Result<Stream<S>> {
     let name = ServerName::try_from(host.to_string())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid host name"))?;
     let connection = ClientConnection::new(config, name).map_err(io::Error::other)?;

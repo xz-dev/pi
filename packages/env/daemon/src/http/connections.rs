@@ -23,7 +23,82 @@ const MAX_IDLE: usize = 64;
 const READ_BUFFER: usize = 64 * 1024;
 
 /// A connection, read through its buffer and written through `get_mut`.
-pub type Connection = BufReader<Stream>;
+pub type Connection = BufReader<Stream<Socket>>;
+
+#[cfg(not(windows))]
+type Socket = TcpStream;
+
+// On Windows a duplicate made just after connect_timeout can reject shutdown while the original
+// socket is connected (rust-lang/rust#163997). Share the handle, not a lock around a blocking read.
+#[cfg(windows)]
+pub struct Socket(Arc<TcpStream>);
+
+#[cfg(windows)]
+impl std::ops::Deref for Socket {
+    type Target = TcpStream;
+
+    fn deref(&self) -> &TcpStream {
+        &self.0
+    }
+}
+
+#[cfg(windows)]
+impl io::Read for Socket {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        io::Read::read(&mut self.0.as_ref(), bytes)
+    }
+}
+
+#[cfg(windows)]
+impl Write for Socket {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.as_ref().write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.as_ref().flush()
+    }
+}
+
+fn close_on_cancel(tcp: &Socket, cancel: &Cancel) -> Result<(), Failure> {
+    #[cfg(windows)]
+    let closer = tcp.0.clone();
+    #[cfg(not(windows))]
+    let closer = tcp.try_clone().map_err(|error| failure(&error, cancel))?;
+    cancel.on_cancel(move || {
+        let _ = closer.shutdown(Shutdown::Both);
+    })
+}
+
+#[test]
+fn cancellation_owns_the_connected_socket_only_until_release() {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let timeout = Duration::from_secs(2);
+    let tcp = TcpStream::connect_timeout(&listener.local_addr().unwrap(), timeout).unwrap();
+    #[cfg(windows)]
+    let tcp = Socket(Arc::new(tcp));
+    let (mut peer, _) = listener.accept().unwrap();
+    peer.set_read_timeout(Some(timeout)).unwrap();
+    let first = Cancel::default();
+    close_on_cancel(&tcp, &first).unwrap();
+    // rust-lang/rust#163997: even if a duplicated handle works on this run, it must not be used.
+    #[cfg(windows)]
+    assert_eq!(Arc::strong_count(&tcp.0), 2);
+    assert!(first.release());
+    #[cfg(windows)]
+    assert_eq!(Arc::strong_count(&tcp.0), 1);
+    let next = Cancel::default();
+    close_on_cancel(&tcp, &next).unwrap();
+    first.cancel();
+    let mut tcp: &TcpStream = &tcp;
+    tcp.write_all(b"x").unwrap();
+    let mut byte = [0];
+    peer.read_exact(&mut byte).unwrap();
+    assert_eq!(byte, *b"x");
+    next.cancel();
+    assert_eq!(peer.read(&mut byte).unwrap(), 0);
+}
 
 /// Where requests go: the environment's proxies, the TLS configuration (loaded at the first `https` request), and the
 /// idle connections.
@@ -95,14 +170,7 @@ impl Client {
         let Some(connection) = self.take_idle(key) else {
             return self.connect(origin, route, deadline, cancel);
         };
-        let closer = connection
-            .get_ref()
-            .tcp()
-            .try_clone()
-            .map_err(|error| failure(&error, cancel))?;
-        cancel.on_cancel(move || {
-            let _ = closer.shutdown(Shutdown::Both);
-        })?;
+        close_on_cancel(connection.get_ref().tcp(), cancel)?;
         Ok(connection)
     }
 
@@ -152,10 +220,9 @@ impl Client {
             Route::Tunnel(proxy) | Route::Forward(proxy) => (proxy.host.clone(), proxy.port),
         };
         let tcp = dial(host, port, deadline, cancel)?;
-        let closer = tcp.try_clone().map_err(|error| failure(&error, cancel))?;
-        cancel.on_cancel(move || {
-            let _ = closer.shutdown(Shutdown::Both);
-        })?;
+        #[cfg(windows)]
+        let tcp = Socket(Arc::new(tcp));
+        close_on_cancel(&tcp, cancel)?;
         if let Route::Tunnel(proxy) = route {
             tunnel(&tcp, origin, proxy, deadline).map_err(|error| failure(&error, cancel))?;
         }
@@ -177,7 +244,7 @@ impl Client {
 
 /// Whether an idle connection is still open: nothing to read yet, not even its end. A server that closed it, or sent
 /// anything unasked, loses it.
-fn open(stream: &Stream) -> bool {
+fn open(stream: &Stream<Socket>) -> bool {
     let tcp = stream.tcp();
     if tcp.set_nonblocking(true).is_err() {
         return false;
