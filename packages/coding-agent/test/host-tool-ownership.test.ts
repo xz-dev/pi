@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -405,6 +406,41 @@ describe.skipIf(realHelper !== undefined)("host scopes an extension bash (protoc
 });
 
 describe.skipIf(realHelper === undefined)("host scopes an extension bash (real helper)", () => {
+	test("short stdio arrays preserve the default pipes before the control fd", async () => {
+		vi.stubEnv("PI_PROCWARD_BIN", realHelper);
+		const registry = createProcessRegistry();
+		await runWithToolProcessScope(registry, {}, async () => {
+			for (const stdio of [[], ["ignore"], ["ignore", "pipe"]] as const) {
+				const child = spawn(process.execPath, ["-e", 'console.log("ok")'], { stdio: [...stdio] });
+				let output = "";
+				child.stdout?.on("data", (chunk) => {
+					output += chunk;
+				});
+				expect(await once(child, "close")).toEqual([0, null]);
+				expect(output.trim()).toBe("ok");
+			}
+		});
+		expect(registry.list()).toEqual([]);
+	});
+
+	test.each(["return", "throw"])("%s cleans up a running child and grandchild", async (end) => {
+		vi.stubEnv("PI_PROCWARD_BIN", realHelper);
+		const registry = createProcessRegistry();
+		const execution = runWithToolProcessScope(registry, {}, async () => {
+			spawnLongScript();
+			const pids = await waitForScriptPids();
+			expect(alive(pids.parent) && alive(pids.child)).toBe(true);
+			if (end === "throw") throw new Error("tool failed");
+			return "ok";
+		});
+		if (end === "throw") await expect(execution).rejects.toThrow("tool failed");
+		else await expect(execution).resolves.toBe("ok");
+		const pids = await waitForScriptPids();
+		expect(alive(pids.parent)).toBe(false);
+		expect(alive(pids.child)).toBe(false);
+		expect(registry.list()).toEqual([]);
+	});
+
 	test("abort kills the replacement's child and grandchild", async () => {
 		vi.stubEnv("PI_PROCWARD_BIN", realHelper);
 		const parentFile = join(directory, "parent.pid");

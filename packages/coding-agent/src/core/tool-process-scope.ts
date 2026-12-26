@@ -53,7 +53,11 @@ interface NormalizedSpawnOptions {
  */
 function stdioList(stdio: unknown): unknown[] | undefined {
 	if (stdio === undefined || stdio === null) return ["pipe", "pipe", "pipe"];
-	if (Array.isArray(stdio)) return stdio;
+	if (Array.isArray(stdio)) {
+		// Node supplies pipes for omitted standard streams. Reserve those slots before adding the control fd.
+		if (stdio.length < 3) return [stdio[0], stdio[1], stdio[2]];
+		return stdio;
+	}
 	if (typeof stdio === "string") return [stdio, stdio, stdio];
 	return undefined;
 }
