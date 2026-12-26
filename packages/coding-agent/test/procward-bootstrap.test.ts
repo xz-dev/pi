@@ -88,6 +88,27 @@ describe("ownCliProcess", () => {
 		expect(ownershipDisabled(["-p", "---prompt", "--no-process-ownership"])).toBe(true);
 	});
 
+	test.each(["--version", "-v"])("%s alone never resolves or starts an owner", (arg) => {
+		const resolveBinary = vi.fn(() => undefined);
+		expect(ownCliProcess([arg], { resolveBinary })).toBeUndefined();
+		expect(resolveBinary).not.toHaveBeenCalled();
+		expect(execOwner).not.toHaveBeenCalled();
+		expect(spawnOwner).not.toHaveBeenCalled();
+		vi.stubEnv("PI_PROCWARD_BOOTSTRAP_NONCE", launchId);
+		expect(() => ownCliProcess([arg], { resolveBinary })).toThrow("missing its contract");
+	});
+
+	test("metadata arguments in other invocations never bypass ownership", () => {
+		for (const args of [
+			["--model", "--version"],
+			["--", "-v"],
+			["--offline", "--help"],
+			["--version", "bad"],
+		]) {
+			expect(() => ownCliProcess(args, { resolveBinary: () => undefined })).toThrow("helper is missing");
+		}
+	});
+
 	test("missing helper fails closed for source and npm invocations too", () => {
 		expect(() => ownCliProcess([], { resolveBinary: () => undefined })).toThrow("--no-process-ownership");
 	});

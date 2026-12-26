@@ -213,6 +213,8 @@ export function ownCliProcess(args: readonly string[], bootstrap: ProcwardBootst
 		for (const key of CONTRACT_ENV_KEYS) delete process.env[key];
 		return undefined;
 	}
+	// Only a bare version query exits before extension discovery. Never skip handoff validation.
+	if (args.length === 1 && (args[0] === "--version" || args[0] === "-v")) return undefined;
 	const binary = bootstrap.resolveBinary();
 	if (binary === undefined) {
 		throw new Error(
