@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -66,6 +66,58 @@ test("deferPosixBundledTools archives npm/corepack behind wrappers that satisfy 
 		}).trim();
 		assert.match(second, /script=.*\/corepack\/dist\/corepack\.js/);
 		assert.match(second, /args=enable$/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+
+test("POSIX lazy wrappers extract concurrently on a fresh runtime without sharing a stage directory", { skip: process.platform === "win32" }, async () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-lazy-posix-concurrent-"));
+	try {
+		makeFakeRuntime(root);
+		// Many small files make the first-use extraction overlap across concurrent wrappers,
+		// which is what `pi update --extensions` does when several npm view calls start together.
+		for (const pkg of ["npm", "corepack"]) {
+			for (let i = 0; i < 400; i++) {
+				const dir = join(root, "lib/node_modules", pkg, "bulk", `d${i % 20}`);
+				mkdirSync(dir, { recursive: true });
+				writeFileSync(join(dir, `f${i}.txt`), `${pkg}-${i}\n`);
+			}
+		}
+		deferPosixBundledTools(root);
+		const wrapper = readFileSync(join(root, "lib/node_modules/.pi-node-tools/npm"), "utf8");
+		assert.match(wrapper, /stage="\$modules\/\.extract-tools-\$\$-\$\{RANDOM:-0\}"/);
+		assert.doesNotMatch(wrapper, /\.extract-tools-\$"/);
+
+		const run = (tool, arg) =>
+			new Promise((resolve) => {
+				const child = spawn(join(root, "bin", tool), [arg], { env: { PATH: "" } });
+				let stdout = "";
+				let stderr = "";
+				child.stdout.on("data", (c) => (stdout += c));
+				child.stderr.on("data", (c) => (stderr += c));
+				child.on("close", (code) => resolve({ tool, code, stdout: stdout.trim(), stderr }));
+			});
+		const jobs = [
+			["npm", "--version"],
+			["npx", "--version"],
+			["corepack", "--version"],
+			["npm", "view"],
+			["npx", "view"],
+			["corepack", "enable"],
+			["npm", "root"],
+			["npx", "--help"],
+		];
+		const results = await Promise.all(jobs.map(([tool, arg]) => run(tool, arg)));
+		for (const result of results) {
+			assert.equal(result.code, 0, `${result.tool} exit ${result.code}: ${result.stderr}`);
+			assert.match(result.stdout, /script=/);
+		}
+		assert.ok(existsSync(join(root, "lib/node_modules/npm/bin/npm-cli.js")));
+		assert.ok(existsSync(join(root, "lib/node_modules/corepack/dist/corepack.js")));
+		const leftovers = readdirSync(join(root, "lib/node_modules")).filter((name) => name.startsWith(".extract-tools-"));
+		assert.deepEqual(leftovers, []);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
