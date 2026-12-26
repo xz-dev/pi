@@ -282,6 +282,48 @@ test("chain descendant integrates as a predecessor-relative range diff", () => {
 	}
 });
 
+test("full replay regenerates the installer lock after conflicting chain projections", () => {
+	const fixture = buildFixture();
+	const script = readFileSync(SCRIPT, "utf8");
+	const order = script.match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
+	const parents = new Map(script.match(/^CHAIN_EDGES=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/).map(edge => edge.split(":").reverse()));
+	const lock = "packages/coding-agent/install-lock/package-lock.json";
+	const manifest = "packages/coding-agent/install-lock/package.json";
+	let target;
+	try {
+		fixture.file("package.json", '{"name":"fixture","version":"1.0.0"}\n', "root manifest", "ci", fixture.ci);
+		fixture.file("package-lock.json", '{"lockfileVersion":3,"packages":{}}\n', "root lock");
+		fixture.file(lock, "ci projection\n", "ci lock");
+		fixture.file("scripts/generate-coding-agent-install-lock.mjs", `
+			import { readFileSync, writeFileSync } from "node:fs";
+			const root = JSON.parse(readFileSync("package-lock.json", "utf8"));
+			if (root.packages[""].name !== "fixture") process.exit(1);
+			const value = readFileSync("${manifest}", "utf8") + readFileSync("last-input", "utf8");
+			if (process.argv.includes("--check")) {
+				if (readFileSync("${lock}", "utf8") !== value) process.exit(1);
+				console.log("checked installer projection");
+			} else writeFileSync("${lock}", value);
+		`, "generator", "ci", "ci");
+		for (const name of order) {
+			const parent = parents.get(name);
+			fixture.file(`${name}.txt`, name, name, `patch/${name}`, parent ? `patch/${parent}` : "upstream-main");
+			if (name === "model-refresh") {
+				fixture.file(manifest, "manifest\n", "keep manifest");
+				fixture.file(lock, "leaf projection\n", "stale projection");
+			}
+		}
+		fixture.file("last-input", "openspec\n", "last input", "openspec");
+		const result = replay(fixture, [], { diagnostic: false });
+		target = result.target;
+		assert.match(result.out, /checked installer projection/);
+		assert.equal(readFileSync(join(target, lock), "utf8"), "manifest\nopenspec\n");
+		assert.equal(execSync("git status --porcelain", { cwd: target, encoding: "utf8" }), "");
+		assert.equal(log(target).at(-1), "record upstream sync inputs");
+	} finally {
+		cleanup(fixture, target);
+	}
+});
+
 test("stop-before halts exactly before the named mutation and records a partial marker", () => {
 	const fixture = buildFixture();
 	const { target } = replay(fixture, [

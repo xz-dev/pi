@@ -264,14 +264,8 @@ jobs:
       - name: Install dependencies for pre-push gates
         run: npm ci --ignore-scripts
 
-      - name: Refresh the install lock from the rebuilt dependency lock
-        run: |
-          # The standalone installer uses a projection of the rebuilt root lock.
-          node scripts/generate-coding-agent-install-lock.mjs
-          if ! git diff --quiet -- packages/coding-agent/install-lock/package.json packages/coding-agent/install-lock/package-lock.json; then
-            git add -- packages/coding-agent/install-lock/package.json packages/coding-agent/install-lock/package-lock.json
-            git commit -m "regenerate coding-agent install lock after upstream integration"
-          fi
+      - name: Verify the installer lock from the rebuilt dependency lock
+        run: node scripts/generate-coding-agent-install-lock.mjs --check
 
       - name: Regenerate settings schemas from the rebuilt defaults
         run: |
