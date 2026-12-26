@@ -12,13 +12,38 @@ const elapsed = () => Math.round(performance.now() - started);
 // JSON before this process exits; the smoke wrapper archives it outside the
 // deleted work directory. Success runs never write it.
 const diagnosticsPath = process.env.PI_XZ_TUI_DIAGNOSTICS;
-// Emulated targets pass a scaled budget; the interrupt/exit delays scale with it (1000/500 ms at 7000).
+// Emulation scales the overall deadline, not the time needed to type after a confirmed frame.
 const timeoutMs = Number(process.env.PI_XZ_TUI_TIMEOUT_MS ?? 7000);
 if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error(`Invalid PI_XZ_TUI_TIMEOUT_MS: ${process.env.PI_XZ_TUI_TIMEOUT_MS}`);
 const startupBenchmark = ["1", "true", "yes"].includes((process.env.PI_STARTUP_BENCHMARK ?? "").toLowerCase());
 // PI_XZ_TUI_PASTE_PROBE sends ctrl+v after output settles so the session issues
 // a real clipboard read before exit (resource materialization evidence).
 const pasteProbe = ["1", "true", "yes"].includes((process.env.PI_XZ_TUI_PASTE_PROBE ?? "").toLowerCase());
+const waitForFrame = process.argv[3] === "--wait-for-frame" && !pasteProbe && !startupBenchmark;
+let firstFrameMs = null;
+let frameTail = "";
+let frameOpen = false;
+let painted = false;
+
+// The fullscreen renderer wraps row paints in synchronized output. A terminal query,
+// prewarm erase or cursor-only update is not an interactive frame. PTY chunks can split any token.
+function consumeFrame(chunk) {
+	const text = frameTail + chunk;
+	let consumed = 0;
+	for (const match of text.matchAll(/\x1b\[\?2026[hl]|\x1b\[\d{1,2};1H\x1b\[2K/g)) {
+		consumed = match.index + match[0].length;
+		if (match[0].endsWith("K")) {
+			painted = frameOpen;
+		} else {
+			if (match[0].endsWith("l") && painted) return true;
+			frameOpen = match[0].endsWith("h");
+			painted = false;
+		}
+	}
+	frameTail = text.slice(Math.max(consumed, text.length - "\x1b[40;1H\x1b[2K".length + 1));
+	return false;
+}
+
 const startupBenchmarkCompleteMarker = "__PI_STARTUP_BENCHMARK_COMPLETE__";
 const startupBenchmarkStagePattern = /__PI_STARTUP_BENCHMARK_STAGE__:(main-entered|session-manager-ready|runtime-ready|input-ready|interactive-created|init-entered|tools-ready|tui-started|theme-applied|session-rebound|providers-counted)/g;
 const markerTailLength = Math.max(startupBenchmarkCompleteMarker.length, "__PI_STARTUP_BENCHMARK_STAGE__:session-manager-ready".length) - 1;
@@ -108,7 +133,10 @@ const child = Bun.spawn([executable], {
 				markerTail = decoded.slice(-markerTailLength);
 			}
 			if (observedOutput) return;
-			if (!consumePrewarmOutput(decodedChunk)) return;
+			if (waitForFrame) {
+				if (!consumeFrame(decodedChunk)) return;
+				firstFrameMs = elapsed();
+			} else if (!consumePrewarmOutput(decodedChunk)) return;
 			observedOutput = true;
 			// The first output byte can arrive before the editor handles input, so a
 			// single early ctrl+v may be dropped. Retry a few times, spaced so native
@@ -126,8 +154,8 @@ const child = Bun.spawn([executable], {
 						exitSent = true;
 						lastInputEvent("exitMs");
 						terminal.write("\x04");
-					}, timeoutMs / 14);
-				}, timeoutMs / 7);
+					}, waitForFrame ? 500 : timeoutMs / 14);
+				}, waitForFrame ? 1000 : timeoutMs / 7);
 			}
 		},
 		exit(_terminal, exitCode) {
@@ -141,7 +169,7 @@ timeoutTimer = setTimeout(
 	() =>
 		timedOut.reject(
 			new Error(
-				`TUI PTY timeout: pid=${child.pid} exit=${child.exitCode} output=${outputBytes} observedOutput=${observedOutput} lastStage=${lastBenchmarkStage} tail=${JSON.stringify(diagnosticTail)}`,
+				`TUI PTY timeout: pid=${child.pid} exit=${child.exitCode} output=${outputBytes} observedOutput=${observedOutput} elapsedMs=${elapsed()} firstFrameMs=${firstFrameMs} exitSent=${exitSent} input=${JSON.stringify(inputEvents)} lastStage=${lastBenchmarkStage} tail=${JSON.stringify(diagnosticTail)}`,
 			),
 		),
 	timeoutMs,
@@ -176,6 +204,7 @@ try {
 			outputBytes,
 			observedOutput,
 			exitSent,
+			firstFrameMs,
 			inputEvents,
 			benchmark: startupBenchmark,
 			benchmarkCompleted,
