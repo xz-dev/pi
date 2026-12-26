@@ -118,6 +118,9 @@ jobs:
             +refs/heads/patch/responses-background-replay:refs/remotes/origin/patch/responses-background-replay \
             +refs/heads/patch/ws-retry-jitter:refs/remotes/origin/patch/ws-retry-jitter \
             +refs/heads/patch/forever-retry:refs/remotes/origin/patch/forever-retry \
+            +refs/heads/patch/sigstore-pins:refs/remotes/origin/patch/sigstore-pins \
+            +refs/heads/patch/roam-terminal-archive:refs/remotes/origin/patch/roam-terminal-archive \
+            +refs/heads/patch/env-windows-http-cancel:refs/remotes/origin/patch/env-windows-http-cancel \
             +refs/heads/patch/collapse-expanded-input:refs/remotes/origin/patch/collapse-expanded-input \
             +refs/heads/patch/prompt-invocation-cards:refs/remotes/origin/patch/prompt-invocation-cards \
             +refs/heads/patch/plugin-dependency-updates:refs/remotes/origin/patch/plugin-dependency-updates \
@@ -139,6 +142,7 @@ jobs:
             +refs/heads/patch/explicit-background-tool-mode:refs/remotes/origin/patch/explicit-background-tool-mode \
             +refs/heads/patch/align-ws-pin:refs/remotes/origin/patch/align-ws-pin \
             +refs/heads/patch/shared-transport-subpaths:refs/remotes/origin/patch/shared-transport-subpaths \
+            +refs/heads/patch/align-minimatch-pin:refs/remotes/origin/patch/align-minimatch-pin \
 
           # Driver source: the replay script comes
           # from the reviewed ci snapshot, never from a stale generated-main
@@ -210,6 +214,9 @@ jobs:
             responses-background-replay \
             ws-retry-jitter \
             forever-retry \
+            sigstore-pins \
+            roam-terminal-archive \
+            env-windows-http-cancel \
             collapse-expanded-input \
             prompt-invocation-cards \
             plugin-dependency-updates \
@@ -231,6 +238,7 @@ jobs:
             explicit-background-tool-mode \
             align-ws-pin \
             shared-transport-subpaths \
+            align-minimatch-pin \
           ; do
             rebuild_args+=(--patch "$ref=$(git rev-parse "origin/patch/$ref")")
           done
