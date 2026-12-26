@@ -376,10 +376,13 @@ describe("archiving the session", () => {
 			() => keptIn(w),
 			(kept) => kept.length === 0,
 		);
-		const left = await w.server.host.root(
-			async (ctx) => (await ctx.get(TerminalsStore, {})).stored.ofSession.page({ session: w.session }, 10, ctx),
-			context,
-		);
-		assert.deepEqual(left.items, []);
+		await w.server.host.root(async (ctx) => {
+			const store = await ctx.get(TerminalsStore, {});
+			// The daemon can list no terminals before the host receives the last close reply and clears the rows.
+			await eventually(async () => {
+				const left = await store.stored.ofSession.page({ session: w.session }, 10, ctx);
+				assert.deepEqual(left.items, []);
+			});
+		}, context);
 	});
 });
