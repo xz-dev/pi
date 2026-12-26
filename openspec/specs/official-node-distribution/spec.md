@@ -105,6 +105,27 @@ On Linux targets (`linux-*-gnu` and `linux-*-musl`), both `pi-node-launcher` and
 - **THEN** the static musl launcher relocates `bin/node` `PT_INTERP` to the bundled glibc loader without setting `LD_LIBRARY_PATH`
 - **AND** `pi --version`, `pi --help`, and the static musl `procward` helper execute cleanly
 
+### Requirement: Relocate the Linux interpreter before publishing the runtime
+
+For bundled Linux glibc and musl runtimes, the launcher SHALL verify the archive SHA-256 before rewriting `bin/node` in private staging. It SHALL write the final absolute loader path to `PT_INTERP` and close the writable file before creating `.ready` and publishing the directory by rename. It SHALL NOT modify a published executable in place.
+
+#### Scenario: Concurrent cold starts
+
+- **WHEN** multiple launchers extract the same portable runtime into an empty cache
+- **THEN** each sees a fully relocated executable at publication, without a second copy of `bin/node` for relocation
+- **AND** no launcher executes a staging path or fails with `ETXTBSY`
+
+#### Scenario: Verification or relocation fails
+
+- **WHEN** the archive digest is wrong or the final loader path does not fit the interpreter slot
+- **THEN** the launcher fails without publishing the staged runtime
+
+#### Scenario: Repair a previously published cache
+
+- **WHEN** a cached executable still refers to a different interpreter path
+- **THEN** the launcher rechecks the path under the relocation lock and atomically replaces the executable only if necessary
+- **AND** concurrent users of the old executable can continue without `ETXTBSY`
+
 ### Requirement: Portable Linux runtime third-party notices
 
 Portable Linux runtimes SHALL bundle complete third-party license texts and package provenance under `runtime/THIRD_PARTY_NOTICES/` and record them in release-level `THIRD_PARTY_NOTICES.md`: LGPL-2.1+ with replaceability and source archive pointers for glibc, GPL-3.0 + GCC Runtime Library Exception 3.1 for both glibc and musl GCC runtime libraries, and MIT/X11 notices for `libxcb`, `libXau`, and `libXdmcp`.

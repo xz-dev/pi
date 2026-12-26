@@ -7,10 +7,28 @@ pi 启动时为自身建立 procward 托管层：未被托管则 re-exec 套一�
 
 ### Requirement: Bootstrap 默认自托管
 
-pi 启动时 SHALL 检测自身是否已被 procward 托管（通过 procward 契约环境变量与 lifecycle pipe 的版本化 READY 记录验证）。未托管时 SHALL 使用 vendored procward 二进制以 `procward run -- <原命令行>` re-exec 自己；已托管（外部 procward 或嵌套 pi）时 pi SHALL 额外添加自己的 procward 层。bootstrap 外层 SHALL 保持轻量：完整 CLI 依赖图 SHALL 只在内层受管运行时或显式 opt-out 路径加载。
+pi SHALL 先验证已有的 bootstrap handoff。验证失败时不得进入快捷路径。仅当参数列表为 `--version` 或 `-v` 单个参数时，pi SHALL 直接输出版本并退出，不查找或启动 procward。此快捷路径不解除外部托管。
+
+除上述版本查询外，pi 启动时 SHALL 检测自身是否已被 procward 托管（通过 procward 契约环境变量与 lifecycle pipe 的版本化 READY 记录验证）。未托管时 SHALL 使用 vendored procward 二进制以 `procward run -- <原命令行>` re-exec 自己；已托管（外部 procward 或嵌套 pi）时 pi SHALL 额外添加自己的 procward 层。bootstrap 外层 SHALL 保持轻量：完整 CLI 依赖图 SHALL 只在内层受管运行时或显式 opt-out 路径加载。
+
+#### Scenario: 单独查询版本
+- **WHEN** 用户仅运行 `pi --version` 或 `pi -v`，且 vendored procward 缺失
+- **THEN** pi 输出版本并以状态码 0 退出，不启动 helper
+
+#### Scenario: 版本查询携带无效 handoff
+- **WHEN** `pi --version` 携带私有 bootstrap marker 但缺少对应契约
+- **THEN** pi 拒绝该 handoff，不以版本查询成功退出
+
+#### Scenario: 版本参数不是独立查询
+- **WHEN** 用户运行 `pi --model --version`、`pi -- -v` 或 `pi --version bad`
+- **THEN** pi 仍执行正常的 ownership 启动检查
+
+#### Scenario: 完整帮助保留托管
+- **WHEN** 用户未关闭 ownership，运行 `pi --help` 或 `pi -h`
+- **THEN** pi 先按通常路径建立托管，再加载扩展并显示完整帮助
 
 #### Scenario: 默认启动受管
-- **WHEN** 受支持平台上的 pi 以 ownership 开启启动且自身未被托管
+- **WHEN** 受支持平台上的 pi 以 ownership 开启启动普通会话且自身未被托管
 - **THEN** pi 使用 vendored procward re-exec，内层运行时受 procward 托管，外层 bootstrap 不加载完整 CLI 依赖图
 
 #### Scenario: 外部 procward 环绕
@@ -18,7 +36,7 @@ pi 启动时 SHALL 检测自身是否已被 procward 托管（通过 procward �
 - **THEN** pi 添加自己的 procward 层，而非把外部就绪记录当作自己的 bootstrap handoff
 
 #### Scenario: pi 启动嵌套 pi
-- **WHEN** pi 启动另一个 pi 且嵌套层未继承 opt-out
+- **WHEN** pi 启动另一个普通 pi 会话且嵌套层未继承 opt-out
 - **THEN** 嵌套 pi 添加自己的 ownership 层
 
 ### Requirement: Bootstrap handoff 单次且严格验证
@@ -51,7 +69,7 @@ pi 的 bootstrap re-exec SHALL 使用私有 one-shot marker 与版本化 READY �
 
 ### Requirement: vendored procward 缺失时显式失败
 
-ownership 开启时，若 vendored procward 二进制缺失、无法执行或契约版本不兼容，pi SHALL 以指向显式 opt-out 的可见诊断启动失败，而非静默降级为无托管运行。
+除单独查询版本外，ownership 开启时，若 vendored procward 二进制缺失、无法执行或契约版本不兼容，pi SHALL 以指向显式 opt-out 的可见诊断启动失败，而非静默降级为无托管运行。
 
 #### Scenario: 二进制缺失
 - **WHEN** 所需 procward 二进制不存在于资源路径
