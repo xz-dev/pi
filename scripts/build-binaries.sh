@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build one or more canonical Bun Release targets. The authoritative matrix is
+# Build canonical Node Release targets, or the opt-in Bun fallback. The authoritative matrix is
 # scripts/lib/bun-targets.mjs; GitHub Actions invokes one target per matrix job.
 set -euo pipefail
 
@@ -68,15 +68,12 @@ cd packages/coding-agent
 # extensions/codemode/worker.js, and the runtime URL ./src/extensions/codemode/worker.ts
 # misses it. This package-root entry keeps the src/ prefix. The file is build
 # scratch; the program is still src/bun/cli-portable.ts.
-compile_entry="pi-compile-entry.ts"
-rm -f "$compile_entry"
-trap 'rm -f "$compile_entry"' EXIT
-for target in "${PLATFORMS_REQUESTED[@]}"; do
+build_bun() {
+	local native_embedded=false
+	local compile_entry="pi-compile-entry.ts"
+	trap 'rm -f pi-compile-entry.ts' EXIT
 	bun_target=$(node ../../scripts/lib/bun-targets.mjs --get "$target" bunTarget)
 	executable=$(node ../../scripts/lib/bun-targets.mjs --get "$target" executable)
-	target_dir="$OUTPUT_DIR/$target"
-	rm -rf "$target_dir"
-	mkdir -p "$target_dir"
 
 	# Keep the executable flags in the authoritative target descriptor so local,
 	# CI, and release builds cannot silently diverge. macOS runners ship bash 3.2,
@@ -87,7 +84,6 @@ for target in "${PLATFORMS_REQUESTED[@]}"; do
 	# The public entrypoint is the compiled executable itself (`pi-<target>`);
 	# there is no pi-wrapper launcher and no second pi-native binary. Build
 	# metadata is written into the embedded package.json BEFORE compilation.
-	build_dir=$(mktemp -d "$target_dir/.build.XXXXXX")
 	cp package.json "$build_dir/package.json"
 	if [[ -n "$DISTRIBUTION_VERSION" ]]; then
 		node -e "const fs=require('node:fs');const p=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));const base=p.version;p.version=process.argv[2];p.piConfig={...(p.piConfig??{}),distribution:'xz-dev',releaseTarget:process.argv[3],changelogVersion:p.piConfig?.changelogVersion??base};fs.writeFileSync(process.argv[1],JSON.stringify(p,null,2)+'\n')" "$build_dir/package.json" "$DISTRIBUTION_VERSION" "$target"
@@ -96,35 +92,6 @@ for target in "${PLATFORMS_REQUESTED[@]}"; do
 	# `/$bunfs/root/<basename>` (see config.ts getEmbeddedAssetPath). Physical
 	# resources (native .node addons, README/docs/examples) are materialized to
 	# the tmpdir cache lazily at first use.
-	# Reuse the feature's sole Cargo authority and the canonical Rust target.
-	# The resource basename is the resolver's existing process-owner contract.
-	owner_assets=()
-	if [[ "$PROCWARD_INCLUDED" == true ]]; then
-		cargo_target=$(node ../../scripts/lib/bun-targets.mjs --portable-rust-target "$target")
-		if [[ "$target" == linux-* ]]; then
-			# Link Linux procward statically against musl so bundled and system-node variants work on both glibc and musl hosts.
-			RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C target-feature=+crt-static -C linker=rust-lld" \
-				node scripts/build-procward.mjs --stage-only --triple "$cargo_target" --out "$build_dir/process-owner"
-			program_headers=$(readelf -l "$build_dir/process-owner/procward")
-			if printf '%s\n' "$program_headers" | awk '$1 == "INTERP" { found=1 } END { exit !found }'; then
-				echo "Linux process-owner helper is dynamically linked: $build_dir/process-owner/procward" >&2
-				exit 1
-			fi
-		else
-			node scripts/build-procward.mjs --stage-only --triple "$cargo_target" --out "$build_dir/process-owner"
-		fi
-		owner_assets=(--asset="$build_dir/process-owner")
-	fi
-	if [[ $target == freebsd-* && ${#owner_assets[@]} -gt 0 ]]; then
-		# One artifact must run on every supported FreeBSD release; libutil.so.9 (14) became .10 (15).
-		# Assignment (not a for-list) so a readelf failure stops the build under set -e/pipefail.
-		# LLVM readelf (FreeBSD 15) prints "(NEEDED)"; ELF Tool Chain readelf (14) prints "NEEDED" without parentheses.
-		needed=$(readelf -d "$build_dir/process-owner/procward" | awk '/NEEDED/ { gsub(/[][]/, "", $NF); print $NF }')
-		[[ $needed == *libc.so.7* ]] || { echo "process-owner NEEDED check found no libc.so.7" >&2; exit 1; }
-		for library in $needed; do
-			case $library in libc.so.7 | libthr.so.3 | libm.so.5 | libgcc_s.so.1) ;; *) echo "process-owner links non-portable $library" >&2; exit 1 ;; esac
-		done
-	fi
 	asset_args=(
 		--asset="$build_dir/package.json"
 		${owner_assets[@]+"${owner_assets[@]}"}
@@ -192,20 +159,56 @@ for target in "${PLATFORMS_REQUESTED[@]}"; do
 	# Do not load project .env files into the standalone process (upstream #10473). Enable
 	# package.json autoload so extension dependencies resolve through their package.json
 	# main/exports entries instead of only a root index.* (upstream #12012).
+	if [[ "$target" == windows-* ]]; then
+		# Only Bun needs the native Windows fallback launcher.
+		launcher_dir="$build_dir/extension-node-fallback"
+		bash native/extension-node-fallback/build-zig.sh "$launcher_dir"
+		asset_args+=(--asset="$launcher_dir")
+	fi
+	rm -f "$compile_entry"
+	printf '%s\n' 'import "./src/bun/cli-portable.ts";' > "$compile_entry"
+	bun build --compile "${bun_build_flags[@]}" --define="PI_PROCWARD_INCLUDED=$PROCWARD_INCLUDED" --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json --target="$bun_target" "${asset_args[@]}" "./$compile_entry" ./src/utils/image-resize-worker.ts ./src/extensions/codemode/worker.ts --outfile "$target_dir/$executable"
+	mv "$target_dir/$executable" "$release_path"
+}
+
+for target in "${PLATFORMS_REQUESTED[@]}"; do
+	target_dir="$OUTPUT_DIR/$target"
+	rm -rf "$target_dir"
+	mkdir -p "$target_dir"
+	build_dir=$(mktemp -d "$target_dir/.build.XXXXXX")
+	# Reuse the feature's sole Cargo authority and the canonical Rust target.
+	# The resource basename is the resolver's existing process-owner contract.
+	owner_assets=()
+	if [[ "$PROCWARD_INCLUDED" == true ]]; then
+		cargo_target=$(node ../../scripts/lib/bun-targets.mjs --portable-rust-target "$target")
+		if [[ "$target" == linux-* ]]; then
+			# Link Linux procward statically against musl so bundled and system-node variants work on both glibc and musl hosts.
+			RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C target-feature=+crt-static -C linker=rust-lld" \
+				node scripts/build-procward.mjs --stage-only --triple "$cargo_target" --out "$build_dir/process-owner"
+			program_headers=$(readelf -l "$build_dir/process-owner/procward")
+			if printf '%s\n' "$program_headers" | awk '$1 == "INTERP" { found=1 } END { exit !found }'; then
+				echo "Linux process-owner helper is dynamically linked: $build_dir/process-owner/procward" >&2
+				exit 1
+			fi
+		else
+			node scripts/build-procward.mjs --stage-only --triple "$cargo_target" --out "$build_dir/process-owner"
+		fi
+		owner_assets=(--asset="$build_dir/process-owner")
+	fi
+	if [[ $target == freebsd-* && ${#owner_assets[@]} -gt 0 ]]; then
+		# One artifact must run on every supported FreeBSD release; libutil.so.9 (14) became .10 (15).
+		# Assignment (not a for-list) so a readelf failure stops the build under set -e/pipefail.
+		# LLVM readelf (FreeBSD 15) prints "(NEEDED)"; ELF Tool Chain readelf (14) prints "NEEDED" without parentheses.
+		needed=$(readelf -d "$build_dir/process-owner/procward" | awk '/NEEDED/ { gsub(/[][]/, "", $NF); print $NF }')
+		[[ $needed == *libc.so.7* ]] || { echo "process-owner NEEDED check found no libc.so.7" >&2; exit 1; }
+		for library in $needed; do
+			case $library in libc.so.7 | libthr.so.3 | libm.so.5 | libgcc_s.so.1) ;; *) echo "process-owner links non-portable $library" >&2; exit 1 ;; esac
+		done
+	fi
 	release_path="$OUTPUT_DIR/pi-$target"
 	if [[ "$target" == windows-* ]]; then release_path="$release_path.exe"; fi
 	if [[ "${PI_BUILD_RUNTIME:-node}" == "bun" ]]; then
-		# Windows Bun builds have no POSIX shell for the runtime-written node launcher, so
-		# they read a packaged native executable next to the binary. Node.js distributions
-		# ship their own private node.exe and do not use native/extension-node-fallback.
-		if [[ "$target" == windows-* ]]; then
-			launcher_dir="$build_dir/extension-node-fallback"
-			bash native/extension-node-fallback/build-zig.sh "$launcher_dir"
-			asset_args+=(--asset="$launcher_dir")
-		fi
-		printf '%s\n' 'import "./src/bun/cli-portable.ts";' > "$compile_entry"
-		bun build --compile "${bun_build_flags[@]}" --define="PI_PROCWARD_INCLUDED=$PROCWARD_INCLUDED" --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json --target="$bun_target" "${asset_args[@]}" "./$compile_entry" ./src/utils/image-resize-worker.ts ./src/extensions/codemode/worker.ts --outfile "$target_dir/$executable"
-		mv "$target_dir/$executable" "$release_path"
+		build_bun
 	else
 		node_args=(--target "$target" --out "$release_path")
 		if [[ -n "$DISTRIBUTION_VERSION" ]]; then node_args+=(--distribution-version "$DISTRIBUTION_VERSION"); fi
