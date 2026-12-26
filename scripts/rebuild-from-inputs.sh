@@ -212,6 +212,9 @@ PATCH_ORDER=(
 	responses-background-replay
 	ws-retry-jitter
 	forever-retry
+	sigstore-pins
+	roam-terminal-archive
+	env-windows-http-cancel
 	collapse-expanded-input
 	prompt-invocation-cards
 	plugin-dependency-updates
@@ -233,6 +236,7 @@ PATCH_ORDER=(
 	explicit-background-tool-mode
 	align-ws-pin
 	shared-transport-subpaths
+	align-minimatch-pin
 )
 
 # Dependent chains: the descendant patch must keep the predecessor patch tip
@@ -250,6 +254,7 @@ CHAIN_EDGES=(
 	model-refresh:model-refresh-session-rebind
 	model-refresh:single-executable
 	single-executable:plugin-dependency-updates
+	single-executable:sigstore-pins
 	single-executable:process-ownership
 	process-ownership:host-tool-ownership
 	agent-run-failure-seam:managed-tool-executions
@@ -263,6 +268,7 @@ CHAIN_EDGES=(
 	request-compression:shared-transport
 	request-compression:align-ws-pin
 	shared-transport:shared-transport-subpaths
+	shared-transport-subpaths:align-minimatch-pin
 	request-compression:responses-background-replay
 	responses-background-replay:ws-retry-jitter
 	slash-command-argument-completion:tab-completion-menu
