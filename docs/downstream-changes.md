@@ -23,9 +23,9 @@ Complete reference for every patch branch integrated into this fork, grouped by 
 The single-executable bundle, update verification, and packaging fixes. See the
 [update guide](updating.md) for commands, mirrors, verification and backup handling.
 
-- Single-file executable with embedded Bun runtime (JIT) and precompiled JavaScript bytecode; the extracted `pi` is the complete product, no Node.js, npm, or companion binary required.
+- The bundled executable includes Node.js. Only the explicit `PI_BUILD_RUNTIME=bun` fallback uses the legacy embedded Bun runtime.
   - Use case: Run Pi by downloading and extracting one ZIP, on a machine with no JavaScript tooling.
-  - Builds: All 14 Release targets use `--minify --bytecode --format=esm`. Precompilation moves parsing and initial bytecode generation to build time; runtime JIT remains enabled. The current build helper still omits bytecode for cross-OS/architecture builds as a downstream restriction, although [Bun 1.4.1 fixed the historical cross-compilation defect](https://bun.com/blog/bun-v1.4.1#cross-compile-with-bytecode).
+  - [`patch/sigstore-pins`](https://github.com/xz-dev/pi/tree/patch/sigstore-pins) updates the verifier libraries without relaxing release proof checks.
   - Patch branch: [`patch/single-executable`](https://github.com/xz-dev/pi/tree/patch/single-executable)
 - Resolve dynamic imports of `@earendil-works/pi-coding-agent` in standalone Bun extensions to the running Pi's embedded SDK. This covers extensions such as Fabric that defer SDK access until after registration.
   - Limits: Only this exact package name is mapped. Node/npm hosts and other package resolution are unchanged.
@@ -141,6 +141,7 @@ Resume stored Responses state after a socket reconnect or session restart withou
 - History: Full session JSONL remains canonical. Bounded assistant metadata is reused only after exact active-branch, request and credential/endpoint scope validation; invalid metadata falls back to full history. There is no side database.
 - Limits: No universal retention time, prompt/KV-cache hit, reduced billing, or live-service durability guarantee. Existing validation uses loopback fixtures, not every real gateway or account-isolation policy.
 - Details: [Settings](../packages/coding-agent/docs/settings.md#response-checkpoints), [endpoint capability](../packages/coding-agent/docs/models.md#response-checkpoint-capability), [SDK policy and repair boundaries](../packages/ai/README.md#response-checkpoints), and [maintenance ownership and validation record](../MAINTAIN.md#response-checkpoint-documentation).
+- [`patch/align-minimatch-pin`](https://github.com/xz-dev/pi/tree/patch/align-minimatch-pin) updates the checkpoint exclusion matcher to `minimatch` 11.0.13. The exclusion settings do not change.
 - Patch branch: [`patch/responses-websocket-transport`](https://github.com/xz-dev/pi/tree/patch/responses-websocket-transport)
 
 ## Request compression
@@ -156,7 +157,7 @@ Losslessly reduce model-upload bytes without changing JSON or image data. HTTP s
   - Use case: Reach model endpoints through HTTP(S), SOCKS or PAC proxies from the standard environment variables without a plugin.
   - Limits: Proxy variables only affect built-in provider transports; custom fetch owns its transport on the ordinary providers. Compression and proxy are process/request scoped, not a sandbox.
   - Patch branch: [`patch/shared-transport`](https://github.com/xz-dev/pi/tree/patch/shared-transport)
-  - Pure subpaths: `event-stream.ts`, `http-progress.ts`, `request-compression.ts`, and `websocket-compression.ts` import `@xz-dev/ai-transport/{transport-label,request-compression,websocket-compression}` from tag `ai-transport-0.1.0-subpaths` (`b36630ebdb27afe4b79baba1dbf37f6a54f516aa`) so Node worker bundles (such as Pi Roam's `worker.js`) stay free of eager `http`/`https`/`node:http` imports via leaf branch [`patch/shared-transport-subpaths`](https://github.com/xz-dev/pi/tree/patch/shared-transport-subpaths).
+  - Pure subpaths: `event-stream.ts`, `http-progress.ts`, `request-compression.ts`, and `websocket-compression.ts` import `@xz-dev/ai-transport/{transport-label,request-compression,websocket-compression}` from tag `ai-transport-0.1.0-subpaths` (`b36630ebdb27afe4b79baba1dbf37f6a54f516aa`) so Node worker bundles (such as Pi Roam's `worker.js`) stay free of eager `http`/`https`/`node:http` imports via [`patch/shared-transport-subpaths`](https://github.com/xz-dev/pi/tree/patch/shared-transport-subpaths).
 
 ## Session disk compression
 
@@ -174,7 +175,8 @@ Pi stores sessions as plain JSONL, exactly as upstream writes them, and does not
 Pi owns every subprocess it starts and stops the whole tree, including `cmd &`, double forks and `setsid` descendants, when an ordinary command finishes, is cancelled or times out, or when Pi exits. Command output, exit status, interaction and timeouts are unchanged; an ordinary command that left background work returns only after confirmed tree cleanup or an explicit unconfirmed result.
 
 - Use case: shell background jobs no longer outlive their command, and MCP servers no longer outlive the session; the model can see running or explicitly detached tasks with `process_list` and stop them with `process_kill`.
-- Default on. Opt out per invocation with `--no-process-ownership`, or for nested invocations with `PI_NO_PROCESS_OWNERSHIP=1`; both skip the helper entirely. An enabled build with a missing helper fails instead of silently opting out.
+- Default on. Opt out per invocation with `--no-process-ownership`, or for nested invocations with `PI_NO_PROCESS_OWNERSHIP=1`; both skip the helper entirely. Only a bare `pi --version` or `pi -v` skips starting the helper. `--help` and `-h` retain ownership and load extension flags. When ownership is required, a missing helper fails startup.
+- [`patch/host-tool-ownership`](https://github.com/xz-dev/pi/tree/patch/host-tool-ownership) wraps each tool call, including extension tools, without requiring plugin changes.
 - Build control: `PROCWARD=0` builds without the helper (Gentoo `USE=procward`). It is a build capability, not a runtime switch.
 - Work that must outlive Pi: the built-in `persistent-background-tasks` skill hands it to an external service manager or an existing tmux server.
 - Android and slow-host resilience: reads an already-queued `READY` record directly from the non-blocking Unix lifecycle pipe without waiting for observer worker startup, and scans `/proc` to inventory children when `CONFIG_PROC_CHILDREN` is absent (common on Android kernels). Android targets package static musl `procward` helpers linked with `rust-lld`.
@@ -358,6 +360,8 @@ Extension tooling, skills, and subprocess environment.
   - Limits: A variable `import()`, a directory entry, or a missing dependency stays on jiti. Node has no `Bun.build` and records jiti. A dependency refresh uses jiti until the next install prepare. esbuild stays a repository tool and is not on the install path.
   - Details: [Extension loading](extension-loading.md)
   - Patch branch: [`patch/node-extension-runtime`](https://github.com/xz-dev/pi/tree/patch/node-extension-runtime) (replaces legacy `patch/extension-prebundle` in replay; old branch kept on remote)
+- On Windows, the environment daemon cancels HTTP reads by shutting down the connected socket. A duplicated socket can reject shutdown and leave the read blocked. Other platforms retain their existing cancellation path.
+  - Patch branch: [`patch/env-windows-http-cancel`](https://github.com/xz-dev/pi/tree/patch/env-windows-http-cancel)
 - An HTTP `timeoutMs` that does not fit in an i64 number of seconds is `EINVAL` before the daemon connects, on every OS. A longer value is not turned into the socket error of a closed port.
   - Patch branch: [`patch/env-http-timeout-range`](https://github.com/xz-dev/pi/tree/patch/env-http-timeout-range)
 - Two processes can append to one JSONL session on every release target. `native/session-lock/build.mjs` is the only producer of `session-lock.node`: the release job and every test run compile it for the machine they are on. No platform binary is committed. Publish acceptance fails a target when the staged `pi` does not hold two locks.
@@ -379,6 +383,8 @@ Extension tooling, skills, and subprocess environment.
 ## Internal and CI-only
 
 Patches with no direct user-facing surface: test stability, fork CI plumbing, benchmark bounds.
+
+- [`patch/roam-terminal-archive`](https://github.com/xz-dev/pi/tree/patch/roam-terminal-archive) waits for the host to delete archived terminal rows after the daemon reports no terminals. The test still requires an empty result.
 
 - Preserve `BUN_BE_BUN=1` for child processes that query package metadata using the standalone executable. Apply the same noninteractive Git and SSH settings as upstream `f083a529f3` after merging the child environment.
   - Patch branch: [`patch/embedded-bun-capture-env`](https://github.com/xz-dev/pi/tree/patch/embedded-bun-capture-env)
