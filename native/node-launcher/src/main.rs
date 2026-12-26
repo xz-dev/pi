@@ -380,10 +380,6 @@ fn write_extracted_file(file: &ExtractedFile) -> io::Result<()> {
 /// overlapping those waits cuts cold extraction time. The content is still read,
 /// decompressed and hashed sequentially on the calling thread.
 fn extraction_writer_threads() -> usize {
-    // Avoid emulating thousands of short-lived batch threads on the FreeBSD ARM64 release runner.
-    if cfg!(all(target_os = "freebsd", target_arch = "aarch64")) {
-        return 1;
-    }
     std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(2)
