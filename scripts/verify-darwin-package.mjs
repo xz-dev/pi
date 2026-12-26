@@ -157,12 +157,23 @@ function extractTarGz(archive, dir) {
 	rmSync(path, { force: true });
 }
 
-function zipEntries(archive) {
-	const listing = execFileSync("unzip", ["-Z", archive], { encoding: "utf8" });
-	return listing.split("\n").filter((line) => /^[-dl]/.test(line)).map((line) => {
+/** Verify all system-node ZIP modes and return the executable entry count. */
+export function verifySystemNodeZip(archive, targetId, sysWork) {
+	// The packaged SDK pushes zipinfo past Node's 1 MiB default. Fail rather than truncate a larger listing.
+	const listing = execFileSync("unzip", ["-Z", archive], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+	const entries = listing.split("\n").filter((line) => /^[-dl]/.test(line)).map((line) => {
 		const parts = line.trim().split(/\s+/);
 		return { mode: parts[0], name: parts.slice(8).join(" ") };
 	});
+	const mustBeExecutable = ["pi-" + targetId + "-system-node/pi", "pi-" + targetId + "-system-node/app/native/procward/host/procward"];
+	for (const name of mustBeExecutable) {
+		const entry = entries.find((e) => e.name === name);
+		if (!entry || entry.mode !== "-rwxr-xr-x") fail("system-node ZIP entry " + name + " is not 0755");
+	}
+	for (const { mode, name } of entries) if (name.endsWith(".node") && mode !== "-rwxr-xr-x") fail("system-node ZIP entry " + name + " is not 0755");
+	const forbidden = entries.filter(({ name }) => /(^|\/)node$/.test(name) && statSync(join(sysWork, name)).size > 1024 * 1024);
+	if (forbidden.length) fail("system-node ZIP bundles a Node.js binary");
+	return entries.filter(({ mode }) => mode.includes("x")).length;
 }
 
 async function main() {
@@ -245,16 +256,7 @@ async function main() {
 		mkdirSync(sysWork);
 		execFileSync("unzip", ["-q", systemNodeZip, "-d", sysWork]);
 		const sysRoot = join(sysWork, "pi-" + targetId + "-system-node");
-		const entries = zipEntries(systemNodeZip);
-		const executableEntries = entries.filter(({ mode }) => mode.includes("x"));
-		const mustBeExecutable = ["pi-" + targetId + "-system-node/pi", "pi-" + targetId + "-system-node/app/native/procward/host/procward"];
-		for (const name of mustBeExecutable) {
-			const entry = entries.find((e) => e.name === name);
-			if (!entry || entry.mode !== "-rwxr-xr-x") fail("system-node ZIP entry " + name + " is not 0755");
-		}
-		for (const { mode, name } of entries) if (name.endsWith(".node") && mode !== "-rwxr-xr-x") fail("system-node ZIP entry " + name + " is not 0755");
-		const forbidden = entries.filter(({ name }) => /(^|\/)node$/.test(name) && statSync(join(sysWork, name)).size > 1024 * 1024);
-		if (forbidden.length) fail("system-node ZIP bundles a Node.js binary");
+		const executableEntries = verifySystemNodeZip(systemNodeZip, targetId, sysWork);
 		for (const rel of ["native/session-lock/prebuilds/" + platformArch + "/session-lock.node", "native/procward/host/procward", helperRel]) {
 			if (!readFileSync(join(sysRoot, "app", rel)).equals(readFileSync(join(app, rel)))) fail("system-node variant " + rel + " differs from the bundled variant");
 		}
@@ -269,7 +271,7 @@ async function main() {
 		if (emptyRc !== 127) fail("system-node launcher without node on PATH exited " + emptyRc + ", expected 127");
 		checks.systemNodeVariant = {
 			zipSha256: sha256(readFileSync(systemNodeZip)),
-			executableEntries: executableEntries.length,
+			executableEntries,
 			unixModes0755: true,
 			noBundledNode: true,
 			nativeFilesMatchBundledVariant: true,
