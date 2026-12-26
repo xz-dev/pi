@@ -6,6 +6,7 @@ import { delimiter, join } from "node:path";
 import test from "node:test";
 import { satisfies } from "semver";
 import { parse } from "yaml";
+import { writeSystemNodeVariant } from "./lib/system-node-variant.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
 const WORKFLOW_PATH = join(
@@ -1211,8 +1212,8 @@ test("combined system-node verification, chmod hygiene, and Android 4-arch job s
   const sysnodeStep = workflow.jobs["build-target"].steps.find((step) => step.name === "Verify system-node variant in the same run");
   assert.ok(sysnodeStep, "build-target must verify system-node variant in the same run");
   assert.match(sysnodeStep.run, /unset PI_NO_PROCESS_OWNERSHIP/);
-  assert.match(sysnodeStep.run, /test "\$empty_rc" -eq 127/);
-  assert.match(sysnodeStep.run, /test "\$ok_rc" -eq 0/);
+  assert.doesNotMatch(sysnodeStep.run, /smokeInBuild/);
+  assert.match(sysnodeStep.run, /node scripts\/smoke-system-node\.mjs '\$\{\{ matrix\.id \}\}' "\$root" "\$RELEASE_VERSION"/);
   const freebsdScript = readFileSync(join(ROOT, "scripts", "freebsd-release.sh"), "utf8");
   assert.match(freebsdScript, /system-node\.zip/);
   assert.match(freebsdScript, /unset PI_NO_PROCESS_OWNERSHIP/);
@@ -1226,6 +1227,27 @@ test("combined system-node verification, chmod hygiene, and Android 4-arch job s
   const androidBuild = androidJob.steps.find((step) => step.name === "Build and check Android bundled and system-node variants together");
   assert.ok(androidBuild, "build-android must build and check both variants together");
   assert.match(androidBuild.run, /NOT RUN/);
+});
+
+test("system-node smoke runs on the native build even without bundled smoke", { skip: process.platform !== "linux" && process.platform !== "win32" }, (t) => {
+  const work = mkdtempSync(join(tmpdir(), "system-node smoke-"));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const app = join(work, "app");
+  mkdirSync(join(app, "dist/bundle"), { recursive: true });
+  writeFileSync(join(app, "dist/bundle/cli.js"), 'console.log("1.2.3");');
+  const windows = process.platform === "win32";
+  const os = windows ? "windows" : "linux";
+  const id = `${os}-${process.arch}${windows ? "" : "-gnu"}${process.arch === "x64" ? "-modern" : ""}`;
+  const archive = writeSystemNodeVariant(app, { id, os }, work);
+  mkdirSync(join(work, "empty"));
+  if (windows) execFileSync(join(process.env.SystemRoot, "System32/tar.exe"), ["-xf", archive, "-C", work]);
+  else execFileSync("unzip", ["-q", archive, "-d", work]);
+  const probe = (target, version) => spawnSync(process.execPath, [join(ROOT, "scripts/smoke-system-node.mjs"), target, join(work, `pi-${id}-system-node`), version], { encoding: "utf8" });
+  const ok = probe(id, "1.2.3");
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /empty-PATH exit=127, PATH-node --version=1\.2\.3/);
+  assert.notEqual(probe(id, "wrong").status, 0);
+  for (const target of ["darwin-arm64", "linux-arm64-musl"]) assert.match(probe(target, "wrong").stdout, /runtime not_run/);
 });
 
 test("portable linux-gnu build installs musl Rust target, ELF tools, and runs Alpine/nsswitch acceptance", () => {
