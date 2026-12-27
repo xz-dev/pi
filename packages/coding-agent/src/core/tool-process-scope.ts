@@ -268,7 +268,7 @@ function wrapCommand(
 	options.windowsVerbatimArguments = false;
 	if (!taskMode) {
 		options.file = binary;
-		options.args = [binary, "run", "--quiet", "--", payload.command, ...payload.args];
+		options.args = [binary, "run", "--", payload.command, ...payload.args];
 		return undefined;
 	}
 	const controlFd = stdio.length;
