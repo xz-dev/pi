@@ -63,6 +63,9 @@ export function smokeLimits(id) {
 	// Publish 52100119405: emulated cold-version took 82934 ms. App extraction of
 	// 19879 SDK files took 71556 ms, past the 15x cold-version budget of 75000 ms.
 	scaled.coldVersionMs = 120000;
+	// Publish 52154063091: emulated TUI first frame arrived at 103959 ms after
+	// app extraction took 83599 ms. The 105000 ms budget expired before the child exited.
+	scaled.interactiveMs = 180000;
 	return Object.freeze(scaled);
 }
 
