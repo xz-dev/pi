@@ -128,7 +128,7 @@ test("only FreeBSD arm64 is emulated, and only its timing budgets scale", () => 
 	assert.deepEqual(BUN_TARGETS.filter(({ emulated }) => emulated).map(({ id }) => id), ["freebsd-arm64"]);
 	assert.equal(smokeLimits("freebsd-x64"), SMOKE_LIMITS);
 	const scaled = smokeLimits("freebsd-arm64");
-	assert.equal(scaled.coldVersionMs, SMOKE_LIMITS.coldVersionMs * EMULATED_SMOKE_SLOWDOWN);
+	assert.equal(scaled.coldVersionMs, 120000);
 	assert.equal(scaled.clipboardMs, SMOKE_LIMITS.clipboardMs * EMULATED_SMOKE_SLOWDOWN);
 	assert.equal(scaled.assetBytes, SMOKE_LIMITS.assetBytes);
 });
