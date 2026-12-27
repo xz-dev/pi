@@ -29,18 +29,56 @@ original capability assertions and deadlines. Linux jobs use both cgroup and
 forced-fallback passes, plus an additional separately bounded x64 GNU hazard job.
 [Provider revisions, image provenance, copy-only transfer, network restriction
 and outside-guest deadlines](../ci/linux-vms.md) define the implementation.
-Actual remote CI/dry-run verification is still required; historical container
-results below do not close this new gate. Non-Linux behavior and all publication
-eligibility/authorization conditions are unchanged.
+For completed runs, see [verification records](#verification-records).
 
-## Size-first distribution builds
+In addition to the twelve VM-tested targets above, the `android-static` matrix
+job cross-builds `android-arm64`, `android-arm`, `android-x64`, and `android-x86`
+static musl helpers using `.github/scripts/build-android.py` and checks ELF
+magic, class, `e_machine`, and absence of `INTERP`/`NEEDED`. That job is
+build-only (no Android device or emulator tests). `release.yml` applies the same
+static checks to both Android flavors. All 16 targets participate in the two
+rehearsals, checksum verification and attestations. See [Android support](platforms.md#android-support).
+
+## Verification records
+
+These results apply to the named commits, not to later changes.
+
+- **CI, `2f44b2d` (2026-12-05):** [all 13 jobs passed](https://github.com/xz-dev/procward/actions/runs/47496014109)
+  on the first attempt: twelve targets and the separate adversarial VM.
+  The [RISC-V GNU](https://github.com/xz-dev/procward/actions/runs/47496014109/job/145599181581)
+  and [RISC-V musl](https://github.com/xz-dev/procward/actions/runs/47496014109/job/145599181555)
+  full-system guests each recorded 93 passes with cgroups and 88 passes in
+  forced fallback. Five cgroup-only cases passed with cgroups and were marked
+  `not-applicable` in fallback. Both `linux-vm-<target>` artifacts contained
+  `vm-results.json` with guest and provider completion, zero failures, no
+  leftover processes, no harness rescue and no OOM kills.
+  On [Intel macOS](https://github.com/xz-dev/procward/actions/runs/47496014109/job/145599181554)
+  and [Apple Silicon](https://github.com/xz-dev/procward/actions/runs/47496014109/job/145599181545),
+  each job reported 65 tests passed. That count includes a [deliberate escape
+  demonstration](platforms.md#macos-cleanup-scope): both logs label the surviving
+  worker `HARNESS RESCUE`, not product cleanup.
+- **[v0.4.1](https://github.com/xz-dev/procward/releases/tag/v0.4.1), `233e9cc` (2026-12-03):**
+  [tag CI](https://github.com/xz-dev/procward/actions/runs/47123440883) passed 13/13.
+  The [non-publishing dry run](https://github.com/xz-dev/procward/actions/runs/47103534271)
+  passed the build, test and manifest checks; attestation and publication were
+  skipped by design. The [tag release](https://github.com/xz-dev/procward/actions/runs/47123440797)
+  passed 29/29 and published 24 ZIPs plus `SHA256SUMS`, including release and
+  debug ZIPs for both RISC-V targets.
+
+The v0.4.1 release predates the [two-rehearsal requirement](#reproduce-a-release-candidate-before-tagging).
+Neither that release nor a green push build replaces the two independent
+rehearsals and byte comparison for a new candidate.
+
+## Performance-first distribution builds
 
 `[profile.dist]` inherits release and explicitly sets fat LTO, one codegen unit,
 symbol stripping, no debuginfo, no incremental compilation and `panic = "unwind"`.
-The default `opt-level = "z"` is the smallest in the local comparison below.
-Release jobs measure **2, 3, s and z independently on every target**, select the
-smallest binary (first measured wins an exact size tie), then rebuild its binary
-and fixtures with that setting. Startup never changes this choice. Every-event
+The default `opt-level = 3` prefers maximum runtime performance over minimum size
+(it was `"z"` while releases selected the smallest binary).
+Release jobs still measure **2, 3, s and z independently on every target** for the
+size report. Startup measurements and runtime fixtures apply only to the twelve
+runtime-tested targets. Release jobs always rebuild the distribution with
+`opt-level = 3`. Neither size nor startup changes this choice. Every-event
 CI reports default-dist size/startup in its job summary; release/dry-run summaries
 include all four candidates, chosen setting and both zip sizes. Raw measurements
 are retained in `measurements.json` alongside dependency inspection output.
@@ -50,12 +88,19 @@ are retained in `measurements.json` alongside dependency inspection output.
 explicit. Tests ignore the panic setting; the shipped binary keeps unwinding.
 Abort remains deferred until a controller-panic fault seam proves cleanup safety.
 Debug flavour uses the unoptimized dev profile with debuginfo, not stripped dist.
+Windows release debug builds keep `opt-level = 0` and use ThinLTO and the pinned
+Rust toolchain's LLD. The release helper builds in a fresh, canonical worktree
+and gives generated Rust Natvis files stable paths before linking. It verifies
+that CDB can load the packaged build's PDB and resolve a Rust source line.
 Windows debug zips include `procward.pdb` beside the executable (presence/size
 asserted). macOS debug builds set `split-debuginfo = "packed"` and include the
 Apple-standard `procward.dSYM` bundle, checked with `dwarfdump --verify`.
-Linux/FreeBSD retain embedded DWARF; `readelf` asserts debug info/line sections.
+Linux/FreeBSD/Android retain embedded DWARF; `readelf` asserts debug info/line sections.
 Symbol files are covered by the zip's checksum/provenance and compared byte-for-byte
-at fan-in; binaries inside are also individual attestation subjects.
+at fan-in; binaries inside are also individual attestation subjects. ZIP entries
+use a fixed timestamp, stable name order and portable modes. This makes packaging
+independent of file mtimes and host permissions; it does not make changed binary
+or symbol inputs reproducible.
 
 Local comparison, x86_64-unknown-linux-gnu, rustc 1.99.1 / LLVM 23.1.1, same
 source and profile except opt-level (2026-10-28):
@@ -66,6 +111,17 @@ source and profile except opt-level (2026-10-28):
 | 3 | 573648 | 0.260 |
 | s | 531248 | 0.331 |
 | **z** | **521752** | **0.336** |
+
+Current comparison after switching to `opt-level = 3`, same source and profile
+except opt-level, rustc 1.100.1 / LLVM 23.1.5, host x86_64 (2026-12-25). Sizes are
+the stripped `dist` binaries; zip is the release-style deflate-9 single-entry zip.
+
+| Target | opt-level | Binary bytes | .text bytes | Zip bytes | Startup median ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| x86_64-unknown-linux-gnu | z | 574208 | 411200 | 283595 | 0.583 |
+| x86_64-unknown-linux-gnu | **3** | **643768** (+69560, +12.1%) | 493472 (+82272) | 315576 (+31981, +11.3%) | 0.547 |
+| x86_64-unknown-linux-musl | z | 684840 | 501303 | 337553 | 0.179 |
+| x86_64-unknown-linux-musl | **3** | **750376** (+65536, +9.6%) | 583559 (+82256) | 369151 (+31598, +9.4%) | 0.184 |
 
 Startup measurement: 21 warm-cache `procward --version` subprocess launches after
 3 warmups, wall-clock median, no performance gate. It measures CLI startup, not
@@ -89,16 +145,64 @@ library may be required. Inspection output travels with dry-run artifacts.
 ```sh
 gh workflow run release.yml --ref main
 gh run list --workflow release.yml
-gh run download RUN_ID --name release-dry-run --dir dry-run
+gh run download RUN_ID --name release-dry-run-attempt-ATTEMPT --dir dry-run
 ```
 
-A manual dispatch always builds/tests/packages all twelve targets but cannot sign
+A manual dispatch builds, verifies and packages all 16 targets but cannot sign
 or publish, even when dispatched on a tag. There is no publish input. Its event
 eligibility output is false, signing/publishing jobs have independent tag-push
 conditions, and build/fan-in jobs have read-only permissions. This exercises the
 same size selection, dependency inspection, zip contents, missing-target checks
 and checksum verification as a release. It does **not** exercise OIDC issuance,
 attestation upload, draft creation or publication; those require a real tag.
+
+## Reproduce a release candidate before tagging
+
+Run the non-publishing workflow **twice**, in independent dispatches on the same
+reviewed `main` commit. Use fresh build outputs; a rerun of the same run is not
+another rehearsal. After both finish, check out that exact release commit and
+pass the two run/attempt pairs to the read-only verifier:
+
+```sh
+python3 .github/scripts/check-release-reproduction.py --repo xz-dev/procward \
+  --rehearsals FIRST_RUN/FIRST_ATTEMPT SECOND_RUN/SECOND_ATTEMPT
+```
+
+The verifier checks the exact runs and artifact digests, the full target matrix,
+the declared inputs, and all 32 ZIPs plus `SHA256SUMS`. It prints the commit,
+manifest SHA-256 and a `Procward-Rehearsals:` line. Keep those records with the
+release review and retain both Actions artifacts until publication finishes.
+Only tag after the verifier and all other checks pass and `HEAD` still matches
+the reviewed `main` commit. In the commands below, `tag` is the intended
+`vX.Y.Z` and `evidence_line` is the exact line emitted by the verifier:
+
+```sh
+git tag -a "$tag" -m "procward ${tag#v}" -m "$evidence_line"
+git push origin "refs/tags/$tag:refs/tags/$tag"
+```
+
+The tag-triggered manifest job repeats
+verification and compares the actual rebuilt bytes before enabling attestation
+or publication. This gate does not make attestation envelopes, crates.io
+archives, or GitHub-generated source archives reproducible.
+
+The matched inputs include the Rust and linker versions, SDK/guest package
+identity, packaging tools and profile choices. Linux and native Rustup jobs
+select the release [Rust version pin](../.github/scripts/release-rust-version);
+FreeBSD records the installed native packages and compiler. Native jobs include
+the hosted image identity when the runner exports it. Windows also records the
+selected SDK library paths, SHA-256 hashes of the corresponding native MSVC
+linkers and bundled LLD, and the canonical source/target layout. PDBs retain
+canonical paths even after random Natvis filenames are removed.
+The lockfile digest must represent the committed `Cargo.lock`, either as LF or
+with the exact Windows CRLF checkout translation. Two builds for the same target
+still have to record the same actual lockfile digest.
+Normal push and pull-request CI do not run a second matrix.
+
+If a rehearsal is missing, expired, incomplete or mismatched, do not tag. Fix
+a byte mismatch or collect two fresh runs with matching inputs after an image
+change. If an existing tag's rebuild cannot match its bound rehearsals, the
+workflow fails closed: do not move the tag or bypass comparison.
 
 ## One-time owner prerequisite
 
@@ -129,7 +233,7 @@ Cargo.toml's package version and the checked-out/event commit. Branches, PRs,
 prerelease tags, manual dispatches and release edits cannot publish. An invalid
 tag fails before building. No previously uploaded branch artifact is reused.
 
-1. Rebuild all twelve targets from the tag. Compare optimization settings, build
+1. Rebuild all 16 targets from the tag. Compare optimization settings, build
    dist, inspect dependencies, and rerun the full applicable fixture suite against
    **dist binaries before packaging**. Any failed/missing row blocks fan-in.
 2. Require the measured/tested dist bytes to remain unchanged, then build dev
@@ -140,8 +244,8 @@ tag fails before building. No previously uploaded branch artifact is reused.
    zips. Distribution documents use LF checkouts on every OS via `.gitattributes`;
    fan-in compares their exact bytes, not newline-normalized text. No executable
    is repackaged later.
-3. Require all 24 zips and exact embedded binary/document bytes. Generate
-   `SHA256SUMS` over the 24 downloadable zips, not itself. Changing any package or
+3. Require all 32 zips and exact embedded binary/document bytes. Generate
+   `SHA256SUMS` over the 32 downloadable zips, not itself. Changing any package or
    embedded subject after freezing fails verification.
 4. Per-target signing-only jobs attest each target's zips and exact inner binaries
    (including VM-returned bytes) with [actions/attest](https://github.com/actions/attest),
@@ -153,7 +257,7 @@ tag fails before building. No previously uploaded branch artifact is reused.
 5. The publisher alone has `contents: write` (and `attestations: read`, no OIDC).
    It rechecks frozen bytes and all provenance with expected repository, workflow,
    tag and source digest before creating anything. It creates a **draft** for the
-   existing tag with all 24 zips plus `SHA256SUMS`, then publishes the draft.
+   existing tag with all 32 zips plus `SHA256SUMS`, then publishes the draft.
 6. After publication it runs `gh release verify`, `gh release verify-asset` for
    every downloadable asset, and source-pinned `gh attestation verify` again.
    Only a `no attestations` result from `gh release verify` (GitHub's release
@@ -183,7 +287,7 @@ untrusted checksum mirror. Replace `EXPECTED_TAG_COMMIT` below.
 
 ```sh
 repo=xz-dev/procward
-tag=v0.1.1
+tag=v0.6.1
 target=x86_64-unknown-linux-gnu
 commit=EXPECTED_TAG_COMMIT
 asset="procward-$target.zip"
@@ -214,7 +318,8 @@ for additional policy controls.
 
 ## Verified setup checkpoint — not a release
 
-Code/configuration `12eb25b` (2026-10-28):
+**Historical container and qemu-user results** for `12eb25b` (2026-10-28).
+For full-system VM runs and a published release, see [verification records](#verification-records).
 
 - [CI 40643574061](https://github.com/xz-dev/procward/actions/runs/40643574061):
   all twelve rows successful on attempt 1.
@@ -289,6 +394,6 @@ assertion/deadline or product code was changed for that rerun; root cause is not
 established and remains a pre-tag review risk, not a claimed fix. Image-refactor
 dry run `40656679344` also reproduced this blocked-output timeout on **native
 x86_64 musl**, reporting harness rescue; no emulator exception applies to that
-failure. The `12eb25b` checkpoint CI and dry run passed on attempt 1. Independent implementation review
-(task 5.5), owner prerequisites/release (section 6), later pi integration (section
-7) and full-system riscv64 coverage remain open.
+failure. The `12eb25b` checkpoint CI and dry run passed on attempt 1. At that
+checkpoint, independent review, publication, pi integration and full-system
+RISC-V coverage were still open.
