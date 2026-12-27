@@ -96,7 +96,7 @@ test("only the emulated FreeBSD no-display probe waits for a painted frame", () 
 	assert.match(script, /unset XDG_DATA_HOME\s+fi\nenv -u DISPLAY -u WAYLAND_DISPLAY HOME="\$\{pty_home:-\$HOME\}" .*PI_XZ_TUI_TIMEOUT_MS="\$interactive_ms" bun scripts\/smoke-bun-tui\.mjs .*"\$\{pty_args\[@\]\}"/);
 	assert.doesNotMatch(script, /PI_LAUNCHER_TIMING/);
 	assert.doesNotMatch(smokeScript, /--wait-for-frame/);
-	assert.equal(smokeLimits("freebsd-arm64").interactiveMs, 105000);
+	assert.equal(smokeLimits("freebsd-arm64").interactiveMs, 180000);
 });
 
 test("emulated cold PTY waits for a split painted frame, then sends both keys at native intervals", { skip: !bunAvailable, timeout: 12000 }, (t) => {
