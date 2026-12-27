@@ -584,6 +584,7 @@ pub fn exec_ready(args: &[OsString]) -> io::Result<u8> {
     let expected = std::env::var("PROCWARD_OWNER_PID")
         .ok()
         .and_then(|v| v.parse::<i32>().ok())
+        .filter(|pid| *pid > 0)
         .and_then(process::Pid::from_raw)
         .ok_or_else(|| io::Error::other("invalid terminal launch parent"))?;
     loop {

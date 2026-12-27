@@ -160,8 +160,6 @@ pub fn run(
     quiet: bool,
     mut task: Option<&mut crate::task::Task>,
 ) -> io::Result<u8> {
-    #[cfg(not(target_os = "linux"))]
-    let _ = quiet;
     crate::reaper::acquire()?;
     let interactive = task.is_none() && crate::terminal::interactive()?;
     let mut signals = Signals::new([
@@ -183,13 +181,9 @@ pub fn run(
     let scope = match crate::cgroup::Scope::create() {
         Ok(scope) => Some(scope),
         Err(reason) => {
-            // Quiet invocations and retained tasks preserve command stderr;
-            // errors still use the normal diagnostic path.
-            if !retain_descendants && !quiet {
-                crate::diagnostic(format!(
-                    "Linux cgroup v2 workload group unavailable ({reason}); cleanup falls back to subreaper and pidfd termination"
-                ));
-            }
+            crate::Diagnostic::Notice.emit(|| format!(
+                "Linux cgroup v2 workload group unavailable ({reason}); cleanup falls back to subreaper and pidfd termination"
+            ));
             None
         }
     };
@@ -207,6 +201,7 @@ pub fn run(
         .arg(config.grace.as_millis().to_string())
         .arg(config.fatal_grace.as_millis().to_string())
         .arg(config.deadline.as_millis().to_string())
+        .arg(if quiet { "1" } else { "0" })
         .arg(command)
         .args(args);
     if !interactive {
@@ -290,10 +285,15 @@ pub fn run(
                 .policy
                 .unwrap_or_else(|| Policy::new(config, status.signal().is_some()));
             let result = finish_anchor(status, &mut observed, policy);
-            if status.signal().is_some()
-                && let Some(saved) = &saved_terminal
-            {
-                crate::terminal::restore_saved(saved)?;
+            if let Some(signal) = status.signal() {
+                if let Some(saved) = &saved_terminal {
+                    crate::terminal::restore_saved(saved)?;
+                }
+                if result.is_ok() {
+                    crate::Diagnostic::Error.emit(|| {
+                        format!("native anchor terminated by signal {signal}; returning status 125")
+                    });
+                }
             }
             return result;
         }
@@ -325,7 +325,7 @@ pub(crate) fn finish_anchor(
 ) -> io::Result<u8> {
     #[cfg(target_os = "macos")]
     if status.signal().is_some() {
-        crate::diagnostic("macOS best-effort observer lost; pre-observation descendants may escape after reparenting".into());
+        crate::Diagnostic::Notice.emit(|| "macOS best-effort observer lost; pre-observation descendants may escape after reparenting".into());
     }
     crate::reaper::cleanup(observed, None, &mut None, policy, |_| Ok(None))?;
     Ok(status.code().unwrap_or(125) as u8)
@@ -385,6 +385,7 @@ pub fn anchor(args: &[OsString]) -> io::Result<u8> {
         grace,
         fatal,
         deadline,
+        quiet,
         command,
         rest @ ..,
     ] = args
@@ -406,6 +407,11 @@ pub fn anchor(args: &[OsString]) -> io::Result<u8> {
     };
     let config = Config::from_millis(millis(grace)?, millis(fatal)?, millis(deadline)?)
         .map_err(io::Error::other)?;
+    match quiet.to_str() {
+        Some("0") => crate::set_quiet(false),
+        Some("1") => crate::set_quiet(true),
+        _ => return Err(io::Error::other("invalid private diagnostic option")),
+    }
     let retain_descendants =
         std::env::var_os("PROCWARD_PRIVATE_RETAIN_DESCENDANTS").as_deref() == Some(OsStr::new("1"));
     if lease.to_str().and_then(|text| text.parse::<i32>().ok())
@@ -444,6 +450,25 @@ pub fn publish(fd: &OwnedFd, policy: Policy) -> io::Result<()> {
         }
     }
 }
+// At expiry no resume is pending. Drain queued acknowledgements to see a later EOF.
+pub(crate) fn owner_will_report(
+    published: &io::Result<()>,
+    mut read: impl FnMut(&mut [u8]) -> rio::Result<usize>,
+) -> bool {
+    if published.is_err() {
+        return false;
+    }
+    let mut bytes = [0; 64];
+    loop {
+        match read(&mut bytes) {
+            Err(Errno::INTR) => continue,
+            Err(Errno::AGAIN) => return true,
+            Ok(n) if n > 0 && bytes[..n].iter().all(|&b| b == b'C') => continue,
+            _ => return false,
+        }
+    }
+}
+
 pub fn alive(lease: impl rustix::fd::AsFd) -> io::Result<bool> {
     Ok(lease_state(lease)?.0)
 }
@@ -512,6 +537,32 @@ pub(crate) mod tests {
             reader.policy.is_none(),
             "no publication means fallback must select its first policy"
         );
+    }
+
+    #[test]
+    fn timeout_reporting_requires_a_shared_policy_and_live_lease() {
+        let _guard = PROCESS_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (read, write) = pipe().unwrap();
+        let (notice, publish_fd) = pipe().unwrap();
+        let policy = Policy::new(Config::default(), false);
+        drop(notice);
+        let failed = publish(&publish_fd, policy);
+        assert!(failed.is_err());
+        assert!(!owner_will_report(&failed, |buf| rio::read(&read, buf)));
+        rio::write(&write, b"CC").unwrap();
+        let mut interrupt = true;
+        assert!(owner_will_report(&Ok(()), |buf| {
+            if std::mem::take(&mut interrupt) {
+                return Err(Errno::INTR);
+            }
+            rio::read(&read, buf)
+        }));
+        rio::write(&write, b"C").unwrap();
+        drop(write);
+        assert!(!owner_will_report(&Ok(()), |buf| rio::read(&read, buf)));
+        assert!(!owner_will_report(&Ok(()), |_| Err(Errno::IO)));
     }
 
     #[test]
@@ -613,7 +664,7 @@ pub(crate) mod tests {
             .arg(std::process::id().to_string())
             .arg(lease_raw.to_string())
             .arg(publish_raw.to_string())
-            .args(["2000", "1000", "2500"])
+            .args(["2000", "1000", "2500", "0"])
             .arg(target.join("examples/fixture"))
             .arg("tree")
             .arg(&directory)
