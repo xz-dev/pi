@@ -224,7 +224,7 @@ test("complete marker and workflow declare the same common-first patch vector", 
 		assert.deepEqual(applied, ["ci", ...order, "openspec"]);
 		assert.equal(applied.filter(name => name === "session-shutdown-contract").length, 1);
 		assert.equal((marker.match(/^origin\/patch\/session-shutdown-contract /gm) ?? []).length, 1);
-		assert.equal(order.length, 81);
+		assert.equal(order.length, 82);
 		assert.equal(order[order.indexOf("ws-retry-jitter") + 1], "forever-retry");
 		assert.equal(order[order.indexOf("message-origin") + 1], "request-switch-notices");
 		assert.equal(order[order.indexOf("request-switch-notices") + 1], "session-model-overrides");
@@ -236,7 +236,8 @@ test("complete marker and workflow declare the same common-first patch vector", 
 		assert.equal(order[order.indexOf("lease-auto-detached-tasks") + 1], "tui-prompt-feedback");
 		assert.equal(new Set(order).size, order.length);
 		assert.equal(order[order.indexOf("process-ownership") + 1], "host-tool-ownership");
-		assert.equal(order[order.indexOf("host-tool-ownership") + 1], "extension-node-toolchain");
+		assert.equal(order[order.indexOf("host-tool-ownership") + 1], "procward-vendor");
+		assert.equal(order[order.indexOf("procward-vendor") + 1], "extension-node-toolchain");
 		assert.equal(order[order.indexOf("extension-node-toolchain") + 1], "bun-native-sdk-import");
 		assert.ok(order.includes("zai-pricing-test-fixture"));
 		assert.equal(order[order.indexOf("responsive-selectors") + 1], "slash-command-argument-completion");
@@ -1290,7 +1291,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(sync.includes("refs/heads/patch/env-native-test-fixtures:refs/remotes/origin/patch/env-native-test-fixtures"));
 	assert.ok(sync.includes("            env-native-test-fixtures \\\n"));
 	const order = readFileSync(SCRIPT, "utf8").match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
-	assert.equal(order.length, 81);
+	assert.equal(order.length, 82);
 	assert.ok(sync.includes("refs/heads/patch/session-model-overrides:refs/remotes/origin/patch/session-model-overrides"));
 	assert.ok(sync.includes("refs/heads/patch/forever-retry:refs/remotes/origin/patch/forever-retry"));
 	assert.ok(sync.includes("refs/heads/patch/request-switch-notices:refs/remotes/origin/patch/request-switch-notices"));
@@ -1306,7 +1307,8 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(sync.includes("refs/heads/patch/extension-node-toolchain:refs/remotes/origin/patch/extension-node-toolchain"));
 	assert.ok(sync.includes("            extension-node-toolchain \\\n"));
 	assert.equal(order[order.indexOf("process-ownership") + 1], "host-tool-ownership");
-	assert.equal(order[order.indexOf("host-tool-ownership") + 1], "extension-node-toolchain");
+	assert.equal(order[order.indexOf("host-tool-ownership") + 1], "procward-vendor");
+	assert.equal(order[order.indexOf("procward-vendor") + 1], "extension-node-toolchain");
 	assert.ok(sync.includes("refs/heads/patch/session-compression:refs/remotes/origin/patch/session-compression"));
 	assert.ok(sync.includes("            session-compression \\\n"));
 	for (const file of ["session-disk-compression.test.ts", "agent-session-runtime-events.test.ts"]) {
@@ -1348,7 +1350,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(!sync.includes("            chord-registry-gc-observation \\\n"));
 	assert.ok(!order.includes("mimo-thinking-toggle-test"));
 	assert.ok(!sync.includes("refs/heads/patch/mimo-thinking-toggle-test"));
-	assert.deepEqual(order.slice(-26), [
+	assert.deepEqual(order.slice(-27), [
 		"sigstore-pins",
 		"roam-terminal-archive",
 		"roam-vault-archive-boundary",
@@ -1361,6 +1363,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 		"tui-prompt-feedback",
 		"process-ownership",
 		"host-tool-ownership",
+		"procward-vendor",
 		"extension-node-toolchain",
 		"bun-native-sdk-import",
 		"distribution-retry-defaults",
@@ -1376,7 +1379,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 		"shared-transport-subpaths",
 		"align-minimatch-pin",
 	]);
-	for (const name of ["env-process-output-drain", "env-http-timeout-range", "chord-sync-test-timeout", "env-windows-rename-retry", "ai-gc-weakref-settle", "collapse-expanded-input", "prompt-invocation-cards", "plugin-dependency-updates", "long-turn-runner", "tui-prompt-feedback", "bun-native-sdk-import", "llama-compression-probe", "radius-intro-quit", "p4-mac-xcode-26", "extension-node-toolchain", "node-extension-runtime", "concurrent-session-branches", "tui-native-o3", "explicit-background-tool-mode", "align-ws-pin", "shared-transport-subpaths"]) {
+	for (const name of ["procward-vendor", "env-process-output-drain", "env-http-timeout-range", "chord-sync-test-timeout", "env-windows-rename-retry", "ai-gc-weakref-settle", "collapse-expanded-input", "prompt-invocation-cards", "plugin-dependency-updates", "long-turn-runner", "tui-prompt-feedback", "bun-native-sdk-import", "llama-compression-probe", "radius-intro-quit", "p4-mac-xcode-26", "extension-node-toolchain", "node-extension-runtime", "concurrent-session-branches", "tui-native-o3", "explicit-background-tool-mode", "align-ws-pin", "shared-transport-subpaths"]) {
 		assert.ok(sync.includes(`refs/heads/patch/${name}:refs/remotes/origin/patch/${name}`));
 		assert.ok(sync.includes(`            ${name} \\\n`));
 		assert.ok(downstreamChanges.includes(`patch/${name}`));
