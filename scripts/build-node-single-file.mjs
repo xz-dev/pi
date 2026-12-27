@@ -33,7 +33,7 @@ import { makeGlibcRuntimePortable } from "./lib/glibc-portable-runtime.mjs";
 import { makeMuslRuntimePortable } from "./lib/musl-portable-runtime.mjs";
 import { writeSystemNodeVariant } from "./lib/system-node-variant.mjs";
 import { deferPosixBundledTools, deferWindowsBundledTools } from "./lib/lazy-node-tools.mjs";
-import { writeNodeDistributionPackages } from "./lib/node-distribution-packages.mjs";
+import { packWindowsApp, writeNodeDistributionPackages } from "./lib/node-distribution-packages.mjs";
 import { buildFreebsdClipboard } from "./lib/freebsd-clipboard.mjs";
 import { assembleAndroidRuntime } from "./lib/android-termux-runtime.mjs";
 import { androidTarget } from "./lib/android-targets.mjs";
@@ -426,7 +426,8 @@ async function main() {
 			if (deferred.deferred) console.log("Deferred POSIX bundled tools (" + deferred.tools.join(", ") + ") into lazy archive");
 		}
 		const runtimeTarGz = packTarGz(runtimeDir, join(work, "runtime.tar.gz"));
-		const appTarGz = packTarGz(appDir, join(work, "app.tar.gz"));
+		const appArchive = join(work, "app.tar.gz");
+		const appTarGz = isWindows ? packWindowsApp(appDir, appArchive, TAR) : packTarGz(appDir, appArchive);
 		const runtimeSha256 = createHash("sha256").update(runtimeTarGz).digest();
 		const appSha256 = createHash("sha256").update(appTarGz).digest();
 
