@@ -7,6 +7,8 @@ Some CI failures say nothing about the code: the macOS arm64 pool has no free ru
 | [Publish Runner Retry](../.github/workflows/publish-runner-retry.yml) | Publish GitHub Release | `release` |
 | [CI Infra Retry](../.github/workflows/ci-infra-retry.yml) | CI, Environments, Esc Abort Integration, Slow Hook Integration, Nix, Scoop Bucket | `ci` |
 
+Push and pull request runs of `CI` use Linux. To run all four test groups on macOS instead, select **Actions → CI → Run workflow** on the ref to test. This manual run does not cancel automatic CI and is not retried automatically. It does not verify release binaries.
+
 Upstream Sync is not retried automatically: it rebuilds `main`, and a person decides whether to start it again.
 
 ## How a run is handled
