@@ -1,14 +1,47 @@
 # Platform lifecycle guarantees
 
-These are current lifecycle and Unix terminal guarantees, not release acceptance.
-Final documentation/release setup remains pending.
+This page describes runtime guarantees and their limits. For results tied to
+specific commits, see the [CI and release verification records](ci-release.md#verification-records).
 
 | Backend | Authority and completion | Limits |
 | --- | --- | --- |
-| Linux | Preferred: an owned cgroup v2 workload group, joined before the payload can fork; KILL phase writes `cgroup.kill`; wait until ECHILD and an unpopulated group. Fallback (one attempted startup diagnostic): subreaper ancestry, birth-checked pidfds or unreaped direct-child authority, KILL through a streaming nondirect pidfd walk; wait until ECHILD | Group needs existing delegation of the owner's own cgroup; no host changes. Missing pidfds visibly limit nondirect freezing and recursive KILL, not direct-child reaper cleanup; in the fallback, descendants the OS forbids this user to signal stay known survivors. SIGKILL cannot end a task in an uninterruptible kernel wait; it then fails at the deadline |
+| Linux | Preferred: an owned cgroup v2 workload group, joined before the payload can fork; KILL phase writes `cgroup.kill`; wait until ECHILD and an unpopulated group. Fallback (debug-only startup notice): subreaper ancestry, birth-checked pidfds or unreaped direct-child authority, KILL through a streaming nondirect pidfd walk; wait until ECHILD | Group needs existing delegation of the owner's own cgroup; no host changes. Missing pidfds limit nondirect freezing and recursive KILL, not direct-child reaper cleanup; in the fallback, descendants the OS forbids this user to signal stay known survivors. Kernels without `CONFIG_PROC_CHILDREN` fall back to scanning `/proc/<pid>/stat`. SIGKILL cannot end a task in an uninterruptible kernel wait; it then fails at the deadline |
 | FreeBSD | Acquired procctl reaper domain, fresh status/pids, nested-reaper subtree KILL and child waits | Required targeted wake/query/signal errors fail startup or cleanup, except signal EPERM: such descendants stay known survivors; no sysctl/module changes |
 | Windows | process-wrap Tokio JobObject + KillOnDrop, assignment while suspended, explicit Job completion after primary exit | No inherited/leaked private Job handle; Unix job control is not advertised; Job termination does not depend on descendant process DACLs |
-| macOS | Independent observer, retained PID/birth/effective/real/saved-UID observations; completed sweep with no known survivors | Best-effort, not kernel containment; reparenting before outer observation (including early observer loss), fast setsid, final-scan forks and final identity-check/use races can escape; descendants the OS forbids this user to signal stay known survivors |
+| macOS | Owner and anchor independently track observed process identities. Completion requires a sweep with no known survivors or unresolved observations. | [Best-effort observation](#macos-cleanup-scope), not kernel containment. A process can leave both the ancestry and group scans before discovery. |
+
+## macOS cleanup scope
+
+The important distinction is **when a descendant becomes visible**, not whether
+it runs in the background. `setsid()` alone does not erase a known identity.
+
+| Scenario | What procward can confirm |
+| --- | --- |
+| A non-PTY worker stays in the original task group after its parent exits | A group scan can still find it, even without an earlier observation. This applies with and without `--retain-descendants`. |
+| An observed worker changes session or parent | It remains a cleanup target. Procward rechecks PID, unique ID and credentials before signalling. |
+| An observed worker cannot be signalled or its identity cannot be resolved | It blocks completion. If still unresolved or alive at the deadline, cleanup fails with status 125. |
+| A direct worker leaves the non-PTY primary's group and is adopted by PID 1 | A one-time scan at primary exit can still find it if its recorded parent unique ID matches the primary and its own identity checks pass. |
+| The parent link is gone before discovery, or an unseen intermediate process exited | The worker may survive even a successful best-effort sweep. This includes a detached worker that calls `exec` after adoption and loses the original parent ID. |
+| The observer is killed | The surviving owner cleans its own inventory and returns 125. It may never have seen a descendant that was already reparented. |
+
+The anchor checks PID 1's children once after confirming non-PTY primary exit,
+before reaping the primary. This can read identity metadata for unrelated
+processes. A vanished or inaccessible candidate (`ESRCH` or `EPERM` on the
+initial identity lookup) is not claimed. A matching 64-bit parent ID requires
+a second check of the worker's unique ID and current PPID. If this check must
+be retried, the candidate blocks completion without authorizing a signal. A
+new birth at the same PID clears that blocker without claiming the replacement.
+A PID or 32-bit parent version alone never authorizes a signal. This scan does not run in the
+PTY path or the surviving owner's fallback, or on every polling tick.
+
+For [task control](contract.md#per-task-control-result-and-cleanup), `X` reports
+only the primary result. After valid `S` and `X`, `C best-effort` followed by
+EOF confirms the sweep, not the absence of unobserved processes. Treat an error,
+missing record or missing EOF as unconfirmed cleanup. A fork during the last
+scan and the gap between identity check and signal delivery remain races.
+See the [packaged Pi measurements](development.md#macos-agent-sample) for
+observed outcomes and the [native interface review](macos-ownership.md) for
+what could improve discovery without changing the cleanup guarantee.
 
 ## macOS observation cadence
 
@@ -47,11 +80,11 @@ that. The KILL phase does no pidfd walk while the group is in use, because
 `cgroup.kill` already reaches every member.
 
 If any step fails (no writable own group, no `cgroup.kill`, migration denied),
-the owner attempts to write exactly one line:
-`procward: Linux cgroup v2 workload group unavailable (<reason>); cleanup falls
-back to subreaper and pidfd termination`. This is the only output difference;
-payload stdout/stderr bytes are unchanged. No line is printed when the group
-is in use. Every procward diagnostic is one `write(2)` attempt to stderr, with
+the owner uses the fallback. With `PROCWARD_DEBUG=1` it attempts one startup
+notice on stderr naming the reason and the fallback backend. The notice is
+silent by default and is not sent when the group is in use. See the
+[diagnostic settings](contract.md#quiet-startup) for `--quiet` and retained runs.
+On Unix, each eligible diagnostic is one write attempt to stderr, with
 no retry on EINTR or EIO and no TTIN/TTOU masking. When the kernel denies it,
 for example a background job on a TOSTOP terminal, the line is dropped and the
 job receives the kernel's normal SIGTTOU. On Linux the owner and anchor catch
@@ -95,9 +128,7 @@ it in the cgroup-enabled pass. Linux fixtures run only through
 `ci/vm-test.py` locally, or the copy-only full-system VM Actions in CI/release,
 with a separate `--hazard`/hazard job for the preserved uncapped rolling/deep/wide
 reproducer; see [development.md](development.md#build-and-checks).
-[VM provisioning and result gates](../ci/linux-vms.md) are implemented, but actual
-remote CI/dry-run verification remains required. Local/static validation is not
-remote CI acceptance.
+Local checks cannot substitute for the [remote VM gates](../ci/linux-vms.md).
 
 ## Descendants across an access boundary
 
@@ -166,8 +197,6 @@ own process DACL to deny Everyone.
   termination through independent handles that procward does not receive.
   Job membership covers ordinary descendants, not work launched on their
   behalf by services outside the Job. A higher-integrity child is not tested.
-- **qemu-user:** if binfmt does not honour the setuid bit, the riscv64 rows
-  report a counted `EMULATOR-UNSUPPORTED` reason instead of a pass.
 
 Linux/FreeBSD have a shell-facing owner and a reaper anchor. Noninteractive
 anchors use a separate process group; interactive native roles share the caller's
@@ -225,8 +254,7 @@ All twelve CI rows run these scenarios. Fault checks use an outer 2s ordinary
 / 1s fatal / 2500ms deadline against the inner default 6s / 3s / 7500ms policy;
 Unix's ignoring worker proves the inner policy cannot extend outer cleanup.
 Normal exit allows the inner ordinary grace to finish before the outer primary
-exits. Riscv64 qemu-user keeps the same assertions and deadlines; only a matching
-runtime capability probe may label an affected case EMULATOR-UNSUPPORTED.
+exits. Both RISC-V guests use the same assertions and deadlines.
 
 ## riscv64 execution and release scope
 
@@ -245,20 +273,19 @@ GCC/musl library paths for build scripts. ELF inspection checks RISC-V double-fl
 no Alpine compiler alias is substituted. Compiling in the copied private guest
 workspace preserves every embedded fixture executable path. Source bytes,
 compiler host and native guest architecture are checked before execution.
-See [provider pins and full-system execution plan](../ci/linux-vms.md).
+See [provider pins and full-system execution](../ci/linux-vms.md).
 
 Tests run serialized in both cgroup-available and forced-fallback modes, with
 all original timing, ordering, identity, liveness and completion assertions.
 Timing scale remains **1×**; longer whole-job limits accommodate boot/build CPU
-emulation only. The old `PROCWARD_TEST_QEMU_USER` opt-in is not set, so seccomp,
-spawn-error and setuid capability assertions are not replaced by historical
-`EMULATOR-UNSUPPORTED` outcomes. Historical qemu-user results remain historical,
-not passes for the new full-system executor. Missing provisioning/toolchain or
-unchanged fixture failures remain failures pending actual remote verification.
+emulation only. The historical qemu-user `EMULATOR-UNSUPPORTED` exceptions
+for seccomp, spawn errors and setuid do not apply. Missing prerequisites or
+failed fixtures fail the job.
 
-Both riscv64 variants are required future release binary/package assets, covered
-by the same checksum, provenance and full tagged-source fixture gates as other
-targets. Their inclusion does not claim a new pi runtime/bundle label.
+Both variants shipped in [v0.4.1](https://github.com/xz-dev/procward/releases/tag/v0.4.1)
+under the same checksum, provenance and tagged-source fixture gates as the
+other targets. See [full-system VM results](ci-release.md#verification-records).
+Their inclusion does not claim a new pi runtime/bundle label.
 
 ## Cleanup timings
 
@@ -325,19 +352,20 @@ cannot drop a known descendant there.
 FreeBSD KILL ESRCH is tolerated only when a fresh kernel list proves no signalable member remains; wait/reaper facts,
 not that signal result, still decide completion.
 
-Observer loss returns failure **125**, not an unmanaged success. macOS reports
-that descendants reparented before the outer inventory's first observation may
-escape. A native test explicitly primes the real retained inventory, kills its
-observer, and exercises the same outer fallback function to prove observed-tree
-cleanup and failure status. The CLI early-observer-loss case checks failure and
-that disclosure; any unobserved survivors are removed by separately labelled
-**harness cleanup**, not credited to procward.
+Observer loss returns failure **125**, not an unmanaged success. With
+`PROCWARD_DEBUG=1`, macOS also warns that descendants reparented before the
+outer inventory's first observation may escape. A native test primes the
+retained inventory, kills its observer and exercises the same outer fallback
+function to prove observed-tree cleanup and failure status. The CLI test
+checks that the notice follows the debug setting. It labels any separate
+fixture rescue as **harness cleanup**, not procward cleanup.
 
-The Darwin unseen-escape fixture deliberately waits until its parent exited
-before the first inventory observation. Its surviving worker is reported as the
-expected platform limitation and rescued separately. This passing limitation
-demonstration is not evidence of universal containment or product cleanup of
-that worker.
+The [Darwin inventory test](../src/darwin.rs) exercises both orders: it tracks
+one worker before detachment, then deliberately delays a fresh inventory until
+another worker has detached and its parent has already been reaped. Without
+a pinned primary, the second worker is still alive but absent from the inventory.
+The harness, not procward, removes it. The [native CI results](ci-release.md#verification-records)
+demonstrate this limit; they do not measure its frequency in user workloads.
 
 ## Unix private terminal lifetime
 
@@ -403,3 +431,27 @@ TTIN/TTOU masking or private-session physical write bypasses denial. BSD's
 transient PENDIN state is settled by the shell fixture's read-only input
 readiness query before comparing all saved cooked settings; it neither consumes
 nor flushes input and does not mask a configuration mismatch.
+
+## Android support
+
+Android kernels (and minimal Linux kernels built without `CONFIG_PROC_CHILDREN`)
+do not expose `/proc/thread-self/children` or `/proc/<pid>/task/<tid>/children`.
+When those files return `NotFound` while the task directory still exists, the
+Linux inventory falls back to scanning `/proc/<pid>/stat` for matching parent
+PIDs, skipping vanished processes and `PermissionDenied` errors caused by
+`hidepid` or SELinux.
+
+Build fully static musl helpers with `rust-lld` via
+`.github/scripts/build-android.py`:
+
+| Android target | Rust target | Verification |
+| --- | --- | --- |
+| `android-arm64` | `aarch64-unknown-linux-musl` | ELF64 `e_machine=183`, no `INTERP`/`NEEDED` |
+| `android-arm` | `armv7-unknown-linux-musleabihf` | ELF32 `e_machine=40`, no `INTERP`/`NEEDED` |
+| `android-x64` | `x86_64-unknown-linux-musl` | ELF64 `e_machine=62`, no `INTERP`/`NEEDED` |
+| `android-x86` | `i686-unknown-linux-musl` | ELF32 `e_machine=3`, no `INTERP`/`NEEDED` |
+
+CI cross-builds and statically verifies all four targets in the build-only
+`android-static` job. It does **not** run Android emulator or device lifecycle
+tests. Starting with v0.6.0, `release.yml` publishes both `procward-<android-target>.zip`
+and `procward-<android-target>-debug.zip` with the same static checks.

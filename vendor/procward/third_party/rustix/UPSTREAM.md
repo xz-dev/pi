@@ -1,4 +1,9 @@
-# Prepared upstream report — NOT FILED
+# Upstream report — FILED
+
+Filed as <https://github.com/bytecodealliance/rustix/issues/1763> with fix PR
+<https://github.com/bytecodealliance/rustix/pull/1764> on 2026-12-04. The PR adds
+an isolated-process regression test beyond the one-file diff below. The text
+below is the original prepared report, retained for reference.
 
 Target: https://github.com/bytecodealliance/rustix
 

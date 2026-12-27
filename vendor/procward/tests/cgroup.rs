@@ -108,6 +108,7 @@ impl TestGroup {
     fn spawn(&self, args: &[&str], tree: &Path, nested: bool) -> Child {
         let mut command = Command::new("/bin/sh");
         command
+            .env("PROCWARD_DEBUG", "1")
             .arg("-c")
             .arg(r#"echo $$ > "$1/cgroup.procs" && shift && exec "$@""#)
             .arg("sh")
