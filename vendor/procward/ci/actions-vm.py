@@ -250,7 +250,7 @@ def main():
         # Read only an explicit, flat list. Never copy the guest workspace back.
         names = ['summary.md', 'measurements.json', 'dependencies.txt', 'opt-level']
         if request['mode'] == 'release':
-            names += ['procward', 'procward-debug',
+            names += ['build-inputs.json', 'procward', 'procward-debug',
                       f"procward-{request['target']}.zip", f"procward-{request['target']}-debug.zip"]
         if request['mode'] != 'hazard':
             for name in names:

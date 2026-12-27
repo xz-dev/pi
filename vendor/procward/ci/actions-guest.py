@@ -136,8 +136,9 @@ def main():
             raise RuntimeError('wrong guest architecture (no ABI emulation permitted here)')
         installer = '/var/tmp/procward-rustup.sh'
         call('curl', '--proto', '=https', '--tlsv1.2', '-fsSL', 'https://sh.rustup.rs', '-o', installer)
+        release_toolchain = (ROOT / '.github/scripts/release-rust-version').read_text().strip() if mode == 'release' else 'stable'
         call('sh', installer, '-y', '--profile', 'minimal', '--default-host', target,
-             '--default-toolchain', 'stable', '--no-modify-path')
+             '--default-toolchain', release_toolchain, '--no-modify-path')
         toolchain(target)
         call('rustc', '-vV')
         host = subprocess.check_output(['rustc', '-vV'], text=True).split('host: ')[1].splitlines()[0]

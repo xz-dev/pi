@@ -95,6 +95,7 @@ fn rolling_deep_wide_without_cgroup_survives_no_descriptor_shortcut() {
     let stderr = scratch.join("stderr");
     let mut command = Command::new("/bin/sh");
     command
+        .env("PROCWARD_DEBUG", "1")
         .arg("-c")
         .arg(r#"echo $$ > "$1/cgroup.procs" && shift && exec "$@""#)
         .arg("sh")

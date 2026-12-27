@@ -119,7 +119,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
+      - uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
         with:
           release: '14.3'
           arch: ${{ matrix.arch }}
@@ -185,3 +185,25 @@ jobs:
           provider: ubuntu
           mode: hazard
           deadline: 45
+  android-static:
+    name: Android static musl (${{ matrix.android }} / ${{ matrix.target }}, build-only)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { android: android-arm64, target: aarch64-unknown-linux-musl }
+          - { android: android-arm, target: armv7-unknown-linux-musleabihf }
+          - { android: android-x64, target: x86_64-unknown-linux-musl }
+          - { android: android-x86, target: i686-unknown-linux-musl }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Build and verify static ELF (no Android device/emulator tests)
+        run: |
+          rustup update stable --no-self-update
+          rustup target add '${{ matrix.target }}'
+          rustc -vV
+          python3 .github/scripts/build-android.py '${{ matrix.android }}'
