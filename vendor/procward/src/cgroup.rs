@@ -5,7 +5,12 @@ use rustix::{
     fs::{self, AtFlags, Mode, OFlags},
     io::{self as rio, FdFlags},
 };
-use std::{io, os::unix::process::CommandExt, path::PathBuf, process::Command};
+use std::{
+    io,
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 pub const ENV: &str = "PROCWARD_PRIVATE_CGROUP";
 const CGROUP2_SUPER_MAGIC: i64 = 0x6367_7270;
@@ -20,7 +25,7 @@ pub struct Scope {
 }
 
 impl Scope {
-    // Err carries the visible reason the weaker backend is selected.
+    // Err carries the reason for the debug-only fallback notice.
     pub fn create() -> Result<Self, String> {
         let parent_path = current().map_err(|error| format!("no cgroup v2 location: {error}"))?;
         let parent = open_group(None, parent_path.as_os_str())
@@ -34,7 +39,7 @@ impl Scope {
         let dir = match opened {
             Ok(dir) => dir,
             Err(error) => {
-                let _ = fs::unlinkat(&parent, name.as_str(), AtFlags::REMOVEDIR);
+                report_unremoved(&path, remove_group(&parent, &name));
                 return Err(format!("{}: {error}", path.display()));
             }
         };
@@ -171,19 +176,29 @@ impl Drop for Scope {
         let Some((parent, name)) = &self.removal else {
             return;
         };
-        // Owner and surviving anchor may both remove: an already-removed group is success.
-        let removed = remove_children(&self.dir).and_then(|()| {
-            match fs::unlinkat(parent, name.as_str(), AtFlags::REMOVEDIR) {
-                Ok(()) | Err(rio::Errno::NOENT) => Ok(()),
-                Err(error) => Err(error.into()),
-            }
-        });
-        if let Err(error) = removed {
-            crate::diagnostic(format!(
+        report_unremoved(
+            &self.path,
+            remove_children(&self.dir).and_then(|()| remove_group(parent, name)),
+        );
+    }
+}
+
+fn remove_group(parent: &OwnedFd, name: &str) -> io::Result<()> {
+    // Owner and surviving anchor may both remove: an already-removed group is success.
+    match fs::unlinkat(parent, name, AtFlags::REMOVEDIR) {
+        Ok(()) | Err(rio::Errno::NOENT) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn report_unremoved(path: &Path, removed: io::Result<()>) {
+    if let Err(error) = removed {
+        crate::Diagnostic::Warning.emit(|| {
+            format!(
                 "Linux workload group {} was left in place: {error}",
-                self.path.display()
-            ));
-        }
+                path.display()
+            )
+        });
     }
 }
 

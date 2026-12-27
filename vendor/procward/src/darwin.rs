@@ -60,7 +60,18 @@ pub(crate) use wakeups::Wakeups;
 
 // The optional task-group leader is our unreaped direct child: its reserved PID
 // prevents another process group from acquiring that number until forget().
-pub struct Inventory(HashMap<Pid, Target>, HashSet<Pid>, Progress, Option<Pid>);
+pub struct Inventory(
+    HashMap<Pid, Target>,
+    // Unresolved observations. Adoption candidates already have a known birth ID.
+    HashMap<Pid, Option<u64>>,
+    Progress,
+    Option<TaskGroup>,
+);
+
+struct TaskGroup {
+    leader: Pid,
+    checked_adoptions: bool,
+}
 
 fn list_group(leader: Pid) -> io::Result<Vec<u32>> {
     // libproc also consults stale errno for an empty group result.
@@ -100,7 +111,7 @@ const _: () = assert!(std::mem::size_of::<BsdInfoWithUniqueId>() == 192);
 
 /// # Safety
 /// `T` must be the plain-data struct the kernel writes for `flavor`.
-unsafe fn pid_info<T>(pid: Pid, flavor: libc::c_int) -> io::Result<T> {
+unsafe fn pid_info<T>(pid: Pid, flavor: libc::c_int, include_zombies: bool) -> io::Result<T> {
     let mut info = std::mem::MaybeUninit::<T>::zeroed();
     let size = std::mem::size_of::<T>() as libc::c_int;
     // SAFETY: the kernel writes at most `size` bytes into the zeroed buffer.
@@ -108,7 +119,7 @@ unsafe fn pid_info<T>(pid: Pid, flavor: libc::c_int) -> io::Result<T> {
         libc::proc_pidinfo(
             pid.as_raw_nonzero().get(),
             flavor,
-            0,
+            u64::from(include_zombies),
             info.as_mut_ptr().cast(),
             size,
         )
@@ -126,7 +137,7 @@ unsafe fn pid_info<T>(pid: Pid, flavor: libc::c_int) -> io::Result<T> {
 // SHORTBSDINFO and UNIQIDENTIFIERINFO without the same-user check.
 fn identify(pid: Pid) -> io::Result<(Identity, u32, u32)> {
     // SAFETY: BSDINFOWITHUNIQID writes proc_bsdinfowithuniqid.
-    match unsafe { pid_info::<BsdInfoWithUniqueId>(pid, PROC_PIDT_BSDINFOWITHUNIQID) } {
+    match unsafe { pid_info::<BsdInfoWithUniqueId>(pid, PROC_PIDT_BSDINFOWITHUNIQID, false) } {
         Ok(info) => {
             if info.bsd.pbi_pid != pid.as_raw_nonzero().get() as u32 {
                 return Err(io::Error::other(
@@ -152,15 +163,17 @@ fn identify(pid: Pid) -> io::Result<(Identity, u32, u32)> {
     }
 }
 
+fn unique_info(pid: Pid, include_zombies: bool) -> io::Result<UniqueIdentifierInfo> {
+    // SAFETY: this flavor writes exactly one proc_uniqidentifierinfo.
+    unsafe { pid_info::<UniqueIdentifierInfo>(pid, PROC_PIDUNIQIDENTIFIERINFO, include_zombies) }
+}
+
 fn identify_short(pid: Pid) -> io::Result<(Identity, u32, u32)> {
-    // SAFETY: each flavor is paired with its xnu struct.
-    let (before, info, after) = unsafe {
-        (
-            pid_info::<UniqueIdentifierInfo>(pid, PROC_PIDUNIQIDENTIFIERINFO)?,
-            pid_info::<libc::proc_bsdshortinfo>(pid, libc::PROC_PIDT_SHORTBSDINFO)?,
-            pid_info::<UniqueIdentifierInfo>(pid, PROC_PIDUNIQIDENTIFIERINFO)?,
-        )
-    };
+    let before = unique_info(pid, false)?;
+    // SAFETY: SHORTBSDINFO writes proc_bsdshortinfo.
+    let info =
+        unsafe { pid_info::<libc::proc_bsdshortinfo>(pid, libc::PROC_PIDT_SHORTBSDINFO, false)? };
+    let after = unique_info(pid, false)?;
     // The unique ID on both sides binds the short record to one process.
     if before.unique_id != after.unique_id {
         return Err(io::Error::new(
@@ -225,16 +238,22 @@ fn signal_if_current(
 
 impl Inventory {
     pub fn new() -> Self {
-        Self(HashMap::new(), HashSet::new(), Progress::default(), None)
+        Self(HashMap::new(), HashMap::new(), Progress::default(), None)
     }
     // Only the reaper of this direct child may bind its original task group.
     pub fn pin_task_group(&mut self, primary: Pid) {
-        self.3 = Some(primary);
+        self.3 = Some(TaskGroup {
+            leader: primary,
+            checked_adoptions: false,
+        });
+    }
+    fn primary(&self) -> Option<Pid> {
+        self.3.as_ref().map(|group| group.leader)
     }
     pub fn may_reap(&mut self, pid: Pid) -> io::Result<bool> {
-        if self.3 != Some(pid) {
+        let Some(group) = self.3.as_mut().filter(|group| group.leader == pid) else {
             return Ok(true);
-        }
+        };
         // Establish exit BEFORE checking for an empty group: a live primary
         // could otherwise fork into the group after the last scan.
         match process::waitid(
@@ -248,15 +267,42 @@ impl Inventory {
             Ok(_) | Err(Errno::INTR) => return Ok(false),
             Err(error) => return Err(error.into()),
         }
+        if !group.checked_adoptions {
+            group.checked_adoptions = true;
+            self.discover_adopted(pid)?;
+        }
         self.refresh()?;
         // Include known detached descendants and unknown observations as blockers.
         // The primary itself may be an unknown observation once it is a zombie.
-        Ok(self.0.keys().chain(&self.1).all(|known| *known == pid)
+        Ok(
+            self.0.keys().chain(self.1.keys()).all(|known| *known == pid)
             // Do not infer group emptiness from resolved identities: a listed
             // member can fork and exit before its identity query completes.
             && list_group(pid)?
                 .into_iter()
-                .all(|member| member == pid.as_raw_nonzero().get() as u32))
+                .all(|member| member == pid.as_raw_nonzero().get() as u32),
+        )
+    }
+    fn discover_adopted(&mut self, primary: Pid) -> io::Result<()> {
+        // WNOWAIT pins this zombie. XNU only looks it up with a nonzero proc_pidinfo argument.
+        let parent = unique_info(primary, true)?.unique_id;
+        if parent == 0 {
+            return Err(io::Error::other("missing macOS primary identity"));
+        }
+        for raw in list_children(1)? {
+            let pid = Pid::from_raw(raw as i32)
+                .ok_or_else(|| io::Error::other("invalid libproc adopted PID"))?;
+            // This is a system-wide candidate list, not an inventory of owned PIDs.
+            match unique_info(pid, false) {
+                Ok(info) if info.parent_unique_id == parent => {
+                    self.1.insert(pid, Some(info.unique_id));
+                }
+                Ok(_) => {}
+                Err(e) if matches!(e.raw_os_error(), Some(libc::ESRCH | libc::EPERM)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
     pub fn wait(&mut self) -> io::Result<Option<(Pid, process::WaitStatus)>> {
         if self.3.is_none() {
@@ -282,11 +328,27 @@ impl Inventory {
     pub fn progress(&mut self) -> &mut Progress {
         &mut self.2
     }
+    fn track(&mut self, pid: Pid, identity: Identity) {
+        self.1.remove(&pid);
+        if let Some(entry) = self.0.get_mut(&pid)
+            && entry.follow(identity)
+        {
+            return;
+        }
+        self.0.insert(
+            pid,
+            Target {
+                identity,
+                term_sent: false,
+                denied: false,
+            },
+        );
+    }
     pub fn refresh(&mut self) -> io::Result<()> {
-        let root = self.3.unwrap_or_else(process::getpid);
+        let root = self.primary().unwrap_or_else(process::getpid);
         // A group snapshot is only a candidate list. The same identity read
         // must establish membership before it can authorize any later signal.
-        if let Some(leader) = self.3 {
+        if let Some(leader) = self.primary() {
             for raw in list_group(leader)? {
                 let pid = Pid::from_raw(raw as i32)
                     .ok_or_else(|| io::Error::other("invalid libproc group PID"))?;
@@ -294,40 +356,37 @@ impl Inventory {
                     Ok(Some((identity, _, group)))
                         if group == leader.as_raw_nonzero().get() as u32 =>
                     {
-                        self.1.remove(&pid);
-                        let entry = self.0.entry(pid).or_insert(Target {
-                            identity,
-                            term_sent: false,
-                            denied: false,
-                        });
-                        if !entry.follow(identity) {
-                            *entry = Target {
-                                identity,
-                                term_sent: false,
-                                denied: false,
-                            };
-                        }
+                        self.track(pid, identity);
                     }
                     Ok(_) => {}
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        self.1.insert(pid);
+                        self.1.entry(pid).or_insert(None);
                     }
                     Err(error) => return Err(error),
                 }
             }
         }
-        // Unknown observations remain completion blockers, never signalling authority.
-        let mut absent = Vec::new();
-        for pid in &self.1 {
-            match query(*pid) {
-                Ok(None) => absent.push(*pid),
-                Ok(Some(_)) => {}
+        // A retry must neither adopt a replacement nor let it hold the primary open.
+        let mut resolved = Vec::new();
+        for (&pid, &birth) in &self.1 {
+            match query(pid) {
+                Ok(None) => resolved.push((pid, None)),
+                Ok(Some((identity, parent, _))) => {
+                    if let Some(expected) = birth {
+                        let adopted = identity.birth == expected && parent == 1;
+                        resolved.push((pid, adopted.then_some(identity)));
+                    }
+                }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 Err(error) => return Err(error),
             }
         }
-        for pid in absent {
-            self.1.remove(&pid);
+        for (pid, identity) in resolved {
+            if let Some(identity) = identity {
+                self.track(pid, identity);
+            } else {
+                self.1.remove(&pid);
+            }
         }
         let mut pending: Vec<_> = self.0.keys().copied().chain([root]).collect();
         let mut visited = HashSet::new();
@@ -363,7 +422,7 @@ impl Inventory {
                     }
                     Ok(_) => {}
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        self.1.insert(pid);
+                        self.1.entry(pid).or_insert(None);
                     }
                     Err(error) => return Err(error),
                 }
@@ -377,19 +436,7 @@ impl Inventory {
                 continue;
             }
             for (pid, identity) in observed {
-                self.1.remove(&pid);
-                let entry = self.0.entry(pid).or_insert(Target {
-                    identity,
-                    term_sent: false,
-                    denied: false,
-                });
-                if !entry.follow(identity) {
-                    *entry = Target {
-                        identity,
-                        term_sent: false,
-                        denied: false,
-                    };
-                }
+                self.track(pid, identity);
                 pending.push(pid);
             }
         }
@@ -438,7 +485,7 @@ impl Inventory {
                     // Real/saved UIDs no longer match ours (e.g. after sudo): not signalable, still owned.
                     Err(error) if error.raw_os_error() == Some(Errno::PERM.raw_os_error()) => {
                         if !std::mem::replace(&mut target.denied, true) {
-                            crate::diagnostic(format!(
+                            crate::Diagnostic::Warning.emit(|| format!(
                                 "macOS denied signals to privileged descendant {pid}; it remains a known survivor"
                             ));
                         }
@@ -483,7 +530,7 @@ impl Inventory {
 
     pub fn forget(&mut self, pid: Pid) {
         // No group query is allowed after the leader's PID becomes reusable.
-        if self.3 == Some(pid) {
+        if self.primary() == Some(pid) {
             self.3 = None;
         }
         self.0.remove(&pid);
@@ -602,7 +649,7 @@ mod tests {
     }
     fn effective_uid(pid: Pid) -> Option<u32> {
         // SAFETY: SHORTBSDINFO writes proc_bsdshortinfo.
-        unsafe { pid_info::<libc::proc_bsdshortinfo>(pid, libc::PROC_PIDT_SHORTBSDINFO) }
+        unsafe { pid_info::<libc::proc_bsdshortinfo>(pid, libc::PROC_PIDT_SHORTBSDINFO, false) }
             .ok()
             .map(|info| info.pbsi_uid)
     }
@@ -645,7 +692,7 @@ mod tests {
             )
         );
         let unique = unsafe {
-            pid_info::<UniqueIdentifierInfo>(process::getpid(), PROC_PIDUNIQIDENTIFIERINFO)
+            pid_info::<UniqueIdentifierInfo>(process::getpid(), PROC_PIDUNIQIDENTIFIERINFO, false)
         }
         .unwrap();
         assert_eq!(
@@ -779,7 +826,7 @@ while [ ! -e "$1/exit" ]; do sleep 0.01; done"#;
     #[test]
     fn unknown_observation_blocks_completion_without_signal_authority() {
         let mut inventory = Inventory::new();
-        inventory.1.insert(process::getpid());
+        inventory.1.insert(process::getpid(), None);
         inventory.advance(Phase::Grace, None).unwrap();
         assert!(!inventory.is_empty());
         assert!(query(process::getpid()).unwrap().is_some());
@@ -861,7 +908,53 @@ while [ ! -e "$1/exit" ]; do sleep 0.01; done"#;
                 .unwrap()
                 .is_some_and(|(_, parent, _)| parent == 1)
         });
-        let other_identity = current(other).unwrap();
+        let other_identity = current(other).unwrap().unwrap();
+        for retain in [false, true] {
+            let mut fixture = Fixture::new("observed-tree");
+            let worker = fixture.remember("observed-worker");
+            let primary = Pid::from_raw(fixture.child.id() as i32).unwrap();
+            let mut inventory = Inventory::new();
+            inventory.pin_task_group(primary);
+            fs::write(fixture.dir.join("detach"), b"go").unwrap();
+            // No inventory scan until both ancestry and group membership are lost.
+            poll(|| {
+                fixture.dir.join("observed-detached").exists()
+                    && query(worker).unwrap().is_some_and(|(_, parent, group)| {
+                        parent == 1 && group == worker.as_raw_nonzero().get() as u32
+                    })
+            });
+            if retain {
+                // A pending adoption whose PID was reused must not block the real worker's cleanup.
+                inventory
+                    .1
+                    .insert(other, Some(other_identity.birth.wrapping_sub(1)));
+                poll(|| inventory.knows(worker) || inventory.may_reap(primary).unwrap());
+                assert!(!inventory.knows(other), "replacement PID was adopted");
+                assert!(
+                    !inventory.1.contains_key(&other),
+                    "replacement PID blocked completion"
+                );
+                assert!(inventory.knows(worker), "retained worker was missed");
+                assert!(inventory.wait().unwrap().is_none());
+                assert_eq!(current(worker).unwrap(), fixture.worker);
+            }
+            let mut result = None;
+            crate::reaper::cleanup(
+                &mut inventory,
+                Some(primary),
+                &mut result,
+                crate::policy::Policy::new(
+                    crate::config::Config::from_millis(100, 100, 2500).unwrap(),
+                    false,
+                ),
+                |_| Ok(None),
+            )
+            .unwrap();
+            fixture.reaped = true;
+            assert_eq!(result, Some(23));
+            assert!(query(worker).unwrap().is_none(), "detached worker survived");
+            assert_eq!(current(other).unwrap(), Some(other_identity));
+        }
         for cancel in [false, true] {
             let mut fixture = Fixture::new("retained-task");
             let worker = fixture.remember("retained-worker");
@@ -896,11 +989,13 @@ while [ ! -e "$1/exit" ]; do sleep 0.01; done"#;
             });
             // No refresh has run before the primary exits and its worker reparents.
             assert!(inventory.0.is_empty() && inventory.1.is_empty());
-            assert!(!inventory.may_reap(primary).unwrap());
+            // Exercise group discovery before may_reap can find this worker by parent ID.
+            inventory.refresh().unwrap();
             assert!(
                 inventory.knows(worker),
                 "post-exit group scan lost ordinary work"
             );
+            assert!(!inventory.may_reap(primary).unwrap());
             assert!(!inventory.knows(other));
             assert!(
                 !inventory.settled().unwrap(),
@@ -910,7 +1005,7 @@ while [ ! -e "$1/exit" ]; do sleep 0.01; done"#;
                 inventory.wait().unwrap().is_none(),
                 "primary reaped too early"
             );
-            assert_eq!(inventory.3, Some(primary));
+            assert_eq!(inventory.primary(), Some(primary));
             fs::write(
                 fixture.dir.join("retained-probe"),
                 b"prove post-exit liveness",
@@ -937,7 +1032,7 @@ while [ ! -e "$1/exit" ]; do sleep 0.01; done"#;
                         }
                         if passes == 2 {
                             fixture.reaped = inventory.3.is_none();
-                            assert_eq!(inventory.3, Some(primary));
+                            assert_eq!(inventory.primary(), Some(primary));
                             assert_eq!(
                                 process::waitid(
                                     process::WaitId::Pid(primary),
@@ -972,14 +1067,15 @@ while [ ! -e "$1/exit" ]; do sleep 0.01; done"#;
             }
             assert!(fixture.reaped);
             assert_eq!(
-                inventory.3, None,
+                inventory.primary(),
+                None,
                 "reaped primary left a reusable group binding"
             );
             assert!(inventory.settled().unwrap());
             assert!(query(worker).unwrap().is_none());
             assert_eq!(
                 current(other).unwrap(),
-                other_identity,
+                Some(other_identity),
                 "unrelated group was signalled"
             );
         }

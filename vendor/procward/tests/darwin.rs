@@ -66,14 +66,19 @@ struct Run {
     expected_preobservation_cleanup: bool,
 }
 impl Run {
-    fn start(serial: usize) -> Self {
+    fn start(serial: usize, debug: bool) -> Self {
         let dir = std::env::temp_dir().join(format!(
             "procward-darwin-cli-{}-{serial}",
             std::process::id()
         ));
         fs::create_dir(&dir).unwrap();
         let fixture = crate::fixture_path::fixture();
-        let child = Command::new(env!("CARGO_BIN_EXE_procward"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_procward"));
+        command.env_remove("PROCWARD_DEBUG");
+        if debug {
+            command.env("PROCWARD_DEBUG", "1");
+        }
+        let child = command
             .args(["run", "--"])
             .arg(fixture)
             .arg("tree")
@@ -323,7 +328,7 @@ exit 23"#;
 #[test]
 fn darwin_best_effort_tree_owner_loss_and_observer_loss() {
     {
-        let mut run = Run::start(0);
+        let mut run = Run::start(0, false);
         run.child.stdin.as_mut().unwrap().write_all(b"x").unwrap();
         assert_eq!(run.finish().code(), Some(23));
         poll(
@@ -333,7 +338,7 @@ fn darwin_best_effort_tree_owner_loss_and_observer_loss() {
         );
     }
     {
-        let mut run = Run::start(1);
+        let mut run = Run::start(1, false);
         for info in &run.observed[..3] {
             process::kill_process(Pid::from_raw(info.pbi_pid as i32).unwrap(), Signal::STOP)
                 .unwrap();
@@ -347,8 +352,8 @@ fn darwin_best_effort_tree_owner_loss_and_observer_loss() {
             || run.gone(),
         );
     }
-    {
-        let mut run = Run::start(2);
+    for (serial, debug) in [(2, false), (3, true)] {
+        let mut run = Run::start(serial, debug);
         let anchor = run.observed.last().unwrap();
         assert!(same(anchor, &facts(anchor.pbi_pid).unwrap().unwrap()));
         let fault = Instant::now();
@@ -358,10 +363,13 @@ fn darwin_best_effort_tree_owner_loss_and_observer_loss() {
             Some(125),
             "observer loss must fail closed"
         );
-        assert!(
-            fs::read_to_string(run.dir.join("stderr.log"))
-                .unwrap()
-                .contains("pre-observation descendants may escape")
+        let stderr = fs::read_to_string(run.dir.join("stderr.log")).unwrap();
+        assert_eq!(
+            stderr
+                .matches("pre-observation descendants may escape")
+                .count(),
+            usize::from(debug),
+            "{stderr:?}"
         );
         run.expected_preobservation_cleanup = true;
         assert!(fault.elapsed() <= Duration::from_secs(8));

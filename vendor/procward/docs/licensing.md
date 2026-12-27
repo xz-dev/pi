@@ -27,7 +27,8 @@ Process-wrap's COPYRIGHT identifies Windows Job/thread routines under
 process-wrap 11; its original licence and copyright are retained in the bundle.
 [Patch notes](../third_party/process-wrap/PROCWARD-PATCH.md) and the
 [historical report](../third_party/process-wrap/UPSTREAM.md) document the earlier
-vendored workaround. Recheck per-file exceptions and notices before release.
+vendored workaround; its 10.0.1 source snapshot is retained in Git history, not
+in the current build. Recheck per-file exceptions and notices before release.
 
 Rustix comes from the registry. Procward uses a narrow FreeBSD binding for
 `PROC_REAP_KILL` until rustix handles the no-failed-PID sentinel. Its earlier
@@ -59,48 +60,50 @@ and [historical report](../third_party/rustix/UPSTREAM.md).
 | futures-util | 0.3.34 | MIT OR Apache-2.0 |
 | glob | 0.3.4 | MIT OR Apache-2.0 |
 | hashbrown | 0.17.2 | MIT OR Apache-2.0 |
-| indexmap | 2.14.2 | Apache-2.0 OR MIT |
-| libc | 0.2.191 | MIT OR Apache-2.0 |
+| indexmap | 2.15.0 | Apache-2.0 OR MIT |
+| libc | 0.2.192 | MIT OR Apache-2.0 |
 | libloading | 0.8.9 | ISC |
 | libproc | 0.15.0 | MIT |
 | linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
-| memchr | 2.8.3 | Unlicense OR MIT |
+| memchr | 2.8.4 | Unlicense OR MIT |
 | minimal-lexical | 0.2.1 | MIT/Apache-2.0 |
-| mio | 1.2.5 | MIT |
+| mio | 1.2.6 | MIT |
 | nix | 0.32.0 | MIT |
 | nom | 7.1.3 | MIT |
-| pin-project-lite | 0.2.18 | Apache-2.0 OR MIT |
+| pin-project-lite | 0.2.19 | Apache-2.0 OR MIT |
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 |
-| process-wrap | 11.0.0 | Apache-2.0 OR MIT |
+| process-wrap | 11.1.0 | Apache-2.0 OR MIT |
 | quote | 1.0.47 | MIT OR Apache-2.0 |
 | regex | 1.13.2 | MIT OR Apache-2.0 |
 | regex-automata | 0.4.19 | MIT OR Apache-2.0 |
 | regex-syntax | 0.8.12 | MIT OR Apache-2.0 |
-| rustc-hash | 2.1.3 | Apache-2.0 OR MIT |
-| rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| rustc-hash | 2.1.5 | Apache-2.0 OR MIT |
+| rustix | 1.1.7 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | rustix-openpty | 0.2.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | shlex | 2.0.1 | MIT OR Apache-2.0 |
 | signal-hook | 0.4.6 | MIT OR Apache-2.0 |
-| signal-hook-registry | 1.4.8 | MIT OR Apache-2.0 |
+| signal-hook-registry | 1.4.9 | MIT OR Apache-2.0 |
 | slab | 0.4.12 | MIT |
 | syn | 2.0.119 | MIT OR Apache-2.0 |
 | syn | 3.0.10 | MIT OR Apache-2.0 |
-| tokio | 1.54.1 | MIT |
+| tokio | 1.55.0 | MIT |
 | tokio-macros | 2.7.2 | MIT |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | wasi | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
-| windows | 0.62.2 | MIT OR Apache-2.0 |
-| windows-collections | 0.3.2 | MIT OR Apache-2.0 |
-| windows-core | 0.62.2 | MIT OR Apache-2.0 |
-| windows-future | 0.3.2 | MIT OR Apache-2.0 |
-| windows-implement | 0.60.2 | MIT OR Apache-2.0 |
-| windows-interface | 0.59.3 | MIT OR Apache-2.0 |
+| windows | 0.101.0 | MIT OR Apache-2.0 |
+| windows-collections | 0.101.0 | MIT OR Apache-2.0 |
+| windows-core | 0.101.0 | MIT OR Apache-2.0 |
+| windows-future | 0.101.0 | MIT OR Apache-2.0 |
+| windows-implement | 0.101.0 | MIT OR Apache-2.0 |
+| windows-interface | 0.101.0 | MIT OR Apache-2.0 |
 | windows-link | 0.2.1, 0.101.0 | MIT OR Apache-2.0 |
-| windows-numerics | 0.3.1 | MIT OR Apache-2.0 |
-| windows-result | 0.4.1 | MIT OR Apache-2.0 |
-| windows-strings | 0.5.1 | MIT OR Apache-2.0 |
+| windows-numerics | 0.101.0 | MIT OR Apache-2.0 |
+| windows-reference | 0.101.0 | MIT OR Apache-2.0 |
+| windows-result | 0.101.0 | MIT OR Apache-2.0 |
+| windows-strings | 0.101.0 | MIT OR Apache-2.0 |
 | windows-sys | 0.61.2, 0.101.0 | MIT OR Apache-2.0 |
-| windows-threading | 0.2.1 | MIT OR Apache-2.0 |
+| windows-threading | 0.101.0 | MIT OR Apache-2.0 |
+| windows-time | 0.101.0 | MIT OR Apache-2.0 |
 
 The historical process-wrap and rustix vendor snapshots are not built or
 packaged. Refresh the inventory and bundle together after dependency changes;

@@ -17,6 +17,7 @@ TARGETS = (
     "x86_64-unknown-freebsd", "aarch64-unknown-freebsd",
     "x86_64-apple-darwin", "aarch64-apple-darwin",
     "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc",
+    "android-arm64", "android-arm", "android-x64", "android-x86",
 )
 
 
@@ -70,13 +71,29 @@ def assets(root):
 
 def manifest(root, write=False):
     found = assets(root)
-    expected = "".join(f"{digest(found[name])}  {name}\n" for name in sorted(found))
+    expected = "".join(f"{digest(found[name])}  {name}\n" for name in sorted(found)).encode("ascii")
     checksum = root / "SHA256SUMS"
     if write:
-        checksum.write_text(expected)
-    elif checksum.read_text() != expected:
+        checksum.write_bytes(expected)
+    elif checksum.read_bytes() != expected:
         raise ValueError("SHA256SUMS mismatch: frozen assets changed")
     return found
+
+
+def compare_archives(first, second):
+    """Require valid full release sets and diagnose any different ZIP bytes."""
+    left, right = manifest(first), manifest(second)
+    differences = []
+    for name, path in sorted(left.items()):
+        if path.read_bytes() == right[name].read_bytes():
+            continue
+        with zipfile.ZipFile(path) as a, zipfile.ZipFile(right[name]) as b:
+            a_names, b_names = set(a.namelist()), set(b.namelist())
+            changed = sorted((a_names ^ b_names) | {n for n in a_names & b_names if a.read(n) != b.read(n)})
+        detail = "different members: " + ", ".join(changed) if changed else "ZIP metadata or encoding differs"
+        differences.append(f"{name}: {detail}")
+    if differences:
+        raise ValueError("release ZIP mismatch:\n" + "\n".join(differences))
 
 
 def main():
