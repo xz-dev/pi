@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{self, Command};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -13,7 +13,10 @@ const MAGIC: &[u8; 8] = b"PINODE01";
 const FOOTER_LEN: usize = 8 + 8 + 8 + 32 + 8 + 8 + 32; // 104 bytes
 const MAX_RETAINED_APPS: usize = 3;
 const WRITE_BUF_BYTES: usize = 256 * 1024;
+#[cfg(not(windows))]
 const MAX_EXTRACTION_WRITERS: usize = 8;
+#[cfg(any(windows, test))]
+const WINDOWS_WRITERS: usize = 32;
 const EXTRACTION_BATCH_BYTES: usize = 32 * 1024 * 1024;
 
 struct Timing {
@@ -360,9 +363,10 @@ struct ExtractedFile {
     mode: u32,
 }
 
+#[cfg(not(windows))]
 fn write_extracted_file(file: &ExtractedFile) -> io::Result<()> {
     let out = File::create(&file.path)?;
-    let mut writer = BufWriter::with_capacity(WRITE_BUF_BYTES, out);
+    let mut writer = io::BufWriter::with_capacity(WRITE_BUF_BYTES, out);
     writer.write_all(&file.data)?;
     writer.flush()?;
     drop(writer);
@@ -374,33 +378,82 @@ fn write_extracted_file(file: &ExtractedFile) -> io::Result<()> {
     Ok(())
 }
 
-/// Number of threads that create and write extracted files. Creating thousands of
-/// small files is dominated by per-file open/close latency, which is especially
-/// high on Windows where every new file passes through filesystem filters, so
-/// overlapping those waits cuts cold extraction time. The content is still read,
-/// decompressed and hashed sequentially on the calling thread.
-fn extraction_writer_threads() -> usize {
-    std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(2)
-        .clamp(1, MAX_EXTRACTION_WRITERS)
+#[cfg(windows)]
+use unpack_windows as unpack_verified_targz;
+
+// Windows file creation is latency-bound even on four-core runners. Reuse the
+// same bounded pool until the archive ends, including across directory barriers.
+#[cfg(any(windows, test))]
+fn unpack_windows<R: Read>(reader: R, digest: &[u8; 32], root: &Path) -> io::Result<u64> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{mpsc::sync_channel, Arc};
+
+    fn write_file(file: &ExtractedFile) -> io::Result<()> {
+        // New Windows apps already list every parent. Older archives can omit them.
+        let mut out = match File::create(&file.path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir_all(file.path.parent().ok_or(err)?)?;
+                File::create(&file.path)?
+            }
+            result => result?,
+        };
+        out.write_all(&file.data)
+    }
+
+    std::thread::scope(|scope| {
+        let mut workers = Vec::new();
+        unpack_batches(reader, digest, root, WINDOWS_WRITERS, |batch| {
+            if batch.len() < 2 {
+                return batch.drain(..).try_for_each(|file| write_file(&file));
+            }
+            let count = WINDOWS_WRITERS.min(batch.len());
+            while workers.len() < count {
+                let (send, receive) = sync_channel::<Arc<(AtomicUsize, Vec<ExtractedFile>)>>(0);
+                let (done, result) = sync_channel(0);
+                std::thread::Builder::new().spawn_scoped(scope, move || {
+                    while let Ok(jobs) = receive.recv() {
+                        let (next, files) = &*jobs;
+                        let mut status = Ok(());
+                        while let Some(file) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+                            if let Err(err) = write_file(file) {
+                                next.store(files.len(), Ordering::Relaxed);
+                                status = Err(err);
+                                break;
+                            }
+                        }
+                        drop(jobs);
+                        if done.send(status).is_err() {
+                            break;
+                        }
+                    }
+                })?;
+                workers.push((send, result));
+            }
+            let jobs = Arc::new((AtomicUsize::new(0), std::mem::take(batch)));
+            for (send, _) in &workers[..count] {
+                send.send(Arc::clone(&jobs)).map_err(|_| io::Error::other("archive writer stopped"))?;
+            }
+            // Drain every reply even on a failed write before the next entry or staging cleanup.
+            let mut status = Ok(());
+            for (_, result) in &workers[..count] {
+                status = status.and(result.recv().map_err(|_| io::Error::other("archive writer stopped"))?);
+            }
+            status
+        })
+    })
 }
 
+#[cfg(not(windows))]
 fn unpack_verified_targz<R: Read>(
     reader: R,
     expected_sha256: &[u8; 32],
     dest_root: &Path,
 ) -> io::Result<u64> {
-    let buffered = BufReader::with_capacity(WRITE_BUF_BYTES, reader);
-    let mut hashing = HashingReader::new(buffered);
-    let mut files_extracted: u64 = 0;
-    let writer_threads = extraction_writer_threads();
-    // Batches keep archive order between entry kinds: every queued file is on disk
-    // before a following directory, symlink or other non-file entry is unpacked.
-    let batch_limit = writer_threads * 16;
-    let mut batch: Vec<ExtractedFile> = Vec::new();
-    let mut batch_bytes = 0usize;
-    let flush_batch = |batch: &mut Vec<ExtractedFile>| -> io::Result<()> {
+    let writer_threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .clamp(1, MAX_EXTRACTION_WRITERS);
+    unpack_batches(reader, expected_sha256, dest_root, writer_threads, |batch| {
         if batch.is_empty() {
             return Ok(());
         }
@@ -431,7 +484,24 @@ fn unpack_verified_targz<R: Read>(
             Some(err) => Err(err),
             None => Ok(()),
         }
-    };
+    })
+}
+
+fn unpack_batches<R: Read>(
+    reader: R,
+    expected_sha256: &[u8; 32],
+    dest_root: &Path,
+    writer_threads: usize,
+    mut flush_batch: impl FnMut(&mut Vec<ExtractedFile>) -> io::Result<()>,
+) -> io::Result<u64> {
+    let buffered = BufReader::with_capacity(WRITE_BUF_BYTES, reader);
+    let mut hashing = HashingReader::new(buffered);
+    let mut files_extracted: u64 = 0;
+    // Batches keep archive order between entry kinds: every queued file is on disk
+    // before a following directory, symlink or other non-file entry is unpacked.
+    let batch_limit = writer_threads * 16;
+    let mut batch: Vec<ExtractedFile> = Vec::new();
+    let mut batch_bytes = 0usize;
     {
         let mut archive = Archive::new(GzDecoder::new(&mut hashing));
         // Extracted trees are content-addressed by SHA-256; archive mtimes are never read and
@@ -451,10 +521,12 @@ fn unpack_verified_targz<R: Read>(
                     return Err(io::Error::new(io::ErrorKind::InvalidData, "symlink without target"));
                 }
             }
-            if let Some(parent) = out_path.parent() {
-                if last_parent.as_deref() != Some(parent) {
-                    fs::create_dir_all(parent)?;
-                    last_parent = Some(parent.to_path_buf());
+            if !cfg!(windows) || !entry_type.is_file() {
+                if let Some(parent) = out_path.parent() {
+                    if last_parent.as_deref() != Some(parent) {
+                        fs::create_dir_all(parent)?;
+                        last_parent = Some(parent.to_path_buf());
+                    }
                 }
             }
             if entry_type.is_file() {
@@ -1128,6 +1200,28 @@ mod tests {
             assert_eq!(&fs::read(dest.join(name)).unwrap(), body, "{name}");
         }
         let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn windows_writers_stop_at_the_failed_batch_and_release_all_files() {
+        let count = WINDOWS_WRITERS * 16;
+        let names: Vec<_> = (0..3 * count).map(|i| format!("pkg/{i}")).collect();
+        let entries: Vec<_> = names.iter().map(|name| (name.as_str(), b"body".as_slice())).collect();
+        let (payload, digest) = make_targz_with_padding(&entries, b"");
+        let dest = temp_dir("windows-writers");
+        let failure = dest.join(&names[count]);
+        fs::create_dir_all(&failure).unwrap();
+        assert!(unpack_windows(Cursor::new(&payload), &digest, &dest).is_err());
+        assert!(dest.join(&names[count - 1]).is_file());
+        assert!(!dest.join(&names[count * 2]).exists());
+        fs::remove_dir_all(&dest).unwrap();
+        fs::create_dir(&dest).unwrap();
+        let written = unpack_windows(Cursor::new(&payload), &digest, &dest).unwrap();
+        assert_eq!(written, names.len() as u64);
+        for name in names {
+            assert_eq!(fs::read(dest.join(name)).unwrap(), b"body");
+        }
+        fs::remove_dir_all(dest).unwrap();
     }
 
     #[test]
