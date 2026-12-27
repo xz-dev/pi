@@ -1,10 +1,7 @@
 // Entry for the private Node distribution. The runtime and app remain usable without a cache.
 // Run only inside the owned process. The normal CLI shares this bootstrap module in the split bundle.
 import "./dist/cli-bootstrap.js";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
 import {
-	existsSync,
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
@@ -15,16 +12,14 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { enableCompileCache } from "node:module";
-import { delimiter, isAbsolute, join, resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import { constants, enableCompileCache, flushCompileCache, getCompileCacheDir } from "node:module";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { cachedDataVersionTag } from "node:v8";
 import { applyAgentDirArg } from "./dist/cli/agent-dir-arg.js";
 import { getAgentDir } from "./dist/config.js";
-import { isolatePrivateNode, privateNodeOptions, privateNodeRuntimeDirKey } from "./dist/core/private-node-env.js";
+import { isolatePrivateNode, privateNodeRuntimeDirKey } from "./dist/core/private-node-env.js";
 
 const app = resolve(import.meta.dirname, "../..");
-const cli = join(app, "dist/bundle/cli.js");
 const runtimeEnv = process.env[privateNodeRuntimeDirKey]?.trim();
 const privateRuntime = runtimeEnv && isAbsolute(runtimeEnv) ? resolve(runtimeEnv) : resolve(app, "../runtime");
 const privateBin = process.platform === "win32" ? privateRuntime : join(privateRuntime, "bin");
@@ -51,116 +46,98 @@ const interactive =
 	process.stderr.isTTY &&
 	process.stdin.isTTY &&
 	!args.some((arg) => ["--mode", "--print", "-p"].includes(arg) || arg.startsWith("--mode="));
-const agent = resolve(getAgentDir());
-const root = join(agent, "cache/node");
+const cache = join(resolve(getAgentDir()), "cache");
+const root = join(cache, "node");
 const lease = { realpath: false, stale: 10000, update: 3000 };
 const build = readFileSync(join(app, "build-id"), "utf8");
 const version = JSON.parse(readFileSync(join(app, "package.json"), "utf8")).version;
 const key = `${version}-${build}-${process.platform}-${process.arch}-${process.version}-${cachedDataVersionTag()}`;
 const target = join(root, key);
+const v8 = join(target, "v8");
+const pending = join(target, "pending");
+const ready = join(target, "ready");
 
-function ready(dir) {
-	try {
-		return (
-			lstatSync(dir).isDirectory() &&
-			lstatSync(join(dir, "v8")).isDirectory() &&
-			lstatSync(join(dir, "ready")).isFile() &&
-			readFileSync(join(dir, "ready"), "utf8") === key
-		);
-	} catch (error) {
-		if (error.code === "ENOENT") return false;
-		throw error;
+function matchesKey(path) {
+	return lstatSync(path, { throwIfNoEntry: false })?.isFile() && readFileSync(path, "utf8") === key;
+}
+
+function publishCache() {
+	if (!matchesKey(pending)) return;
+	const dir = getCompileCacheDir();
+	if (!dir || dirname(dir) !== v8 || !lstatSync(dir).isDirectory()) return;
+	// Node silently ignores write failures. Only publish after it has persisted a real entry.
+	flushCompileCache();
+	for (const file of readdirSync(dir, { withFileTypes: true })) {
+		if (!file.isFile()) continue;
+		const stat = lstatSync(join(dir, file.name), { throwIfNoEntry: false });
+		if (stat?.isFile() && stat.size > 0) {
+			renameSync(pending, ready);
+			return;
+		}
 	}
 }
 
-function progress(message, started) {
-	if (interactive) process.stderr.write(`\r\x1b[2KPi: ${message} (${((Date.now() - started) / 1000).toFixed(1)}s)`);
-}
-
-async function prepare() {
+async function attachCache() {
 	const { default: lockfile } = await import("proper-lockfile");
-	const start = Date.now();
-	mkdirSync(root, { recursive: true, mode: 0o700 });
-	let release;
-	let lost = false;
-	while (!ready(target)) {
-		try {
-			release = await lockfile.lock(target, {
-				...lease,
-				onCompromised: () => {
-					lost = true;
-				},
-			});
-			break;
-		} catch (error) {
-			if (error.code !== "ELOCKED") throw error;
-			progress("Waiting for another Pi instance to finish compilation", start);
-			await delay(250);
-		}
+	for (const dir of [cache, root]) {
+		mkdirSync(dir, { recursive: true, mode: 0o700 });
+		if (!lstatSync(dir).isDirectory()) return;
 	}
-	if (!release) return;
-	let staging;
-	let timer;
+	const pid = join(target, `pid-${process.pid}`);
+	let lost = false;
+	const release = await lockfile.lock(target, {
+		...lease,
+		retries: { retries: 5, minTimeout: 10, maxTimeout: 80 },
+		onCompromised: () => {
+			lost = true;
+		},
+	});
+	let filling = false;
 	try {
-		if (ready(target) || hasLivePin(target)) return;
-		staging = mkdtempSync(join(root, `.prepare-${key}-`));
-		const message = existsSync(target) ? "Rebuilding runtime cache" : "Preparing V8 compile cache";
-		progress(message, start);
-		timer = setInterval(() => progress(message, start), 200);
-		// Train only Pi's core, never the caller's project, models, startup hooks or extensions.
-		const home = join(staging, "home");
-		mkdirSync(home);
-		const child = spawn(
-			process.execPath,
-			[
-				cli,
-				"--mode",
-				"rpc",
-				"--no-session",
-				"-ne",
-				"--no-skills",
-				"--no-prompt-templates",
-				"--no-themes",
-				"--no-context-files",
-			],
-			{
-				cwd: home,
-				stdio: "ignore",
-				timeout: 30000,
-				env: {
-					HOME: home,
-					...(process.platform === "win32"
-						? {
-								USERPROFILE: home,
-								SYSTEMROOT: process.env.SYSTEMROOT ?? "C:\\Windows",
-								WINDIR: process.env.WINDIR ?? "C:\\Windows",
-								COMSPEC: process.env.COMSPEC ?? "C:\\Windows\\System32\\cmd.exe",
-							}
-						: { PATH: "/usr/bin:/bin" }),
-					PI_CODING_AGENT_DIR: join(home, "agent"),
-					PI_SKIP_VERSION_CHECK: "1",
-					PI_OFFLINE: "1",
-					NODE_OPTIONS: privateNodeOptions,
-					NODE_COMPILE_CACHE: join(staging, "v8"),
-				},
-			},
-		);
-		const [code] = await once(child, "close");
-		if (code !== 0 || !existsSync(join(staging, "v8"))) throw new Error(`Core compilation failed (${code})`);
-		if (lost || ready(target) || hasLivePin(target)) return;
-		rmSync(home, { recursive: true, force: true });
-		writeFileSync(join(staging, "ready"), key);
-		if (existsSync(target)) {
-			const invalid = join(staging, "invalid");
-			renameSync(target, invalid);
-			rmSync(invalid, { recursive: true, force: true });
+		const current = lstatSync(target, { throwIfNoEntry: false });
+		if (lost || (current && !current.isDirectory())) return;
+		const usable = current && lstatSync(v8, { throwIfNoEntry: false })?.isDirectory();
+		filling = !usable || !matchesKey(ready);
+		if (filling && !(usable && matchesKey(pending))) {
+			if (hasLivePin(target)) return;
+			const staging = mkdtempSync(join(root, `.prepare-${key}-`));
+			try {
+				mkdirSync(join(staging, "v8"), { mode: 0o700 });
+				writeFileSync(join(staging, "pending"), key);
+				if (current) {
+					const invalid = join(staging, "invalid");
+					renameSync(target, invalid);
+					rmSync(invalid, { recursive: true, force: true });
+				}
+				renameSync(staging, target);
+			} finally {
+				rmSync(staging, { recursive: true, force: true });
+			}
 		}
-		renameSync(staging, target);
-		staging = undefined;
+		// Publish the pin under the cleanup lease, then release the lease before loading user code.
+		writeFileSync(pid, "", { flag: "wx", mode: 0o600 });
+		process.once("exit", (code) => {
+			try {
+				if (code === 0 && filling && !lost) publishCache();
+			} catch {
+				// Another exit can win the rename. An unwritable cache must not break shutdown.
+			}
+			try {
+				rmSync(pid, { force: true });
+			} catch {
+				// Cleanup ignores dead PIDs if the directory became read-only.
+			}
+		});
 	} finally {
-		clearInterval(timer);
-		if (staging) rmSync(staging, { recursive: true, force: true });
 		if (!lost) await release();
+	}
+	if (lost) return;
+	// Node 22 takes a directory string. Newer runtimes can override ambient read-only mode locally.
+	const result = enableCompileCache(process.versions.node.startsWith("22.") ? v8 : { directory: v8, readOnly: false });
+	const { ENABLED, ALREADY_ENABLED } = constants.compileCacheStatus;
+	if ((result.status !== ENABLED && result.status !== ALREADY_ENABLED) || result.directory !== v8) {
+		filling = false;
+		throw new Error(result.message ?? "Compile cache unavailable");
 	}
 }
 
@@ -186,6 +163,10 @@ async function cleanCaches() {
 	const { default: lockfile } = await import("proper-lockfile");
 	let removed = 0;
 	let busy = false;
+	if (!lstatSync(cache, { throwIfNoEntry: false })?.isDirectory()) {
+		console.log("Removed 0 Node cache(s)");
+		return;
+	}
 	const stagesByKey = new Map();
 	for (const { name } of directories(root)) {
 		const staging = /^\.prepare-(.+)-[a-zA-Z0-9]{6}$/.exec(name);
@@ -209,7 +190,10 @@ async function cleanCaches() {
 				busy = true;
 				continue;
 			}
-			if (lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() && existsSync(join(dir, "ready"))) {
+			if (
+				lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() &&
+				["ready", "pending"].some((name) => lstatSync(join(dir, name), { throwIfNoEntry: false })?.isFile())
+			) {
 				rmSync(dir, { recursive: true, force: true });
 				removed++;
 			}
@@ -226,7 +210,7 @@ async function cleanCaches() {
 	}
 	// Several Pi builds can share the same Node and jiti transforms.
 	if (!busy) {
-		const extensions = join(agent, "cache/extensions");
+		const extensions = join(cache, "extensions");
 		for (const { name } of directories(extensions)) {
 			if (!/^node-\d+\.\d+\.\d+$/.test(name)) continue;
 			const dir = join(extensions, name);
@@ -245,21 +229,7 @@ if (clean) {
 	if (args.length === 2) await cleanCaches();
 } else if (profile.kind === "ok" && !args.some((arg) => ["--help", "-h", "--version", "-v"].includes(arg))) {
 	try {
-		let usable = ready(target);
-		if (!usable) {
-			try {
-				await prepare();
-				usable = ready(target);
-			} finally {
-				if (interactive) process.stderr.write("\r\x1b[2K");
-			}
-		}
-		if (usable) {
-			const pid = join(target, `pid-${process.pid}`);
-			writeFileSync(pid, "", { flag: "wx", mode: 0o600 });
-			process.once("exit", () => rmSync(pid, { force: true }));
-			enableCompileCache(join(target, "v8"));
-		}
+		await attachCache();
 	} catch (error) {
 		if (interactive) console.error(`Pi: continuing without prewarm: ${error.message}`);
 	}
