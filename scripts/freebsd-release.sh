@@ -16,8 +16,10 @@ export PI_XZ_E2E_TIMEOUT_MS=$(node --input-type=module -e 'import { EMULATED_SMO
 bun_asset=bun-${target/arm64/aarch64}
 work=$(mktemp -d /tmp/pi-freebsd-release.XXXXXX)
 xvfb_pid=""
+pty_home=""
 cleanup() {
 	if [[ -n "$xvfb_pid" ]]; then kill "$xvfb_pid" 2>/dev/null || true; wait "$xvfb_pid" 2>/dev/null || true; fi
+	if [[ -n "$pty_home" ]]; then rm -rf "$pty_home"; fi
 	rm -rf "$work"
 }
 trap cleanup EXIT
@@ -85,8 +87,13 @@ version=$(node -p 'require(process.argv[1]).distributionVersion' "$work/candidat
 # DISPLAY is deliberately absent for the basic TUI, then set for clipboard reads.
 # Only the emulated guest risks spending the last 22.5s of its cold PTY budget waiting to send keys.
 pty_args=()
-if [[ $target == freebsd-arm64 ]]; then pty_args+=(--wait-for-frame); fi
-env -u DISPLAY -u WAYLAND_DISPLAY PI_OFFLINE=1 PI_CODING_AGENT_DIR="$work/agent" TERM=xterm-256color PI_XZ_TUI_TIMEOUT_MS="$interactive_ms" bun scripts/smoke-bun-tui.mjs "$work/candidate/pi-$target" "${pty_args[@]}"
+if [[ $target == freebsd-arm64 ]]; then
+	pty_args+=(--wait-for-frame)
+	pty_home=$(mktemp -d "$HOME/pi-cold-pty.XXXXXX")
+	# The launcher prefers XDG_DATA_HOME over both this HOME and the later cold-version smoke's HOME.
+	unset XDG_DATA_HOME
+fi
+env -u DISPLAY -u WAYLAND_DISPLAY HOME="${pty_home:-$HOME}" PI_OFFLINE=1 PI_CODING_AGENT_DIR="$work/agent" TERM=xterm-256color PI_XZ_TUI_TIMEOUT_MS="$interactive_ms" bun scripts/smoke-bun-tui.mjs "$work/candidate/pi-$target" "${pty_args[@]}"
 Xvfb :99 -screen 0 1024x768x24 -nolisten tcp -ac >"$work/xvfb.log" 2>&1 &
 xvfb_pid=$!
 for _ in {1..300}; do
