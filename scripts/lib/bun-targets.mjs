@@ -46,10 +46,6 @@ export const SMOKE_LIMITS = Object.freeze({
 	// Raw single-executable release asset (~115 MiB today, runtime + embedded resources).
 	assetBytes: 160 * 1024 * 1024,
 	coldVersionMs: 5000,
-	// Windows cold start includes first-run extraction. Publish 52036274233 measured
-	// 23056-28292 ms after the Node SDK payload reached 19881 files. 45000 ms leaves
-	// headroom for that extraction. Linux cold start on the same payload stayed under 2 s.
-	windowsColdVersionMs: 45000,
 	versionMs: 2500,
 	helpMs: 3000,
 	listModelsMs: 5000,
@@ -62,10 +58,8 @@ export const SMOKE_LIMITS = Object.freeze({
 export const EMULATED_SMOKE_SLOWDOWN = 15;
 /** Timing budgets scale for emulated acceptance; size budgets never do. */
 export function smokeLimits(id) {
-	const target = bunTarget(id);
-	const limits = target.os === "windows" ? Object.freeze({ ...SMOKE_LIMITS, coldVersionMs: SMOKE_LIMITS.windowsColdVersionMs }) : SMOKE_LIMITS;
-	if (!target.emulated) return limits;
-	return Object.freeze(Object.fromEntries(Object.entries(limits).map(([key, value]) => [key, key.endsWith("Ms") ? value * EMULATED_SMOKE_SLOWDOWN : value])));
+	if (!bunTarget(id).emulated) return SMOKE_LIMITS;
+	return Object.freeze(Object.fromEntries(Object.entries(SMOKE_LIMITS).map(([key, value]) => [key, key.endsWith("Ms") ? value * EMULATED_SMOKE_SLOWDOWN : value])));
 }
 
 const GITHUB_RUNNER_PLATFORMS = Object.freeze({
