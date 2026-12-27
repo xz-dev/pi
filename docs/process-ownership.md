@@ -17,7 +17,7 @@ Each command has its own owner. Stopping one task never stops another task or an
 
 ## How it works
 
-Pi builds [procward](https://github.com/xz-dev/procward) from the vendored source in `vendor/procward`, pinned to a released and authenticated tag, and embeds the helper in each Release executable.
+Pi builds [procward 0.6.1](https://github.com/xz-dev/procward/tree/5367d0bcaae9186fdf9cad97a78390424a36ab4f) from the pinned source in `vendor/procward` and embeds the helper in each Release executable. Routine notices are off by default. Pi leaves cleanup warnings enabled and uses the control channel, not stderr, to confirm cleanup.
 
 On Linux (`linux-*-gnu`, `linux-*-musl`) and Android (`android-arm64`, `android-arm`, `android-x64`, `android-x86`) targets, packaging builds a static musl helper from `vendor/procward` using `rust-lld` and `-C target-feature=+crt-static` (verified to have no `PT_INTERP`) so it runs identically on glibc, musl (e.g. Alpine), `adb shell`, Termux, and native Android apps without a dynamic loader. When a kernel omits `CONFIG_PROC_CHILDREN`, `procward` inventories child processes by scanning `/proc`. On Linux and Android, bootstrap startup also reads an already-queued `READY` record directly from the non-blocking lifecycle pipe without waiting for observer worker startup.
 

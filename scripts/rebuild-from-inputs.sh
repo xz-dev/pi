@@ -224,6 +224,7 @@ PATCH_ORDER=(
 	tui-prompt-feedback
 	process-ownership
 	host-tool-ownership
+	procward-vendor
 	extension-node-toolchain
 	bun-native-sdk-import
 	distribution-retry-defaults
@@ -258,6 +259,7 @@ CHAIN_EDGES=(
 	single-executable:sigstore-pins
 	single-executable:process-ownership
 	process-ownership:host-tool-ownership
+	host-tool-ownership:procward-vendor
 	agent-run-failure-seam:managed-tool-executions
 	managed-tool-executions:esc-abort
 	esc-abort:manual-retry
