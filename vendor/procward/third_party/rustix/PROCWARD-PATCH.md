@@ -28,6 +28,7 @@ signalling and got ESRCH; the correction uses the same whole-domain API form as
 production after proving gated membership, retaining all success assertions.
 
 Cargo's path patch uses the same narrow target feature sets as before vendoring.
-`UPSTREAM.md` prepares an unfiled report and one-file diff. Do not file it without
-parent/user authorization. Remove this vendor/path override when upstream ships
-a fix; retain the regression and rerun all ten rows with refreshed lock/notices.
+`UPSTREAM.md` holds the report, filed upstream as rustix issue #1763 with fix
+PR #1764 on 2026-12-04 with user authorization. Remove this vendor/path override
+when upstream ships a fix; retain the regression and rerun all ten rows with
+refreshed lock/notices.

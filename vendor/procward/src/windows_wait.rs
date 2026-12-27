@@ -71,10 +71,8 @@ impl DescendantWaits {
     }
 
     pub(super) fn debug_report(&self) {
-        if (self.skipped != 0 || self.incomplete)
-            && std::env::var_os("PROCWARD_DEBUG").as_deref() == Some(std::ffi::OsStr::new("1"))
-        {
-            crate::diagnostic(format!(
+        if self.skipped != 0 || self.incomplete {
+            crate::Diagnostic::Notice.emit(|| format!(
                 "info: Windows descendant exit confirmation unavailable for some Job members ({} could not be opened, incomplete inventory: {}); using Job cleanup",
                 self.skipped, self.incomplete,
             ));
