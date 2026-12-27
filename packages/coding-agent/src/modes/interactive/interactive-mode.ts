@@ -514,6 +514,8 @@ const RADIUS_INTRO_ENABLED = false;
 
 const AUTH_TYPE_ORDER = { oauth: 0, api_key: 1 } satisfies Record<AuthSelectorProvider["authType"], number>;
 
+const CONTEXT_WINDOW_OPTIONS = ["128k", "272k", "500k", "872k", "1M", "reset"] as const;
+
 function createFuzzyAutocompleteItems<T>(
 	items: T[],
 	prefix: string,
@@ -1004,6 +1006,17 @@ export class InteractiveMode {
 					}),
 					getModelSearchPenalty,
 				);
+			};
+		}
+
+		const contextWindowCommand = slashCommands.find((command) => command.name === "context-window");
+		if (contextWindowCommand) {
+			contextWindowCommand.getArgumentCompletions = (prefix) => {
+				const argument = prefix.trim().toLowerCase();
+				// Suggest only longer matches so Enter submits a complete argument.
+				return CONTEXT_WINDOW_OPTIONS.filter(
+					(value) => value.length > argument.length && value.toLowerCase().startsWith(argument),
+				).map((value) => ({ value, label: value }));
 			};
 		}
 
@@ -6207,7 +6220,7 @@ export class InteractiveMode {
 			if (argument) {
 				const match = /^(\d+)([km]?)$/i.exec(argument);
 				if (argument !== "reset" && !match) {
-					this.showError("Usage: /context-window [tokens|128k|1m|reset]");
+					this.showError(`Usage: /context-window [tokens|${CONTEXT_WINDOW_OPTIONS.join("|")}]`);
 					return;
 				}
 				const suffix = match?.[2]?.toLowerCase();
