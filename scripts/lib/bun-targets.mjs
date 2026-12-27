@@ -59,7 +59,11 @@ export const EMULATED_SMOKE_SLOWDOWN = 15;
 /** Timing budgets scale for emulated acceptance; size budgets never do. */
 export function smokeLimits(id) {
 	if (!bunTarget(id).emulated) return SMOKE_LIMITS;
-	return Object.freeze(Object.fromEntries(Object.entries(SMOKE_LIMITS).map(([key, value]) => [key, key.endsWith("Ms") ? value * EMULATED_SMOKE_SLOWDOWN : value])));
+	const scaled = Object.fromEntries(Object.entries(SMOKE_LIMITS).map(([key, value]) => [key, key.endsWith("Ms") ? value * EMULATED_SMOKE_SLOWDOWN : value]));
+	// Publish 52100119405: emulated cold-version took 82934 ms. App extraction of
+	// 19879 SDK files took 71556 ms, past the 15x cold-version budget of 75000 ms.
+	scaled.coldVersionMs = 120000;
+	return Object.freeze(scaled);
 }
 
 const GITHUB_RUNNER_PLATFORMS = Object.freeze({
