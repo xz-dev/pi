@@ -100,6 +100,27 @@ test("real test, assertion and compile failures veto a retry even when a network
 	}
 });
 
+test("release performance failures veto recovered network errors in the same step", () => {
+	// Publish 550: the FreeBSD guest recovered a download before the independent cold-version gate failed.
+	const annotations = ["ssh exited with code 1"];
+	const guest = (line) => classify("failure", { annotations, log: [
+		"##[group]Build and accept FreeBSD",
+		"Download of corepack failed (ETIMEDOUT); retry 1/4 in 2000 ms",
+		`2026-12-27T02:40:09.9520628Z ${line}`,
+		"##[error]ssh exited with code 1",
+	].join("\n") });
+	for (const line of [
+		"Error: cold-version 83587ms exceeds 75000ms",
+		"##[error]Error: list-models 1234ms exceeds 999ms",
+		"Error: linux-arm64-gnu interactiveMs 7123 exceeds authoritative limit 7000",
+	]) {
+		const result = guest(line);
+		assert.equal(result.kind, "real", line);
+		assert.equal(result.retry, false);
+	}
+	assert.equal(guest("Error: failed to download archive").kind, "network");
+});
+
 test("failures without any infrastructure signature are not retried", () => {
 	assert.equal(classify("failure", { log: fixture("unable-to-resolve-action.txt") }).retry, false, "a bad action ref is a workflow bug");
 	assert.equal(classify("failure", { log: errorLog("Verify extension node fallback without a system node") }).retry, false);
