@@ -16,9 +16,22 @@ function ownerDriver(root, cleanup) {
 	const driver = join(root, "owner-driver.mjs");
 	writeFileSync(driver, `import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
+import { ownerProcessAlive } from ${JSON.stringify(new URL("./smoke-owner-lifecycle.mjs", import.meta.url).href)};
 const exit = process.exit.bind(process);
-const cleanup = () => { try { process.kill(Number(readFileSync(process.env.PI_OWNER_PID_FILE, "utf8")), "SIGKILL"); } catch {} };
-${cleanup ? 'process.exit = (code) => { cleanup(); exit(code); }; process.on("SIGTERM", () => { cleanup(); exit(143); });' : ""}
+// SIGKILL requests termination. The positive stub must finish cleanup before the single post-exit check.
+async function cleanupAndExit(code) {
+	const pid = Number(readFileSync(process.env.PI_OWNER_PID_FILE, "utf8"));
+	if (!ownerProcessAlive(pid)) throw new Error("owner fixture leaf disappeared before cleanup");
+	process.kill(pid, "SIGKILL");
+	const deadline = performance.now() + 1000;
+	while (ownerProcessAlive(pid)) {
+		if (performance.now() >= deadline) throw new Error("owner fixture leaf did not stop");
+		await delay(1);
+	}
+	exit(code);
+}
+${cleanup ? 'process.exit = cleanupAndExit; process.once("SIGTERM", () => cleanupAndExit(143));' : ""}
 // A stub executable has no embedded package; give the real fixture a fixed identity.
 await (await import(pathToFileURL(process.argv.at(-1)).href)).default(undefined, { inspect: () => ({ owner: "stub", ownerSha256: "0".repeat(64), artifactVersion: "0.0.0", artifactTarget: "${target}" }) });
 `);
