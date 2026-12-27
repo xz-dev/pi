@@ -21,6 +21,34 @@ const startupBenchmark = ["1", "true", "yes"].includes((process.env.PI_STARTUP_B
 const pasteProbe = ["1", "true", "yes"].includes((process.env.PI_XZ_TUI_PASTE_PROBE ?? "").toLowerCase());
 const waitForFrame = process.argv[3] === "--wait-for-frame" && !pasteProbe && !startupBenchmark;
 let firstFrameMs = null;
+let childExitMs = null;
+let terminalExitMs = null;
+const launcher = {};
+let timingLine = "";
+
+// The PTY mixes launcher stderr and arbitrary UI output. Keep only the first complete
+// numeric record for each phase, never the raw stream or a suffix of an oversized line.
+function captureLauncherTiming(chunk) {
+	for (const part of chunk.split(/([\r\n])/)) {
+		if (part !== "\r" && part !== "\n") {
+			if (timingLine.length <= 160) timingLine += part.slice(0, 161 - timingLine.length);
+			continue;
+		}
+		const line = timingLine;
+		timingLine = "";
+		if (line.length > 160) continue;
+		const handoff = /^pi-launcher-timing: spawn_handoff=(\d+\.\d)ms$/.exec(line);
+		if (handoff) {
+			launcher.handoffMs = Number(handoff[1]);
+			return;
+		}
+		const match = /^pi-launcher-timing: (app|runtime)_extract=(\d+\.\d)ms \(t=(\d+\.\d)ms\) cached=(true|false bytes=(\d+) files=(\d+))$/.exec(line);
+		if (!match) continue;
+		const [, phase, ms, endMs, state, bytes, files] = match;
+		launcher[phase] ??= { ms: Number(ms), endMs: Number(endMs), cached: state === "true",
+			...(bytes ? { bytes: Number(bytes), files: Number(files) } : {}) };
+	}
+}
 let frameTail = "";
 let frameOpen = false;
 let painted = false;
@@ -118,14 +146,16 @@ function lastInputEvent(key) {
 
 const child = Bun.spawn([executable], {
 	cwd: dirname(executable),
-	env: process.env,
+	env: waitForFrame ? { ...process.env, PI_LAUNCHER_TIMING: "1" } : process.env,
 	terminal: {
 		cols: 120,
 		rows: 40,
 		data(terminal, data) {
 			outputBytes += data.byteLength;
 			const decodedChunk = decoder.decode(data, { stream: true });
-			diagnosticTail = (diagnosticTail + decodedChunk).slice(-diagnosticTailLength);
+			if (waitForFrame) {
+				if (!observedOutput && launcher.handoffMs === undefined) captureLauncherTiming(decodedChunk);
+			} else diagnosticTail = (diagnosticTail + decodedChunk).slice(-diagnosticTailLength);
 			if (startupBenchmark && !benchmarkCompleted) {
 				const decoded = markerTail + decodedChunk;
 				benchmarkCompleted = decoded.includes(startupBenchmarkCompleteMarker);
@@ -159,11 +189,13 @@ const child = Bun.spawn([executable], {
 			}
 		},
 		exit(_terminal, exitCode) {
+			if (waitForFrame) terminalExitMs = elapsed();
 			terminalClosure.resolve(exitCode);
 		},
 	},
 });
 
+if (waitForFrame) child.exited.then(() => { childExitMs = elapsed(); });
 const timedOut = Promise.withResolvers();
 timeoutTimer = setTimeout(
 	() =>
@@ -220,6 +252,9 @@ try {
 	console.error(message);
 	process.exitCode = 1;
 } finally {
+	if (waitForFrame) {
+		console.error("cold-pty-timing: " + JSON.stringify({ launcher, firstFrameMs, ...inputEvents, childExitMs, terminalExitMs, elapsedMs: elapsed() }));
+	}
 	clearInterval(pasteTimer);
 	clearTimeout(interruptTimer);
 	clearTimeout(exitTimer);

@@ -79,7 +79,9 @@ test("native TUI smoke scopes the Windows benchmark lifecycle to the TUI child",
 
 test("only the emulated FreeBSD no-display probe waits for a painted frame", () => {
 	const script = readFileSync(join(import.meta.dirname, "freebsd-release.sh"), "utf8");
-	assert.match(script, /if \[\[ \$target == freebsd-arm64 \]\]; then pty_args\+=\(--wait-for-frame\); fi\nenv -u DISPLAY -u WAYLAND_DISPLAY .*PI_XZ_TUI_TIMEOUT_MS="\$interactive_ms" bun scripts\/smoke-bun-tui\.mjs .*"\$\{pty_args\[@\]\}"/);
+	assert.match(script, /if \[\[ \$target == freebsd-arm64 \]\]; then\s+pty_args\+=\(--wait-for-frame\)\s+pty_home=\$\(mktemp -d "\$HOME\/[^"\n]+"\)/);
+	assert.match(script, /unset XDG_DATA_HOME\s+fi\nenv -u DISPLAY -u WAYLAND_DISPLAY HOME="\$\{pty_home:-\$HOME\}" .*PI_XZ_TUI_TIMEOUT_MS="\$interactive_ms" bun scripts\/smoke-bun-tui\.mjs .*"\$\{pty_args\[@\]\}"/);
+	assert.doesNotMatch(script, /PI_LAUNCHER_TIMING/);
 	assert.doesNotMatch(smokeScript, /--wait-for-frame/);
 	assert.equal(smokeLimits("freebsd-arm64").interactiveMs, 105000);
 });
@@ -93,6 +95,11 @@ import os, select, time, tty
 tty.setraw(0)
 def quiet(seconds):
     if select.select([0], [], [], seconds)[0]: raise SystemExit(2)
+if os.getenv('PI_LAUNCHER_TIMING') != '1': raise SystemExit(4)
+os.write(1, b"pi-launcher-timing: app_extr")
+quiet(0.05)
+os.write(1, b"act=7123.4ms (t=7133.5ms) cached=false bytes=1024 files=20000\r\npi-launcher-timing: runtime_extract=12.0ms (t=14.0ms) cached=false bytes=72 files=3\n")
+os.write(1, b"pi-launcher-timing: spawn_handoff=7140.2ms\n" + b"X" * 1024)
 os.write(1, b"\r\x1b[2KPi: Preparing V8 compile cache (1.0s)\r\x1b[2Knotice\r\n\x1b[?2004h\x1b[?2026h\x1b[?25l\x1b[?2026l")
 quiet(1.1)
 os.write(1, b"\x1b[?202")
@@ -110,6 +117,12 @@ for key, delay in [(b"\x03", 0.9), (b"\x04", 0.4)]:
 		encoding: "utf8", timeout: 10000, env: { ...process.env, PI_XZ_TUI_TIMEOUT_MS: "105000" },
 	});
 	assert.equal(result.status, 0, result.stderr);
+	const timing = JSON.parse(result.stderr.split("cold-pty-timing: ")[1]);
+	assert.deepEqual(timing.launcher.app, { ms: 7123.4, endMs: 7133.5, cached: false, bytes: 1024, files: 20000 });
+	assert.equal(timing.launcher.runtime.files, 3);
+	assert.equal(timing.launcher.handoffMs, 7140.2);
+	assert.ok(timing.firstFrameMs > 0 && timing.interruptMs > timing.firstFrameMs && timing.exitMs > timing.interruptMs);
+	assert.ok(timing.childExitMs >= timing.exitMs && timing.terminalExitMs >= timing.exitMs);
 	const evidence = JSON.parse(result.stdout);
 	assert.equal(evidence.input, "ctrl-c,ctrl-d");
 	assert.equal(evidence.cleanExit, true);
@@ -123,7 +136,10 @@ test("emulated cold PTY rejects an incomplete frame within the original deadline
 	writeFileSync(executable, String.raw`#!/usr/bin/env python3
 import os, tty
 tty.setraw(0)
-os.write(1, b"notice\r\n\x1b[?2026h\x1b[1;1H\x1b[2Keditor")
+os.write(1, b"pi-launcher-timing: app_extract=0.0ms (t=1.0ms) cached=true\r\n")
+os.write(1, b"X" * 4096 + b"pi-launcher-timing: spawn_handoff=0.1ms\n")
+os.write(1, b"pi-launcher-timing: spawn_handoff=2.1ms PRIVATE\npi-launcher-timing: PRIVATE=12.0ms\n")
+os.write(1, b"PRIVATE\r\n\x1b[?2026h\x1b[1;1H\x1b[2Keditor")
 os.read(0, 1)
 `, { mode: 0o755 });
 	const result = spawnSync("bun", [join(import.meta.dirname, "smoke-bun-tui.mjs"), executable, "--wait-for-frame"], {
@@ -131,6 +147,22 @@ os.read(0, 1)
 	});
 	assert.equal(result.status, 1);
 	assert.match(result.stderr, /TUI PTY timeout: .*firstFrameMs=null .*exitSent=false .*"interruptMs":null,"exitMs":null/);
+	assert.doesNotMatch(result.stderr, /PRIVATE|2\.1ms/);
+	const timing = JSON.parse(result.stderr.split("cold-pty-timing: ")[1]);
+	assert.deepEqual(timing.launcher, { app: { ms: 0, endMs: 1, cached: true } });
+	assert.equal(timing.childExitMs, null);
+});
+
+test("cold PTY reports only allowed timing fields on early failure", { skip: !bunAvailable }, (t) => {
+	const root = mkdtempSync(join(tmpdir(), "pi-tui-early-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const executable = join(root, "pi");
+	writeFileSync(executable, "#!/bin/sh\necho 'pi-launcher-timing: spawn_handoff=22.3ms'\necho PRIVATE\nexit 19\n", { mode: 0o755 });
+	const result = spawnSync("bun", [join(import.meta.dirname, "smoke-bun-tui.mjs"), executable, "--wait-for-frame"], { encoding: "utf8" });
+	assert.equal(result.status, 1);
+	assert.match(result.stderr, /exit=19/);
+	assert.doesNotMatch(result.stderr, /PRIVATE/);
+	assert.equal(JSON.parse(result.stderr.split("cold-pty-timing: ")[1]).launcher.handoffMs, 22.3);
 });
 
 test("Unix TUI harness allows startup initialization to settle before sending exit", { skip: !bunAvailable && "Bun is not installed" }, () => {
