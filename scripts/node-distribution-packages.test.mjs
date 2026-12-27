@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { assertDistributionResolution, writeNodeDistributionPackages } from "./lib/node-distribution-packages.mjs";
+import { assertDistributionResolution, packWindowsApp, writeNodeDistributionPackages } from "./lib/node-distribution-packages.mjs";
 
 const repoRoot = join(import.meta.dirname, "..");
 
@@ -29,6 +29,28 @@ function stageApp() {
 	writeNodeDistributionPackages(repoRoot, appDir);
 	return { root, appDir };
 }
+
+test("Windows app archive puts all directories before files without changing the SDK", (t) => {
+	const root = mkdtempSync(join(tmpdir(), "pi-app-archive-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const app = join(root, "app");
+	const tar = process.platform === "win32" ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar";
+	const archive = join(root, "app.tar.gz");
+	const names = ["-dash", ".pi/file with spaces", "node_modules/pkg/bin/tool.exe", "node_modules/pkg/index.d.mts"];
+	for (const name of names) {
+		mkdirSync(join(app, name, ".."), { recursive: true });
+		writeFileSync(join(app, name), name);
+	}
+	mkdirSync(join(app, "empty"));
+	packWindowsApp(app, archive, tar);
+	const entries = execFileSync(tar, ["-tzf", archive], { encoding: "utf8" }).trim().split(/\r?\n/);
+	assert.deepEqual(entries.slice(0, 5).sort(), [".pi/", "empty/", "node_modules/", "node_modules/pkg/", "node_modules/pkg/bin/"]);
+	assert.deepEqual(entries.slice(5).sort(), names);
+	const unpacked = join(root, "unpacked");
+	mkdirSync(unpacked);
+	execFileSync(tar, ["-xzf", archive, "-C", unpacked]);
+	for (const name of names) assert.equal(readFileSync(join(unpacked, name), "utf8"), name);
+});
 
 test("packaged host SDK modules support ESM named imports and CommonJS require", () => {
 	const { root, appDir } = stageApp();
