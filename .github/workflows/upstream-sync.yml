@@ -130,6 +130,7 @@ jobs:
             +refs/heads/patch/tui-prompt-feedback:refs/remotes/origin/patch/tui-prompt-feedback \
             +refs/heads/patch/process-ownership:refs/remotes/origin/patch/process-ownership \
             +refs/heads/patch/host-tool-ownership:refs/remotes/origin/patch/host-tool-ownership \
+            +refs/heads/patch/procward-vendor:refs/remotes/origin/patch/procward-vendor \
             +refs/heads/patch/extension-node-toolchain:refs/remotes/origin/patch/extension-node-toolchain \
             +refs/heads/patch/bun-native-sdk-import:refs/remotes/origin/patch/bun-native-sdk-import \
             +refs/heads/patch/distribution-retry-defaults:refs/remotes/origin/patch/distribution-retry-defaults \
@@ -227,6 +228,7 @@ jobs:
             tui-prompt-feedback \
             process-ownership \
             host-tool-ownership \
+            procward-vendor \
             extension-node-toolchain \
             bun-native-sdk-import \
             distribution-retry-defaults \
