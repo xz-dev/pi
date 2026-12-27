@@ -238,6 +238,35 @@ function copyPackageTree(source, dest) {
 	}
 }
 
+// The launcher drains its writer batch at every directory. Keep the complete Windows
+// app tree but put directory entries first so small packages share a single batch.
+export function packWindowsApp(appDir, archive, tar) {
+	const directories = [];
+	const files = [];
+	function visit(prefix) {
+		for (const entry of readdirSync(join(appDir, prefix), { withFileTypes: true })) {
+			const name = prefix + entry.name;
+			if (entry.isDirectory()) {
+				directories.push(name);
+				visit(`${name}/`);
+			} else if (entry.isFile()) {
+				files.push(name);
+			} else {
+				throw new Error(`Expected an independent Windows app file or directory: ${name}`);
+			}
+		}
+	}
+	visit("");
+	if (files.length === 0) throw new Error(`Cannot pack empty Windows app: ${appDir}`);
+	// A NUL-delimited stdin list avoids the Windows command line limit and option parsing.
+	execFileSync(tar, ["-czf", archive, "--no-recursion", "--null", "-T", "-"], {
+		cwd: appDir,
+		input: `${directories.concat(files).join("\0")}\0`,
+		stdio: ["pipe", "inherit", "inherit"],
+	});
+	return readFileSync(archive);
+}
+
 /** Fail packaging when a required host specifier does not resolve inside the distribution. */
 export function assertDistributionResolution(appDir) {
 	const appRoot = realpathSync(appDir);
