@@ -60,16 +60,22 @@ it("restores source, mixed and completed backups only with their exact file keys
 			const secrets = await server.host.get(Secrets, {}, context);
 			const migration = await server.host.get(VaultMigration, {}, context);
 			const original = { thing, token: await secrets.put({ thing, value: VALUE }, context) };
-			const snapshot = (device: string) =>
-				remote.putBatch(
-					`server-${device}`,
-					0,
-					store.lastSeq,
-					device,
-					encodeSnapshot(store.export(context)),
-					context,
-					{ archive: true },
-				);
+			const snapshot = async (device: string) => {
+				// The first read holds the commit queue. A head sampled earlier can lag behind the archive.
+				const parts = store.export(context);
+				for await (const manifest of parts) {
+					assert.equal(manifest.kind, "manifest");
+					const body = encodeSnapshot(
+						(async function* () {
+							yield manifest;
+							yield* parts;
+						})(),
+					);
+					await remote.putBatch(`server-${device}`, 0, manifest.lastSeq, device, body, context, { archive: true });
+					return;
+				}
+				assert.fail("A store export must start with a manifest");
+			};
 			const before = await migration.status({}, context);
 			assert.equal(before.activeMigration, null);
 			await snapshot("before");
