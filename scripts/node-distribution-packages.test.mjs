@@ -36,7 +36,9 @@ test("packaged host SDK modules support ESM named imports and CommonJS require",
 		assert.equal(existsSync(join(appDir, "node_modules/@earendil-works/pi-tui/index.cjs")), false);
 		assert.equal(existsSync(join(appDir, "node_modules/@earendil-works/pi-tui/dist/index.js")), true);
 		assert.equal(existsSync(join(appDir, "node_modules/typebox/build/index.mjs")), true);
-		assert.equal(existsSync(join(appDir, "node_modules/typebox/build/index.d.mts")), false);
+		for (const file of ["typebox/build/index.d.mts", "marked/lib/marked.esm.js.map", "esbuild/LICENSE.md", "tslib/LICENSE.txt"]) {
+			assert.deepEqual(readFileSync(join(appDir, "node_modules", file)), readFileSync(join(repoRoot, "node_modules", file)), file);
+		}
 		writeFileSync(
 			join(appDir, "named.mjs"),
 			`import { Key } from "@earendil-works/pi-tui";
