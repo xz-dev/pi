@@ -169,6 +169,21 @@ test("every failure class is bounded by its own attempt cap, the lowest cap in t
 
 const workflow = (file) => parse(readFileSync(join(import.meta.dirname, "..", ".github/workflows", file), "utf8"));
 
+test("CI reserves macOS for manual runs and does not retry them automatically", () => {
+	const ci = workflow("ci.yml");
+	assert.deepEqual(ci.on.push.branches, ["main"]);
+	assert.deepEqual(ci.on.pull_request.branches, ["main"]);
+	assert.ok(Object.hasOwn(ci.on, "workflow_dispatch"));
+	assert.match(ci.concurrency.group, /github\.event_name/);
+	assert.deepEqual(ci.jobs.test.strategy.matrix, { name: ["coding-agent", "durable", "chord", "other"] });
+	assert.equal(ci.jobs.test["runs-on"], "${{ github.event_name == 'workflow_dispatch' && 'macos-latest' || 'ubuntu-latest' }}");
+	assert.equal(ci.jobs["pi-roam-tests"].if, "github.event_name == 'push'");
+	for (const job of ["build-check", "pi-roam-checks", "pi-roam-register-floor", "mcp-conformance"]) {
+		assert.equal(ci.jobs[job].if, "github.event_name != 'workflow_dispatch'");
+	}
+	assert.ok(workflow("ci-infra-retry.yml").jobs.retry.if.includes("(github.event.workflow_run.name != 'CI' || github.event.workflow_run.event == 'push')"));
+});
+
 test("both retry workflows hand the run to the classifier with a profile and cannot loop beyond its caps", () => {
 	for (const [file, profile] of [["publish-runner-retry.yml", "release"], ["ci-infra-retry.yml", "ci"]]) {
 		const definition = workflow(file);
