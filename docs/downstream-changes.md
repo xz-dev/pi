@@ -176,6 +176,7 @@ Pi owns every subprocess it starts and stops the whole tree, including `cmd &`, 
 
 - Use case: shell background jobs no longer outlive their command, and MCP servers no longer outlive the session; the model can see running or explicitly detached tasks with `process_list` and stop them with `process_kill`.
 - Default on. Opt out per invocation with `--no-process-ownership`, or for nested invocations with `PI_NO_PROCESS_OWNERSHIP=1`; both skip the helper entirely. Only a bare `pi --version` or `pi -v` skips starting the helper. `--help` and `-h` retain ownership and load extension flags. When ownership is required, a missing helper fails startup.
+- [`patch/procward-vendor`](https://github.com/xz-dev/pi/tree/patch/procward-vendor) updates the bundled helper to procward 0.6.1. A Unix cleanup deadline has one reporter. Pi keeps cleanup warnings visible without enabling routine startup notices.
 - [`patch/host-tool-ownership`](https://github.com/xz-dev/pi/tree/patch/host-tool-ownership) wraps each tool call, including extension tools, without requiring plugin changes.
 - Build control: `PROCWARD=0` builds without the helper (Gentoo `USE=procward`). It is a build capability, not a runtime switch.
 - Work that must outlive Pi: the built-in `persistent-background-tasks` skill hands it to an external service manager or an existing tmux server.
