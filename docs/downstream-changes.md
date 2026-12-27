@@ -386,6 +386,8 @@ Patches with no direct user-facing surface: test stability, fork CI plumbing, be
 
 - [`patch/roam-terminal-archive`](https://github.com/xz-dev/pi/tree/patch/roam-terminal-archive) waits for the host to delete archived terminal rows after the daemon reports no terminals. The test still requires an empty result.
 
+- [`patch/roam-vault-archive-boundary`](https://github.com/xz-dev/pi/tree/patch/roam-vault-archive-boundary) tags each archive with its own manifest sequence in the Roam secrets vault migration test. The test keeps the strict restore and file key checks.
+
 - Preserve `BUN_BE_BUN=1` for child processes that query package metadata using the standalone executable. Apply the same noninteractive Git and SSH settings as upstream `f083a529f3` after merging the child environment.
   - Patch branch: [`patch/embedded-bun-capture-env`](https://github.com/xz-dev/pi/tree/patch/embedded-bun-capture-env)
 

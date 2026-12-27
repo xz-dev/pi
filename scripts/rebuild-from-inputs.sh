@@ -214,6 +214,7 @@ PATCH_ORDER=(
 	forever-retry
 	sigstore-pins
 	roam-terminal-archive
+	roam-vault-archive-boundary
 	env-windows-http-cancel
 	collapse-expanded-input
 	prompt-invocation-cards
