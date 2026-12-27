@@ -3,7 +3,8 @@
 Procward owns a command's process tree and provides job control for CLI programs
 on Linux, FreeBSD, macOS and Windows. By default, it cleans up owned work when the command
 exits or its owner disappears, while preserving the command's exit status.
-macOS cleanup is best-effort for observed descendants, not kernel containment.
+On macOS, procward can also recover some detached children after the command
+exits. [Cleanup is best-effort](docs/platforms.md#macos-cleanup-scope), not kernel containment.
 
 ## Installation
 
@@ -19,7 +20,7 @@ cargo install --locked procward
 Or build a tagged release directly from the Git repository:
 
 ```sh
-cargo install --locked --git https://github.com/xz-dev/procward.git --tag v0.4.1 procward
+cargo install --locked --git https://github.com/xz-dev/procward.git --tag v0.6.1 procward
 ```
 
 ### Prebuilt binaries
@@ -30,7 +31,7 @@ Download your target's `procward-<target>.zip` and `SHA256SUMS` from
 
 ```sh
 # Substitute the published version and your target.
-tag=v0.3.0
+tag=v0.6.1
 target=x86_64-unknown-linux-gnu
 asset="procward-$target.zip"
 gh release download "$tag" --repo xz-dev/procward --pattern "$asset" --pattern SHA256SUMS
@@ -45,6 +46,14 @@ Use `shasum -a 256` on macOS or `Get-FileHash -Algorithm SHA256` in PowerShell
 when `sha256sum` is unavailable. Put `procward` (`procward.exe` on Windows) on
 `PATH`. Full target list and source-pinned verification commands:
 [CI and releases](docs/ci-release.md).
+
+For Android (`adb shell`, Termux, and native apps), set `target` above to
+`android-arm64`, `android-arm`, `android-x64`, or `android-x86`. These static
+musl binaries are checked for architecture and static linking, not tested on
+Android devices or emulators. To build from source, run
+`python3 .github/scripts/build-android.py --all`. See
+[Android support](docs/platforms.md#android-support) for kernel fallback details
+and CI coverage limits.
 
 ### Agent skills
 
@@ -72,9 +81,11 @@ Arguments execute directly, without an added shell. Durations use integer `s`
 or `ms`; require `0 < fatal-grace <= grace < cleanup-deadline`. Defaults are
 6s, 3s and 7500ms. Use `procward --help` for options.
 
-Use `procward run --quiet -- command` to omit the routine Linux
-cgroup-fallback startup notice. Command stderr and errors remain visible;
-quiet mode does not change ownership or cleanup behavior.
+**Upgrading from 0.4.x:** Remove `--quiet` if you used it only to hide the Linux
+fallback notice. In 0.5.0, routine notices are silent by default and `--quiet`
+hides nonfatal cleanup warnings. Set `PROCWARD_DEBUG=1` to see routine notices.
+Neither setting changes command output, fatal errors or cleanup behavior.
+See [diagnostic settings](docs/contract.md#quiet-startup).
 
 Task controllers can add `--retain-descendants` to receive the primary result
 while ordinary background work continues under ownership. The tree ends on

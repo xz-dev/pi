@@ -24,7 +24,9 @@ use std::{
 };
 
 fn command() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_procward"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_procward"));
+    command.env_remove("PROCWARD_DEBUG");
+    command
 }
 
 fn fixture() -> PathBuf {
@@ -220,7 +222,7 @@ fn poll(mut condition: impl FnMut() -> bool) {
     }
 }
 
-// Removes only procward's one visible weaker-backend startup diagnostic, if present.
+// Recognizes exactly the opt-in cgroup fallback notice before payload bytes.
 fn payload_stderr(bytes: &[u8]) -> &[u8] {
     const PREFIX: &[u8] = b"procward: Linux cgroup v2 workload group unavailable (";
     const SUFFIX: &[u8] = b"); cleanup falls back to subreaper and pidfd termination";
@@ -257,45 +259,68 @@ fn help_and_version_do_not_launch_payload() {
 }
 
 #[test]
-fn quiet_preserves_command_streams_and_visible_exec_errors() {
-    let script = "printf 'command stdout\\n'; printf 'command stderr\\n' >&2; exit 23";
+fn help_and_version_accept_a_closed_stdout_pipe() {
+    for flag in ["--help", "--version"] {
+        let (reader, writer) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
+        drop(reader);
+        let output = command()
+            .arg(flag)
+            .stdout(Stdio::from(writer))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{flag}: {output:?}");
+        assert!(output.stderr.is_empty(), "{flag}: {output:?}");
+    }
+}
+
+#[test]
+fn debug_and_quiet_preserve_command_streams_and_visible_errors() {
+    let script = "printf 'command stdout\\n'; printf 'procward: command stderr\\n' >&2; exit 23";
     let direct = Command::new("/bin/sh")
         .args(["-c", script])
         .output()
         .unwrap();
-    let scratch = Scratch::new();
     let fallback = std::env::var_os("PROCWARD_TEST_CGROUP_PARENT").is_none();
-    for quiet in [false, true] {
-        let mut cmd = command();
-        cmd.arg("run");
-        if quiet {
-            cmd.arg("--quiet");
-        }
+    for (quiet, debug) in [
+        (false, None),
+        (true, None),
+        (false, Some("1")),
+        (true, Some("1")),
+        (false, Some("true")),
+    ] {
+        let run_command = || {
+            let mut cmd = command();
+            cmd.arg("run");
+            if quiet {
+                cmd.arg("--quiet");
+            }
+            if let Some(debug) = debug {
+                cmd.env("PROCWARD_DEBUG", debug);
+            }
+            cmd
+        };
+        let mut cmd = run_command();
         cmd.args(["--", "/bin/sh", "-c", script]);
         let output = Run::start(cmd).finish();
         assert_eq!(output.status.code(), direct.status.code(), "{output:?}");
         assert_eq!(output.stdout, direct.stdout);
-        assert_eq!(payload_stderr(&output.stderr), direct.stderr);
-        if quiet || !fallback {
-            assert_eq!(output.stderr, direct.stderr, "quiet={quiet}: {output:?}");
+        if fallback && debug == Some("1") {
+            assert_ne!(output.stderr, direct.stderr, "missing fallback notice");
+            assert_eq!(payload_stderr(&output.stderr), direct.stderr, "{output:?}");
         } else {
-            assert_ne!(
+            assert_eq!(
                 output.stderr, direct.stderr,
-                "default fallback notice missing"
+                "quiet={quiet}, debug={debug:?}: {output:?}"
             );
         }
 
-        let mut cmd = command();
-        cmd.arg("run");
-        if quiet {
-            cmd.arg("--quiet");
-        }
-        cmd.arg("--").arg(scratch.0.join("missing-command"));
+        let mut cmd = run_command();
+        cmd.args(["--grace", "invalid", "--", "/bin/true"]);
         let output = Run::start(cmd).finish();
-        assert_eq!(output.status.code(), Some(125));
-        assert!(
-            String::from_utf8_lossy(payload_stderr(&output.stderr)).contains("(os error 2)"),
-            "quiet={quiet} hid the exec failure: {output:?}"
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(
+            output.stderr,
+            b"procward: duration must be an integer with ms or s suffix\n"
         );
     }
 }
@@ -417,7 +442,7 @@ fn native_argv_cwd_environment_stdio_and_primary_status_are_preserved() {
     }
     expected.extend_from_slice(b"input\0bytes");
     assert_eq!(output.stdout, expected);
-    assert_eq!(payload_stderr(&output.stderr), b"fixture-stderr\n");
+    assert_eq!(output.stderr, b"fixture-stderr\n");
     assert!(!scratch.0.join("should-not-exist").exists());
 }
 
@@ -749,7 +774,7 @@ fn launch_gate_eof_and_failed_parent_recheck_deny_payload() {
             .arg(if stale_parent { 1 } else { std::process::id() }.to_string())
             .arg(raw.to_string())
             .arg(policy_raw.to_string())
-            .args(["6000", "3000", "7500"])
+            .args(["6000", "3000", "7500", "0"])
             .arg(fixture())
             .arg("touch")
             .arg(&marker);
@@ -846,17 +871,47 @@ fn ignoring_term_cannot_hold_cleanup_past_fault_deadline() {
     assert!(fault.elapsed() <= Duration::from_secs(8));
 }
 
-#[test]
-fn denied_parent_death_wake_refuses_payload_before_side_effects() {
-    use std::os::unix::process::CommandExt;
-    let dir = Scratch::new();
-    let marker = dir.0.join("payload");
-    let instruction = |code: u32, jt, jf, k| libc::sock_filter {
+fn seccomp_instruction(code: u32, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
+    libc::sock_filter {
         code: code as u16,
         jt,
         jf,
         k,
-    };
+    }
+}
+
+fn restrict_child<const N: usize>(cmd: &mut Command, filter: [libc::sock_filter; N]) {
+    use std::os::unix::process::CommandExt;
+    // Restriction applies only to this fresh child and its future helpers, never the host/test runner.
+    unsafe {
+        cmd.pre_exec(move || {
+            let program = libc::sock_fprog {
+                len: filter.len() as u16,
+                filter: filter.as_ptr().cast_mut(),
+            };
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                // Distinguish a missing prerequisite from seccomp's ENOSYS capability result.
+                return Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP));
+            }
+            if libc::syscall(
+                libc::SYS_seccomp,
+                libc::SECCOMP_SET_MODE_FILTER,
+                0,
+                &program,
+            ) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+#[test]
+fn denied_parent_death_wake_refuses_payload_before_side_effects() {
+    let dir = Scratch::new();
+    let marker = dir.0.join("payload");
+    let instruction = seccomp_instruction;
     let filter = [
         instruction(
             libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
@@ -895,29 +950,7 @@ fn denied_parent_death_wake_refuses_payload_before_side_effects() {
         .arg(fixture())
         .arg("touch")
         .arg(&marker);
-    // Restriction applies only to this fresh child and its future helpers, never the host/test runner.
-    unsafe {
-        cmd.pre_exec(move || {
-            let program = libc::sock_fprog {
-                len: filter.len() as u16,
-                filter: filter.as_ptr().cast_mut(),
-            };
-            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
-                // Distinguish a missing prerequisite from seccomp's ENOSYS capability result.
-                return Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP));
-            }
-            if libc::syscall(
-                libc::SYS_seccomp,
-                libc::SECCOMP_SET_MODE_FILTER,
-                0,
-                &program,
-            ) != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    restrict_child(&mut cmd, filter);
     let mut run = match Run::try_start(cmd) {
         Ok(run) => run,
         Err(error)
@@ -942,12 +975,190 @@ fn denied_parent_death_wake_refuses_payload_before_side_effects() {
 }
 
 #[test]
+fn failed_cgroup_creation_rollback_warns_unless_quiet() {
+    let Some(parent) = std::env::var_os("PROCWARD_TEST_CGROUP_PARENT") else {
+        println!("CGROUP-NOT-RUN: this test needs a writable cgroup parent");
+        return;
+    };
+    let parent = PathBuf::from(parent);
+    let insn = seccomp_instruction;
+    // Allow opening the absolute parent path, but deny the relative open of the new group
+    // and removal attempts by procward. The unsandboxed fixture removes the empty group.
+    let filter = [
+        insn(
+            libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
+            0,
+            0,
+            std::mem::offset_of!(libc::seccomp_data, nr) as u32,
+        ),
+        insn(
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+            3,
+            0,
+            libc::SYS_unlinkat as u32,
+        ),
+        insn(
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+            0,
+            3,
+            libc::SYS_openat as u32,
+        ),
+        insn(
+            libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
+            0,
+            0,
+            std::mem::offset_of!(libc::seccomp_data, args) as u32,
+        ),
+        insn(
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+            1,
+            0,
+            libc::AT_FDCWD as u32,
+        ),
+        insn(
+            libc::BPF_RET | libc::BPF_K,
+            0,
+            0,
+            libc::SECCOMP_RET_ERRNO | libc::EACCES as u32,
+        ),
+        insn(libc::BPF_RET | libc::BPF_K, 0, 0, libc::SECCOMP_RET_ALLOW),
+    ];
+    for quiet in [false, true] {
+        let mut cmd = command();
+        cmd.arg("run");
+        if quiet {
+            cmd.arg("--quiet");
+        }
+        cmd.args(["--", "/bin/sh", "-c", "exit 23"]);
+        restrict_child(&mut cmd, filter);
+        let mut run = match Run::try_start(cmd) {
+            Ok(run) => run,
+            Err(error)
+                if error.raw_os_error() == Some(libc::ENOSYS)
+                    && emulator_unsupported(
+                        "failed_cgroup_creation_rollback_warns_unless_quiet",
+                        "seccomp installation returned ENOSYS under qemu-user",
+                    ) =>
+            {
+                return;
+            }
+            Err(error) => panic!("cgroup rollback denial probe failed unexpectedly: {error}"),
+        };
+        let prefix = format!("procward-{}-", run.child.as_ref().unwrap().id());
+        let output = run.finish();
+        let groups: Vec<_> = fs::read_dir(&parent)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .as_encoded_bytes()
+                    .starts_with(prefix.as_bytes())
+            })
+            .map(|entry| entry.path())
+            .collect();
+        for group in &groups {
+            fs::remove_dir(group).unwrap();
+        }
+        assert_eq!(
+            groups.len(),
+            1,
+            "fault injection did not leave one workload group: {output:?}"
+        );
+        assert_eq!(output.status.code(), Some(23), "{output:?}");
+        if quiet {
+            assert!(output.stderr.is_empty(), "{output:?}");
+        } else {
+            assert_eq!(
+                output.stderr,
+                format!(
+                    "procward: Linux workload group {} was left in place: {}\n",
+                    groups[0].display(),
+                    io::Error::from_raw_os_error(libc::EACCES)
+                )
+                .as_bytes()
+            );
+        }
+    }
+}
+
+#[test]
+fn unavailable_pidfds_report_once_only_in_debug() {
+    let instruction = seccomp_instruction;
+    let filter = [
+        instruction(
+            libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
+            0,
+            0,
+            std::mem::offset_of!(libc::seccomp_data, nr) as u32,
+        ),
+        instruction(
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+            0,
+            1,
+            libc::SYS_pidfd_open as u32,
+        ),
+        instruction(
+            libc::BPF_RET | libc::BPF_K,
+            0,
+            0,
+            libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32,
+        ),
+        instruction(libc::BPF_RET | libc::BPF_K, 0, 0, libc::SECCOMP_RET_ALLOW),
+    ];
+    for debug in [false, true] {
+        let mut cmd = command();
+        if debug {
+            cmd.env("PROCWARD_DEBUG", "1");
+        }
+        cmd.args([
+            "run", "--grace", "500ms", "--fatal-grace", "250ms", "--cleanup-deadline", "1500ms", "--",
+            "/bin/sh", "-c", "trap '' TERM; sleep 30 & first=$!; sleep 30 & printf '%s\\n' \"$first\" \"$!\"; exit 23",
+        ]);
+        restrict_child(&mut cmd, filter);
+        let mut run = match Run::try_start(cmd) {
+            Ok(run) => run,
+            Err(error)
+                if error.raw_os_error() == Some(libc::ENOSYS)
+                    && emulator_unsupported(
+                        "unavailable_pidfds_report_once_only_in_debug",
+                        "seccomp installation returned ENOSYS under qemu-user",
+                    ) =>
+            {
+                return;
+            }
+            Err(error) => panic!("pidfd denial probe failed unexpectedly: {error}"),
+        };
+        let output = run.finish();
+        assert_eq!(output.status.code(), Some(23), "{output:?}");
+        let pids: Vec<u32> = std::str::from_utf8(&output.stdout)
+            .unwrap()
+            .lines()
+            .map(|s| s.parse().unwrap())
+            .collect();
+        assert_eq!(pids.len(), 2, "{output:?}");
+        assert_ne!(pids[0], pids[1]);
+        assert!(pids.into_iter().all(absent), "{output:?}");
+        assert_eq!(
+            payload_stderr(&output.stderr),
+            if debug {
+                b"procward: pidfd unavailable; nondirect freezing unsupported, direct-child reaper cleanup remains active\n".as_slice()
+            } else {
+                b"".as_slice()
+            },
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
 fn anchor_failover_preserves_configured_policy_or_starts_one_only_before_publication() {
     for after_publication in [true, false] {
         let dir = Scratch::new();
         let mut cmd = command();
         cmd.args([
             "run",
+            "--quiet",
             "--grace",
             "2s",
             "--fatal-grace",
@@ -987,6 +1198,10 @@ fn anchor_failover_preserves_configured_policy_or_starts_one_only_before_publica
         pidfd_send_signal(&anchor, Signal::KILL).unwrap();
         let output = run.finish();
         assert_eq!(output.status.code(), Some(125), "{output:?}");
+        assert_eq!(
+            output.stderr,
+            b"procward: native anchor terminated by signal 9; returning status 125\n"
+        );
         assert!(absent(primary));
         assert!(
             original.elapsed() <= Duration::from_millis(2500),

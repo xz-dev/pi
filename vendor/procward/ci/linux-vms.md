@@ -1,9 +1,9 @@
 # Full-system Linux CI boundary
 
 The Linux paths in `ci.yml` and `release.yml` use the local composite action
-`.github/actions/linux-vm`. This is workflow implementation, **not evidence of a
-successful remote matrix**. Actual CI and non-publishing release runs must pass
-before integration/release. Local `ci/vm-test.py` remains supported and unchanged.
+`.github/actions/linux-vm`. See [CI and release verification records](../docs/ci-release.md#verification-records)
+for results by commit and [release rehearsals](../docs/ci-release.md#reproduce-a-release-candidate-before-tagging)
+for the checks on each new candidate. Use `ci/vm-test.py` for local testing.
 
 ## Signed Ubuntu package mirror
 
@@ -29,7 +29,9 @@ APK setup is unchanged. No product/VM timeout, resource or acceptance gate chang
 | riscv64gc-unknown-linux-gnu | Ubuntu 24.04 riscv64 | ubuntu-24.04 | release |
 | riscv64gc-unknown-linux-musl | Alpine 3.24 riscv64 | ubuntu-24.04 | release |
 
-Each guest installs **official rustup stable host tools for the exact target**.
+Each guest installs **official rustup host tools for the exact target**. CI and
+hazard checks use `stable`; release builds use the exact version in
+[the release toolchain pin](../.github/scripts/release-rust-version).
 There is no Alpine vendor-triple rewrite, distro Rust substitution, binfmt,
 container, or qemu-user runner. RISC-V is full-system QEMU CPU emulation with a
 RISC-V kernel, not real hardware. Native compilation in that guest replaces the
@@ -49,7 +51,7 @@ Missing official toolchains, linkers or ABI checks fail, never fall back to a
 distro alias or build-only row.
 
 FreeBSD x64/arm64, macOS x64/arm64 and Windows x64/arm64 keep their existing
-executors, commands and permissions. The six Linux targets plus these six targets
+executors and permissions. The six Linux targets plus these six targets
 remain the twelve required distribution targets. An additional x64 GNU job boots
 a separate VM for the real ignored adversarial regression in both workflows.
 
@@ -74,8 +76,7 @@ The reviewed installer detects musl with `ldd --version` and maps the native
 | riscv64gc musl | Official native musl HOST in Alpine RISC-V VM | System musl `cc` driver, self-contained static CRT, double-float ABI |
 
 Thus no target currently requires a cross/prebuilt fallback, and no distro Rust
-alias is used. Workflow selection remains `stable` as before, not a new compiler
-version pin; rustup install or exact `rustc` HOST mismatches fail closed if the
+alias is used. Rustup install or exact `rustc` HOST mismatches fail closed if the
 official host tools become unavailable. Such a future failure is not permission
 to substitute an Alpine distro compiler or remove runtime coverage.
 
@@ -167,7 +168,7 @@ workflows; new full-system results never borrow qemu-user unsupported-case credi
    frozen checksums, attestation and publish conditions remain unchanged; manifest
    fan-in additionally requires the independent hazard job.
 
-Remote gates still need evidence: provider boot/SSH identity/monitor behavior,
-image cgroup support, exact native Rust availability, RISC-V compile time and all
-unchanged fixture deadlines. A failure at any gate is not permission to run on the
-host, increase product deadlines, omit target coverage or claim a passing matrix.
+Every run must verify provider boot, SSH identity and monitor behavior, guest
+cgroup support, exact native Rust tools, and build and fixture deadlines.
+A failure at any gate is not permission to run on the host, increase product
+deadlines, omit target coverage or claim a passing matrix.

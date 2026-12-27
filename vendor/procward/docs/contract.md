@@ -160,12 +160,27 @@ pi's later adapter, implement the same documented boundary independently.
 
 ## Quiet startup
 
-`procward run --quiet -- <command>` suppresses only the routine Linux notice
-that cgroup creation was unavailable and cleanup uses the subreaper/pidfd
-fallback. It does not suppress command stderr, startup errors or cleanup failure
-diagnostics, and does not change lifetime, ownership or cleanup policy. Without
-`--quiet`, the normal fallback notice remains unchanged. Retained task mode
-already omits this notice, with or without `--quiet`.
+Starting with 0.5.0, routine procward notices are silent by default, including
+in retained task mode. Set `PROCWARD_DEBUG=1` to see them on stderr; other
+values do not enable notices. Cleanup warnings, such as a denied signal or a leftover workload
+group, remain visible unless the run uses `--quiet`. With both settings,
+procward attempts debug notices but not cleanup warnings.
+
+Fatal diagnostics and the command's stdout and stderr are unaffected, as are
+exit status, ownership, cleanup and task-control records. If the native Unix
+anchor dies from a signal and takeover cleanup succeeds, procward still exits
+125 and attempts a fatal diagnostic naming the signal. Callers that used
+`--quiet` just to avoid the Linux startup notice should remove it to retain
+cleanup warnings.
+
+For a shared Unix cleanup deadline, the live owner reports expiry once after
+checking the original deadline. If the owner is already gone, the surviving
+anchor reports it instead. A late stderr acknowledgement does not trigger a
+second write. Each nested invocation has its own deadline. Delivery is bounded
+and best-effort: blocked stderr, terminal denial or a crash during handoff can
+prevent delivery. A missing line never means cleanup succeeded. A timeout still
+returns 125 and reports `E 125` rather than `C` on a working task channel;
+a primary that simply exits 125 can still have successful cleanup.
 
 ## Per-task control, result and cleanup
 
@@ -215,7 +230,8 @@ not drain/close is unconfirmed cleanup, even if X was zero. Native leases, the
 policy publication channel and Windows Job handles never travel on task control
 or into ordinary children. A blocked controller cannot hold up native cleanup;
 record buffering is bounded, and the final transport flush has a configured
-cleanup-deadline bound. Darwin C confirms a best-effort sweep, not containment.
+cleanup-deadline bound. Darwin C confirms a [best-effort sweep](platforms.md#macos-cleanup-scope),
+not containment.
 EOF following C is required evidence that the owning helper closed its endpoint.
 EOF on the separate application pipe is owner loss, not this task completion.
 
@@ -245,12 +261,13 @@ A caller must use X and its existing stdio-drain rules to decide when the comman
 returns; waiting for the helper's exit would incorrectly wait for background
 work. The option does not daemonize, detach, redirect streams, or change argv,
 environment, cwd, command status or the caller's timeout/cancellation policy.
-The routine Linux cgroup-fallback startup notice is suppressed in this new mode
-so it does not contaminate command stderr; fatal diagnostics are unchanged.
+Retained tasks use the same [diagnostic settings](#quiet-startup) as other runs.
 Darwin remains best-effort, not kernel containment. For non-PTY execution,
 procward also discovers members of the primary's original task process group
 after the primary exits, so ordinary same-group background work does not require
-a prior observer scan. This discovery applies to both lifecycle policies:
+a prior observer scan. A [one-time check for adopted direct children](platforms.md#macos-cleanup-scope)
+can also recover a worker outside that group if its original parent identity
+is still available. Both checks apply to both lifecycle policies:
 default primary exit still starts cleanup immediately; retained mode leaves
 healthy work running until completion or a cleanup request. The primary stays
 unreaped to reserve its PID/process-group
