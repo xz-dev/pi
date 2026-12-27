@@ -1,0 +1,6 @@
+- [x] Port `/proc/<pid>/stat` parent-PID scan fallback with unit tests in `src/linux_inventory.rs`
+- [x] Add `.github/scripts/build-android.py` verifying ELF magic, class, `e_machine`, and zero `INTERP`/`NEEDED`
+- [x] Add build-only `android-static` matrix job to `.github/workflows/ci.yml`
+- [x] Verify all four static musl targets locally
+- [x] Update `README.md`, `docs/platforms.md`, `docs/ci-release.md`, `skills/procward/SKILL.md`, and `skills/procward-dev/SKILL.md`
+- [x] Sync delta specs into `openspec/specs/` and validate

@@ -21,10 +21,12 @@ pub struct Inventory(
 // cr_cansignal()/p_cansignal() refusal: still owned and awaited, never treated as gone.
 fn report_denied(reported: &mut HashSet<Option<Pid>>, pid: Option<Pid>) {
     if reported.insert(pid) {
-        let pid = pid.map_or_else(|| "(unnamed)".into(), |pid| pid.to_string());
-        crate::diagnostic(format!(
-            "FreeBSD denied signals to privileged descendant {pid}; it remains a known survivor"
-        ));
+        crate::Diagnostic::Warning.emit(|| {
+            let pid = pid.map_or_else(|| "(unnamed)".into(), |pid| pid.to_string());
+            format!(
+                "FreeBSD denied signals to privileged descendant {pid}; it remains a known survivor"
+            )
+        });
     }
 }
 
@@ -126,17 +128,19 @@ impl Inventory {
         // kernel still flags stopped (REAPER_PIDINFO_STOPPED from P_STOPPED) after the resume.
         if !paused {
             if let Some(pid) = denied {
-                let pid = pid.map_or_else(|| "(unnamed)".into(), |pid| pid.to_string());
-                crate::diagnostic(format!(
-                    "FreeBSD denied SIGCONT to privileged descendant {pid}; it may remain stopped"
-                ));
+                crate::Diagnostic::Warning.emit(|| {
+                    let pid = pid.map_or_else(|| "(unnamed)".into(), |pid| pid.to_string());
+                    format!("FreeBSD denied SIGCONT to privileged descendant {pid}; it may remain stopped")
+                });
             }
             for info in process::get_reaper_pids(None)? {
                 if info.flags.contains(PidInfoFlags::STOPPED) {
-                    crate::diagnostic(format!(
-                        "FreeBSD descendant {} is still stopped after resume",
-                        info.pid
-                    ));
+                    crate::Diagnostic::Warning.emit(|| {
+                        format!(
+                            "FreeBSD descendant {} is still stopped after resume",
+                            info.pid
+                        )
+                    });
                 }
             }
         }
