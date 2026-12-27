@@ -174,7 +174,7 @@ describe.skipIf(process.platform !== "linux")("controlled runtime lifecycle comp
 describe.skipIf(process.platform === "win32")("runtime PID-preserving exec with a controlled Node peer", () => {
 	for (const runtime of runtimes)
 		test.skipIf(runtime !== "node" && !bunAvailable)(
-			`${runtime} preserves PID, arguments, environment, and quiet owner launch`,
+			`${runtime} preserves PID, arguments, environment, and owner diagnostics`,
 			() => {
 				const launch = invocation(runtime);
 				const args = ["--model", "--no-process-ownership", "name with spaces", "--help"];
@@ -197,7 +197,6 @@ describe.skipIf(process.platform === "win32")("runtime PID-preserving exec with 
 				expect(after.pid).toBe(before.pid);
 				expect(after.args).toEqual([
 					"run",
-					"--quiet",
 					"--grace",
 					"6s",
 					"--fatal-grace",
