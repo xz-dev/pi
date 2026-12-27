@@ -23,7 +23,7 @@ export const BUILTIN_SLASH_COMMANDS: ReadonlyArray<BuiltinSlashCommand> = [
 	{
 		name: "context-window",
 		description: "Show or set this model's local context window",
-		argumentHint: "[tokens|128k|1m|reset]",
+		argumentHint: "[tokens|<n>k|<n>M|reset]",
 	},
 	{ name: "thinking", description: "Select or force a thinking level", argumentHint: "<level>" },
 	{ name: "scoped-models", description: "Enable/disable models for Ctrl+P cycling" },
