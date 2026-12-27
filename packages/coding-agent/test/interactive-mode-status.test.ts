@@ -681,7 +681,7 @@ describe("InteractiveMode.setupAutocompleteProvider", () => {
 });
 
 describe("InteractiveMode.createBaseAutocompleteProvider", () => {
-	test("matches model command arguments across provider/model order", async () => {
+	function createProvider() {
 		type TestModel = { id: string; provider: string; name: string };
 		type FakeInteractiveMode = {
 			session: {
@@ -720,7 +720,27 @@ describe("InteractiveMode.createBaseAutocompleteProvider", () => {
 			fdPath: null,
 		};
 
-		const provider = createBaseAutocompleteProvider.call(fakeThis);
+		return createBaseAutocompleteProvider.call(fakeThis);
+	}
+
+	test("suggests context-window presets by prefix and leaves complete arguments for Enter", async () => {
+		const provider = createProvider();
+		const { signal } = new AbortController();
+		const suggest = (argument: string) => {
+			const line = `/context-window ${argument}`;
+			return provider.getSuggestions([line], 0, line.length, { signal });
+		};
+
+		const presets = ["128k", "272k", "500k", "872k", "1M", "reset"];
+		expect((await suggest(""))?.items.map((item) => item.value)).toEqual(presets);
+		expect((await suggest("27"))?.items.map((item) => item.value)).toEqual(["272k"]);
+		for (const argument of [...presets, "272K", "1m", "300K", "123456", "72"]) {
+			expect(await suggest(argument), argument).toBeNull();
+		}
+	});
+
+	test("matches model command arguments across provider/model order", async () => {
+		const provider = createProvider();
 		const line = "/model codexgpt";
 		const suggestions = await provider.getSuggestions([line], 0, line.length, {
 			signal: new AbortController().signal,
