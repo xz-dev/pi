@@ -103,6 +103,9 @@ test("release compiler settings and smoke descriptors cover every target", () =>
 		assert.deepEqual(bunBuildFlags(target.id, { os: target.os, arch: otherArch }), ["--minify", "--format=esm"]);
 	}
 	assert.equal(SMOKE_LIMITS.coldVersionMs, 5000);
+	assert.equal(SMOKE_LIMITS.windowsColdVersionMs, 45000);
+	assert.equal(smokeLimits("windows-x64-modern").coldVersionMs, 45000);
+	assert.equal(smokeLimits("linux-x64-gnu-modern").coldVersionMs, 5000);
 	assert.equal(SMOKE_LIMITS.versionMs, 2500);
 	assert.ok(BUN_TARGETS.every(({ requiredCommands }) => requiredCommands.includes("bytecode") && requiredCommands.includes("cold-version") && requiredCommands.includes("version") && requiredCommands.includes("codemode")));
 	const smoke = githubSmokeMatrix().include;
