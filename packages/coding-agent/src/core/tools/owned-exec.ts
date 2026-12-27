@@ -142,9 +142,8 @@ export function prepareOwnedSpawn(options: OwnedExecOptions, command: string, ar
 			return !primaryReported && !cancellationRequested && !childClosed && !invalid && !settled;
 		},
 		command: options.procwardBinary,
-		// Default primary-exit cleanup starts at X. --quiet suppresses only the routine
-		// Linux cgroup-fallback notice; user stderr and fatal diagnostics pass through.
-		args: ["run", "--quiet", "--control-fd", String(controlFd), "--", command, ...args],
+		// Since procward 0.5, notices are opt-in and --quiet would hide cleanup warnings.
+		args: ["run", "--control-fd", String(controlFd), "--", command, ...args],
 		controlFd,
 		// libuv's Unix UV_CREATE_PIPE uses socketpair(SOCK_STREAM). Extra
 		// stdio pipes are duplex; no listener, socket path or retained peer is

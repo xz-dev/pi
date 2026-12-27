@@ -6,17 +6,7 @@ import { hasBootstrapNonce, ownCliProcess, ownershipDisabled } from "../src/util
 vi.mock("node:child_process", () => ({ spawnSync: vi.fn() }));
 
 const launchId = "a".repeat(32);
-const sessionOwnerOptions = [
-	"run",
-	"--quiet",
-	"--grace",
-	"6s",
-	"--fatal-grace",
-	"3s",
-	"--cleanup-deadline",
-	"7500ms",
-	"--",
-];
+const sessionOwnerOptions = ["run", "--grace", "6s", "--fatal-grace", "3s", "--cleanup-deadline", "7500ms", "--"];
 const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
 const spawnOwner = vi.mocked(spawnSync);
 const execOwner = vi.fn<NonNullable<typeof process.execve>>(() => {
