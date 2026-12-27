@@ -275,7 +275,7 @@ pub fn run_owned(
     };
     let mut fatal = observed.is_err() || requested.is_some() || owner_lost;
     let result_sent = result.is_some();
-    cleanup(
+    let cleaned = cleanup(
         &mut inventory,
         (!primary_released).then_some(primary),
         &mut result,
@@ -301,7 +301,17 @@ pub fn run_owned(
             }
             Ok(None)
         },
-    )?;
+    );
+    if let Err(error) = cleaned {
+        // The owner checks this same expired policy after reaping the anchor.
+        if CleanupTimeout::get(&error).is_some()
+            && !owner_lost
+            && crate::owner::owner_will_report(&published, |buf| rustix::io::read(lease, buf))
+        {
+            return Ok(125);
+        }
+        return Err(error);
+    }
     // Cleanup confirmed the group empty. A lost owner can no longer remove it, so this
     // surviving anchor does; a live owner keeps removal after its own completion check.
     #[cfg(target_os = "linux")]
@@ -366,6 +376,23 @@ fn reap_adopted(primary: Option<Pid>, inventory: &mut Inventory) -> io::Result<(
     Ok(())
 }
 
+#[derive(Debug)]
+pub(crate) struct CleanupTimeout;
+
+impl CleanupTimeout {
+    pub(crate) fn get(error: &io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref()
+    }
+}
+
+impl std::fmt::Display for CleanupTimeout {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("cleanup deadline expired: owned children remain")
+    }
+}
+
+impl std::error::Error for CleanupTimeout {}
+
 pub(crate) fn cleanup(
     inventory: &mut Inventory,
     primary: Option<Pid>,
@@ -379,9 +406,7 @@ pub(crate) fn cleanup(
     'cleanup: loop {
         let phase = policy.phase(crate::policy::now());
         if phase == Phase::Expired {
-            return Err(io::Error::other(
-                "cleanup deadline expired: owned children remain",
-            ));
+            return Err(io::Error::other(CleanupTimeout));
         }
         inventory.refresh()?;
         let protected = before_advance(inventory)?;
