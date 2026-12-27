@@ -134,6 +134,9 @@ impl Task {
         Self::start_retained(mode, argument, false)
     }
     fn start_retained(mode: &str, argument: &str, retain: bool) -> Self {
+        Self::start_with_debug(mode, argument, retain, false)
+    }
+    fn start_with_debug(mode: &str, argument: &str, retain: bool, debug: bool) -> Self {
         let (parent, child, option, raw) = pair();
         if mode == "task-probe" {
             #[cfg(unix)]
@@ -160,6 +163,10 @@ impl Task {
             ("500ms", "250ms", "1500ms")
         };
         let mut command = Command::new(env!("CARGO_BIN_EXE_procward"));
+        command.env_remove("PROCWARD_DEBUG");
+        if debug {
+            command.env("PROCWARD_DEBUG", "1");
+        }
         command.args([
             "run",
             "--grace",
@@ -300,6 +307,38 @@ fn task_completion_requires_native_result_cleanup_acknowledgement_and_transport_
         );
     }
 }
+#[cfg(target_os = "linux")]
+#[test]
+fn retained_task_fallback_notice_requires_debug() {
+    use std::io::Read;
+    let _guard = SPAWN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let fallback = std::env::var_os("PROCWARD_TEST_CGROUP_PARENT").is_none();
+    for debug in [false, true] {
+        let mut task = Task::start_with_debug("exit", "23", true, debug);
+        task.until(|t| t.eof);
+        assert_eq!(completion(&task.transcript, task.eof), Ok(23));
+        assert_eq!(task.child.wait().unwrap().code(), Some(23));
+        let mut stderr = String::new();
+        task.child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        if fallback && debug {
+            assert_eq!(stderr.lines().count(), 1, "{stderr:?}");
+            assert!(
+                stderr.starts_with("procward: Linux cgroup v2 workload group unavailable ("),
+                "{stderr:?}"
+            );
+        } else {
+            assert!(stderr.is_empty(), "{stderr:?}");
+        }
+    }
+}
+
 #[test]
 fn task_cancellation_is_bounded_and_invalid_control_never_acknowledges_success() {
     let _guard = SPAWN_LOCK

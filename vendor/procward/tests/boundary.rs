@@ -15,6 +15,7 @@ mod unix {
         fs,
         os::unix::{
             fs::{PermissionsExt, chown},
+            net::UnixStream,
             process::CommandExt,
         },
         path::{Path, PathBuf},
@@ -41,6 +42,7 @@ exit 23"#;
     "$3" await "$2/go"
     exit 23"#;
     const DENIED: &str = "denied signals to privileged descendant";
+    const CLEANUP_TIMEOUT: &str = "procward: cleanup deadline expired: owned children remain";
     // Startup diagnostic when Linux selects the subreaper/pidfd backend instead of cgroup v2.
     const FALLBACK: &str = "procward: Linux cgroup v2 workload group unavailable (";
     // A real cgroup.kill is a kernel kill that credential checks cannot deny.
@@ -93,23 +95,96 @@ exit 23"#;
     struct Boundary {
         dir: PathBuf,
         child: Child,
+        #[cfg(target_os = "linux")]
+        capture: Option<PipeCapture>,
         // Real UID procward runs with; helpers that keep it remain signalable.
         user: u32,
         pids: Vec<(&'static str, i32)>,
         unsupported: bool,
     }
+    #[cfg(target_os = "linux")]
+    struct PipeCapture {
+        reader: rustix::fd::OwnedFd,
+        writer: rustix::fd::OwnedFd,
+        flags: rustix::fs::OFlags,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl PipeCapture {
+        fn attach(command: &mut Command, user: u32, reopen: bool) -> Self {
+            use rustix::{fs, io, pipe};
+            assert!(
+                process::geteuid().is_root(),
+                "pipe ownership requires guest root"
+            );
+            let (reader, writer) = pipe::pipe_with(pipe::PipeFlags::CLOEXEC).unwrap();
+            fs::fcntl_setfl(&reader, fs::OFlags::NONBLOCK).unwrap();
+            // Both children can write via fd 2. Only the owner can reopen it via procfs.
+            if reopen {
+                fs::fchown(&writer, Some(process::Uid::from_raw(user)), None).unwrap();
+            }
+            let flags = fs::fcntl_getfl(&writer).unwrap();
+            command.stderr(Stdio::from(io::fcntl_dupfd_cloexec(&writer, 3).unwrap()));
+            Self {
+                reader,
+                writer,
+                flags,
+            }
+        }
+
+        fn output(&self) -> String {
+            assert_eq!(rustix::fs::fcntl_getfl(&self.writer).unwrap(), self.flags);
+            let mut bytes = [0; 8192];
+            let n = rustix::io::read(&self.reader, &mut bytes).unwrap();
+            assert!(n < bytes.len(), "truncated stderr");
+            String::from_utf8(bytes[..n].to_vec()).unwrap()
+        }
+    }
+
     impl Boundary {
         fn start(tag: &str, options: &[&str], script: &str) -> Option<Self> {
+            Self::start_with_debug(tag, options, script, cfg!(target_os = "linux"))
+        }
+        fn start_with_debug(
+            tag: &str,
+            options: &[&str],
+            script: &str,
+            debug: bool,
+        ) -> Option<Self> {
+            Self::launch(tag, options, script, debug, None, None)
+        }
+        fn launch(
+            tag: &str,
+            options: &[&str],
+            script: &str,
+            debug: bool,
+            probe: Option<&str>,
+            control: Option<UnixStream>,
+        ) -> Option<Self> {
+            #[cfg(target_os = "freebsd")]
+            let _spawn = {
+                // A concurrent fork can inherit a writable copy until exec, which
+                // FreeBSD can reject with ETXTBSY. Serialize copy through spawn.
+                static SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+                SPAWN_LOCK
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            };
             let dir = std::env::temp_dir()
                 .join(format!("procward-boundary-{}-{tag}", std::process::id()));
             fs::create_dir(&dir).unwrap();
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();
             let helper = dir.join("setuid-fixture");
+            let executable = if probe.is_some() {
+                fixture().with_file_name("timeout_probe")
+            } else {
+                PathBuf::from(env!("CARGO_BIN_EXE_procward"))
+            };
             let (procward, plain, user) = if process::geteuid().is_root() {
                 // Drop procward to an unprivileged user so the boundary is real; copies stay reachable.
                 install(fixture().as_path(), &helper, 0o4755);
                 let (procward, plain) = (dir.join("procward"), dir.join("fixture"));
-                install(Path::new(env!("CARGO_BIN_EXE_procward")), &procward, 0o755);
+                install(&executable, &procward, 0o755);
                 install(fixture().as_path(), &plain, 0o755);
                 (procward, plain, NOBODY)
             } else {
@@ -131,28 +206,60 @@ exit 23"#;
                     );
                     return None;
                 }
-                (
-                    PathBuf::from(env!("CARGO_BIN_EXE_procward")),
-                    fixture(),
-                    process::getuid().as_raw(),
-                )
+                (executable, fixture(), process::getuid().as_raw())
             };
-            let mut command = Command::new(procward);
+            let mut command = Command::new(&procward);
+            command.env_remove("PROCWARD_DEBUG");
+            if debug {
+                command.env("PROCWARD_DEBUG", "1");
+            }
+            command.arg("run").args(options);
+            if let Some(fd) = control {
+                use std::os::fd::AsRawFd;
+                command.arg("--control-fd").arg(fd.as_raw_fd().to_string());
+                // Only this child inherits the endpoint. fcntl is async-signal-safe.
+                unsafe {
+                    command.pre_exec(move || {
+                        rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::empty())?;
+                        Ok(())
+                    });
+                }
+            }
             command
-                .arg("run")
-                .args(options)
                 .args(["--", "/bin/sh", "-c", script, "sh"])
                 .arg(&helper)
                 .arg(&dir)
                 .arg(plain)
+                .arg(&procward)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(fs::File::create(dir.join("stderr.log")).unwrap());
+            #[cfg(target_os = "linux")]
+            let capture = match probe {
+                Some("pipe-direct" | "pipe-worker") => Some(PipeCapture::attach(
+                    &mut command,
+                    user,
+                    probe == Some("pipe-direct"),
+                )),
+                _ => None,
+            };
+            if let Some(mode) = probe {
+                let delay = if mode.starts_with("pipe-") {
+                    "late"
+                } else {
+                    mode
+                };
+                command
+                    .env("PROCWARD_ACK_PROBE", delay)
+                    .stdout(fs::File::create(dir.join("probe.log")).unwrap());
+            }
             if process::geteuid().is_root() {
                 command.uid(NOBODY).gid(NOBODY);
             }
             Some(Self {
                 child: command.spawn().unwrap(),
+                #[cfg(target_os = "linux")]
+                capture,
                 dir,
                 user,
                 pids: Vec::new(),
@@ -251,17 +358,44 @@ exit 23"#;
         }
     }
 
+    const DEADLINE_OPTIONS: &[&str] = &[
+        "--grace",
+        "300ms",
+        "--fatal-grace",
+        "150ms",
+        "--cleanup-deadline",
+        "1500ms",
+    ];
+
     #[test]
     fn denied_survivor_past_cleanup_deadline_fails_closed() {
-        let options = [
-            "--grace",
-            "300ms",
-            "--fatal-grace",
-            "150ms",
-            "--cleanup-deadline",
-            "1500ms",
-        ];
-        let Some(mut run) = Boundary::start("deadline", &options, SCRIPT) else {
+        deadline_case("deadline", None);
+    }
+
+    #[test]
+    fn timeout_confirmation_file() {
+        for mode in ["prompt", "after", "late"] {
+            deadline_case(mode, Some(mode));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn timeout_confirmation_pipe() {
+        for mode in ["pipe-direct", "pipe-worker"] {
+            deadline_case(mode, Some(mode));
+        }
+    }
+
+    fn deadline_case(tag: &str, probe: Option<&str>) {
+        let Some(mut run) = Boundary::launch(
+            tag,
+            DEADLINE_OPTIONS,
+            SCRIPT,
+            cfg!(target_os = "linux"),
+            probe,
+            None,
+        ) else {
             return;
         };
         if !run.ready(kinds()) {
@@ -271,6 +405,10 @@ exit 23"#;
         poll(Duration::from_secs(8), "deadline failure", || {
             run.child.try_wait().unwrap().is_some()
         });
+        #[cfg(target_os = "linux")]
+        if let Some(capture) = &run.capture {
+            fs::write(run.dir.join("stderr.log"), capture.output()).unwrap();
+        }
         let stderr = run.stderr();
         eprintln!("access-boundary deadline stderr: {stderr:?}");
         let root = run.pids[1].1;
@@ -278,10 +416,17 @@ exit 23"#;
             // TERM was still denied, but the workload group's kill covers the root helper.
             assert_eq!(run.child.wait().unwrap().code(), Some(23), "{stderr}");
             assert!(!alive(root), "cgroup.kill left the root helper alive");
+            assert!(!stderr.contains(CLEANUP_TIMEOUT));
+            if probe.is_some() {
+                assert!(
+                    std::env::var_os("PROCWARD_TEST_CGROUP_PARENT").is_some(),
+                    "expected forced fallback"
+                );
+                eprintln!("CGROUP-REAL: successful cleanup, not timeout coverage");
+            }
         } else {
             assert_eq!(run.child.wait().unwrap().code(), Some(125), "{stderr}");
             assert!(stderr.contains(DENIED), "{stderr}");
-            assert!(stderr.contains("cleanup deadline expired"), "{stderr}");
             assert!(alive(root), "denied survivor was not alive at the deadline");
         }
         for (kind, pid) in &run.pids {
@@ -290,6 +435,311 @@ exit 23"#;
                 "{kind} survived the deadline"
             );
         }
+        if !cgroup_backend(&stderr) {
+            if let Some(mode) = probe {
+                let trace = fs::read_to_string(run.dir.join("probe.log")).unwrap();
+                eprintln!("{tag}: {trace}");
+                assert!(trace.contains("probe role=run") && trace.contains("probe role=__anchor"));
+                if mode == "pipe-direct" {
+                    assert!(trace.contains("probe pipe-written"));
+                    assert!(!trace.contains("probe worker-written"));
+                } else {
+                    assert!(trace.contains("probe worker-written"));
+                    assert!(!trace.contains("probe pipe-written"));
+                    if matches!(mode, "late" | "pipe-worker") {
+                        assert!(trace.contains("probe ack=Err(Timeout)"));
+                    } else {
+                        assert!(trace.contains("probe ack=Ok(true)"));
+                        assert_eq!(trace.contains("probe delayed-after"), mode == "after");
+                    }
+                }
+            }
+            assert_eq!(stderr.matches(CLEANUP_TIMEOUT).count(), 1, "{stderr}");
+            assert_eq!(
+                stderr.lines().filter(|l| *l == CLEANUP_TIMEOUT).count(),
+                1,
+                "{stderr}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_timeout_is_not_a_primary_exit_125() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let scope = if cfg!(target_os = "macos") {
+            "best-effort"
+        } else {
+            "kernel"
+        };
+        let mut options = DEADLINE_OPTIONS.to_vec();
+        options.push("--quiet");
+        let payload = format!("echo '{CLEANUP_TIMEOUT}' >&2; exit 125");
+        for tag in [
+            "primary-125",
+            "task-expiry",
+            "invalid-at-expiry",
+            "closed-at-expiry",
+        ] {
+            let primary = tag == "primary-125";
+            let script = if primary { &payload } else { SCRIPT };
+            let (controller, endpoint) = UnixStream::pair().unwrap();
+            controller
+                .set_read_timeout(Some(Duration::from_secs(8)))
+                .unwrap();
+            let mut control = BufReader::new(controller);
+            let Some(mut run) =
+                Boundary::launch(tag, &options, script, !primary, None, Some(endpoint))
+            else {
+                return;
+            };
+            let mut record = String::new();
+            control.read_line(&mut record).unwrap();
+            assert_eq!(record, format!("PROCWARD/1 S {} {scope}\n", run.child.id()));
+            if !primary {
+                if !run.ready(kinds()) {
+                    return;
+                }
+                fs::write(run.dir.join("go"), b"go").unwrap();
+            }
+            record.clear();
+            control.read_line(&mut record).unwrap();
+            let code = if primary { 125 } else { 23 };
+            assert_eq!(record, format!("PROCWARD/1 X {code}\n"));
+            let expired = !primary && !cgroup_backend(&run.stderr());
+            let invalid = expired && tag == "invalid-at-expiry";
+            if invalid {
+                control.get_mut().write_all(b"INVALID\n").unwrap();
+            }
+            let closed = expired && tag == "closed-at-expiry";
+            if closed {
+                drop(control);
+            } else {
+                record.clear();
+                control.read_to_string(&mut record).unwrap();
+                let expected = if expired {
+                    "E 125".to_string()
+                } else {
+                    format!("C {scope}")
+                };
+                assert_eq!(record, format!("PROCWARD/1 {expected}\n"));
+            }
+            poll(Duration::from_secs(8), "task exit", || {
+                run.child.try_wait().unwrap().is_some()
+            });
+            let stderr = run.stderr();
+            if closed {
+                assert!(
+                    stderr.contains(&std::io::Error::from_raw_os_error(libc::EPIPE).to_string()),
+                    "{stderr}"
+                );
+            }
+            assert_eq!(
+                run.child.wait().unwrap().code(),
+                Some(if expired { 125 } else { code })
+            );
+            if primary {
+                assert_eq!(stderr, format!("{CLEANUP_TIMEOUT}\n"));
+            } else {
+                assert_eq!(alive(run.pids[1].1), expired);
+                assert!(!stderr.contains(DENIED));
+                assert_eq!(
+                    stderr.contains("task primary result or valid control missing"),
+                    invalid,
+                    "{stderr}"
+                );
+                assert_eq!(
+                    stderr.matches(CLEANUP_TIMEOUT).count(),
+                    usize::from(expired),
+                    "{tag}: {stderr}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn quiet_does_not_confirm_cleanup_of_a_denied_survivor() {
+        for (tag, debug) in [("quiet-default", false), ("quiet-debug", true)] {
+            let options = [
+                "--quiet",
+                "--grace",
+                "300ms",
+                "--fatal-grace",
+                "150ms",
+                "--cleanup-deadline",
+                "1500ms",
+            ];
+            let Some(mut run) = Boundary::start_with_debug(tag, &options, SCRIPT, debug) else {
+                return;
+            };
+            if !run.ready(kinds()) {
+                return;
+            }
+            fs::write(run.dir.join("go"), b"go").unwrap();
+            poll(
+                Duration::from_secs(8),
+                "quiet cleanup deadline failure",
+                || run.child.try_wait().unwrap().is_some(),
+            );
+            let stderr = run.stderr();
+            assert!(!stderr.contains(DENIED), "{stderr}");
+            let root = run.pids[1].1;
+            let result = run.child.wait().unwrap().code();
+            if cfg!(target_os = "linux") && result == Some(23) {
+                assert!(!alive(root), "cgroup.kill left the root helper alive");
+                assert!(!stderr.contains(FALLBACK), "{stderr}");
+            } else {
+                assert_eq!(result, Some(125), "{stderr}");
+                assert!(
+                    alive(root),
+                    "denied survivor disappeared before the deadline"
+                );
+                assert_eq!(stderr.matches(CLEANUP_TIMEOUT).count(), 1, "{stderr}");
+                assert_eq!(
+                    stderr.contains(FALLBACK),
+                    cfg!(target_os = "linux") && debug,
+                    "{stderr}"
+                );
+            }
+            assert!(
+                run.pids
+                    .iter()
+                    .all(|(kind, pid)| *kind == "root" || !alive(*pid))
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn surviving_role_reports_expiry_once() {
+        use process::{PidfdFlags, pidfd_open, pidfd_send_signal};
+        for (tag, kill_owner, during) in [
+            ("anchor-before", false, false),
+            ("anchor-during", false, true),
+            ("owner-during", true, true),
+        ] {
+            let Some(mut run) = Boundary::start(tag, DEADLINE_OPTIONS, SCRIPT) else {
+                return;
+            };
+            if !run.ready(kinds()) {
+                return;
+            }
+            let owner = run.child.id();
+            let anchor: i32 = fs::read_to_string(format!("/proc/{owner}/task/{owner}/children"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let fd = pidfd_open(Pid::from_raw(anchor).unwrap(), PidfdFlags::empty()).unwrap();
+            let fallback = !cgroup_backend(&run.stderr());
+            if during {
+                fs::write(run.dir.join("go"), b"go").unwrap();
+                poll(Duration::from_secs(2), "first denied signal", || {
+                    run.stderr().contains(DENIED)
+                });
+                assert!(alive(run.pids[1].1));
+            }
+            if kill_owner {
+                run.child.kill().unwrap();
+                assert!(!run.child.wait().unwrap().success());
+                poll(Duration::from_secs(8), "anchor exit", || !alive(anchor));
+            } else {
+                pidfd_send_signal(&fd, Signal::KILL).unwrap();
+                poll(Duration::from_secs(8), "owner exit", || {
+                    run.child.try_wait().unwrap().is_some()
+                });
+                assert_eq!(run.child.wait().unwrap().code(), Some(125));
+            }
+            let stderr = run.stderr();
+            assert_eq!(
+                stderr.matches(CLEANUP_TIMEOUT).count(),
+                usize::from(fallback),
+                "{tag}: {stderr}"
+            );
+            for &(kind, pid) in &run.pids {
+                assert_eq!(alive(pid), fallback && kind == "root", "{tag}: {kind}");
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn anchor_inherits_quiet_after_owner_loss() {
+        for (tag, options, quiet) in [
+            ("anchor-default", &[][..], false),
+            ("anchor-quiet", &["--quiet"][..], true),
+        ] {
+            let Some(mut run) = Boundary::start(tag, options, SCRIPT) else {
+                return;
+            };
+            if !run.ready(kinds()) {
+                return;
+            }
+            let owner = run.child.id();
+            let anchor: i32 = fs::read_to_string(format!("/proc/{owner}/task/{owner}/children"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let fallback = run.stderr().contains(FALLBACK);
+            assert!(!run.stderr().contains(DENIED));
+            run.child.kill().unwrap();
+            assert!(!run.child.wait().unwrap().success());
+            poll(Duration::from_secs(8), "surviving anchor cleanup", || {
+                !alive(anchor)
+            });
+            let stderr = run.stderr();
+            assert!(
+                run.pids
+                    .iter()
+                    .all(|(kind, pid)| *kind == "root" || !alive(*pid)),
+                "{stderr}"
+            );
+            assert_eq!(alive(run.pids[1].1), fallback, "{stderr}");
+            assert_eq!(
+                stderr.matches(CLEANUP_TIMEOUT).count(),
+                usize::from(fallback),
+                "{stderr}"
+            );
+            assert_eq!(stderr.contains(DENIED), !quiet && fallback, "{stderr}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nested_run_does_not_inherit_quiet() {
+        let script = format!(
+            r#"exec "$4" run --grace 300ms --fatal-grace 150ms --cleanup-deadline 1500ms -- /bin/sh -c '{SCRIPT}' sh "$1" "$2" "$3""#
+        );
+        let Some(mut run) = Boundary::start("nested-quiet", &["--quiet"], &script) else {
+            return;
+        };
+        if !run.ready(kinds()) {
+            return;
+        }
+        fs::write(run.dir.join("go"), b"go").unwrap();
+        poll(Duration::from_secs(8), "inner denial report", || {
+            run.stderr().contains(DENIED)
+        });
+        poll(
+            Duration::from_secs(6),
+            "inner signalable descendants removed",
+            || {
+                run.pids
+                    .iter()
+                    .all(|(kind, pid)| *kind == "root" || !alive(*pid))
+            },
+        );
+        fs::write(run.dir.join("release"), b"go").unwrap();
+        poll(Duration::from_secs(8), "nested owner completion", || {
+            run.child.try_wait().unwrap().is_some()
+        });
+        assert_eq!(
+            run.child.wait().unwrap().code(),
+            Some(23),
+            "{}",
+            run.stderr()
+        );
+        assert!(!alive(run.pids[1].1));
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -383,7 +833,7 @@ exit 23"#;
 
     #[test]
     fn descendant_across_access_boundary_keeps_status_and_reports_denial() {
-        let Some(mut run) = Boundary::start("status", &[], SCRIPT) else {
+        let Some(mut run) = Boundary::start_with_debug("status", &[], SCRIPT, false) else {
             return;
         };
         if !run.ready(kinds()) {
@@ -398,6 +848,8 @@ exit 23"#;
             "procward stopped cleanup instead of reporting the denied descendant: {}",
             run.stderr()
         );
+        assert!(run.stderr().contains(DENIED), "{}", run.stderr());
+        assert!(!run.stderr().contains(FALLBACK), "{}", run.stderr());
         let allowed: Vec<i32> = run
             .pids
             .iter()

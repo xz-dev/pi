@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: BSD-3-Clause
-"""Build size-first distributions; measure startup without making it a gate."""
+"""Build performance-first (opt-level 3) distributions; measure sizes/startup without making them a gate."""
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shlex
 import shutil
+import stat
 import statistics
 import subprocess
 import sys
@@ -113,14 +115,24 @@ def package(binary, target, debug, output):
         else:
             shutil.copy2(source, symbols)
     archive = output / f"procward-{target}{suffix}.zip"
-    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as bundle:
-        bundle.write(frozen, binary.name)
-        if symbols:
-            for path in sorted(symbols.rglob("*")) if symbols.is_dir() else [symbols]:
-                if path.is_file():
-                    bundle.write(path, path.relative_to(output))
-        for source, name in [("LICENSE", "LICENSE"), ("README.md", "README.md"), ("docs/third-party-licenses.md", "third-party-licenses.md")]:
-            bundle.write(source, name)
+    entries = {
+        binary.name: frozen,
+        "LICENSE": Path("LICENSE"),
+        "README.md": Path("README.md"),
+        "third-party-licenses.md": Path("docs/third-party-licenses.md"),
+    }
+    if symbols:
+        for path in symbols.rglob("*") if symbols.is_dir() else [symbols]:
+            if path.is_file():
+                entries[path.relative_to(output).as_posix()] = path
+    with zipfile.ZipFile(archive, "w") as bundle:
+        for name, source in sorted(entries.items()):
+            # Do not copy the runner's file timestamps or permission modes.
+            entry = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            entry.create_system = 3  # ZIP UNIX attributes, including on Windows.
+            mode = 0o755 if name == binary.name else 0o644
+            entry.external_attr = (stat.S_IFREG | mode) << 16
+            bundle.writestr(entry, source.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
     with zipfile.ZipFile(archive) as bundle:
         if bundle.testzip() is not None or bundle.read(binary.name) != frozen.read_bytes():
             raise RuntimeError(f"zip round trip failed: {archive}")
@@ -139,15 +151,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--measure", action="store_true", help="compare opt-level 2/3/s/z, then rebuild smallest")
+    mode.add_argument("--measure", action="store_true", help="compare opt-level 2/3/s/z sizes, then rebuild with opt-level 3")
     mode.add_argument("--package", action="store_true", help="package previously measured binary after fixtures pass")
     parser.add_argument("--runner", default="")
     args = parser.parse_args()
     target = args.target
     extension = ".exe" if "windows" in target else ""
-    root = Path("target") / target
-    binary = root / "dist" / ("procward" + extension)
     env = os.environ.copy()
+    triple = target
+    products = ["--bins", "--examples"]
+    android = target.startswith("android-")
+    if android:
+        helper = runpy.run_path(str(Path(__file__).with_name("build-android.py")))
+        triple, elf_class, machine = helper["TARGETS"][target]
+        env["RUSTFLAGS"] = helper["STATIC_FLAGS"]
+        products = ["--bin", "procward"]
+    root = Path(env.get("CARGO_TARGET_DIR", "target")) / triple
+    binary = root / "dist" / ("procward" + extension)
     output = Path("artifacts") / target
     output.mkdir(parents=True, exist_ok=True)
     if args.package:
@@ -156,32 +176,47 @@ def main():
         chosen = report["selected_opt_level"]
         env["CARGO_PROFILE_DIST_OPT_LEVEL"] = chosen
     else:
-        candidates = ["2", "3", "s", "z"] if args.measure else [env.get("CARGO_PROFILE_DIST_OPT_LEVEL", "z")]
+        candidates = ["2", "3", "s", "z"] if args.measure else [env.get("CARGO_PROFILE_DIST_OPT_LEVEL", "3")]
         rows = []
         for level in candidates:
             env["CARGO_PROFILE_DIST_OPT_LEVEL"] = level
-            run("cargo", "build", "--locked", "--profile", "dist", "--target", target, "--bin", "procward", env=env)
-            rows.append({"opt_level": level, "bytes": binary.stat().st_size, "startup_median_ms": round(startup(binary, args.runner), 3)})
-        chosen = min(rows, key=lambda row: row["bytes"])["opt_level"]
+            run("cargo", "build", "--locked", "--profile", "dist", "--target", triple, "--bin", "procward", env=env)
+            median = None if android else round(startup(binary, args.runner), 3)
+            rows.append({"opt_level": level, "bytes": binary.stat().st_size, "startup_median_ms": median})
+        # Performance first: always ship opt-level 3; the other candidates are measured for reporting only.
+        chosen = "3" if args.measure else rows[0]["opt_level"]
         env["CARGO_PROFILE_DIST_OPT_LEVEL"] = chosen
-        run("cargo", "build", "--locked", "--profile", "dist", "--target", target, "--bins", "--examples", env=env)
+        run("cargo", "build", "--locked", "--profile", "dist", "--target", triple, *products, env=env)
         report = {"target": target, "selected_opt_level": chosen, "measurements": rows, "dist_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "startup": "21 warm-cache --version process launches after 3 warmups; informational"}
-    dependency_report = dependencies(binary, target)
+    if android:
+        helper["verify_static_elf"](binary, elf_class, machine)
+        report["startup"] = "Not measured: Android static ELF checks only"
+    dependency_report = dependencies(binary, triple)
     if args.package:
         report["release_zip_bytes"] = package(binary, target, False, output)
         debug_env = env.copy()
         if "darwin" in target:
             debug_env["CARGO_PROFILE_DEV_SPLIT_DEBUGINFO"] = "packed"
-        run("cargo", "build", "--locked", "--target", target, "--bins", "--examples", env=debug_env)
+        if "windows" in target and "PROCWARD_WINDOWS_DEBUG_RUSTFLAGS" in env:
+            # Keep the existing MSVC toolchain for the shipped dist binary and fixtures.
+            debug_env.update(CARGO_ENCODED_RUSTFLAGS=env["PROCWARD_WINDOWS_DEBUG_RUSTFLAGS"],
+                             CARGO_PROFILE_DEV_LTO="thin", CARGO_PROFILE_DEV_OPT_LEVEL="0")
+        run("cargo", "build", "--locked", "--target", triple, *products, env=debug_env)
         debug = root / "debug" / ("procward" + extension)
+        if android:
+            helper["verify_static_elf"](debug, elf_class, machine)
         debug_symbols(debug, target)
-        dependency_report += dependencies(debug, target)
+        dependency_report += dependencies(debug, triple)
         report["debug_zip_bytes"] = package(debug, target, True, output)
+        from release_inputs import write_inputs
+
+        write_inputs(output, target, chosen, debug_env, dist_env=env)
     (output / "dependencies.txt").write_text(dependency_report)
     (output / "measurements.json").write_text(json.dumps(report, indent=2) + "\n")
     summary = f"## {target} — dist\n\n| opt-level | binary bytes | startup median ms |\n| --- | ---: | ---: |\n"
     summary += "".join(f"| {row['opt_level']} | {row['bytes']} | {row['startup_median_ms']} |\n" for row in rows)
-    summary += f"\nSelected **{chosen}** by smallest binary, never by startup. {report['startup']}.\n"
+    note = " (opt-level 3 for runtime performance; other candidates measured for size comparison only)" if args.measure else ""
+    summary += f"\nSelected **{chosen}**{note}. {report['startup']}.\n"
     if args.runner:
         summary += "\nEmulated (qemu-user), including container launch overhead; host-kernel semantics, timings not representative.\n"
     if args.package:
