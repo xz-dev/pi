@@ -6,9 +6,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { executeBashWithOperations } from "../src/core/bash-executor.ts";
 import { execCommand } from "../src/core/exec.ts";
-import { createBashToolDefinition, createLocalBashOperations } from "../src/core/tools/bash.ts";
 import { createProcessRegistry } from "../src/core/process-registry.ts";
 import { runWithToolProcessScope } from "../src/core/tool-process-scope.ts";
+import { createBashToolDefinition, createLocalBashOperations } from "../src/core/tools/bash.ts";
 import { prepareOwnedSpawn } from "../src/core/tools/owned-exec.ts";
 import { waitForChildProcess } from "../src/utils/child-process.ts";
 
@@ -115,7 +115,7 @@ describe.skipIf(process.platform === "win32")("procward task control adapter", (
 
 	test("returns the primary result at X while the task is reaping, not background", async () => {
 		const { owned, registry, child } = fixture("PROCWARD/1 C kernel\n", true, 7);
-		expect(owned.args).toEqual(["run", "--quiet", "--control-fd", "3", "--", "command", "argument"]);
+		expect(owned.args).toEqual(["run", "--control-fd", "3", "--", "command", "argument"]);
 		const result = await waitForChildProcess(child, owned.primaryExit);
 		expect(result).toBe(7);
 		expect(child.exitCode).toBeNull();
@@ -292,11 +292,17 @@ describe.skipIf(process.platform === "win32")("owned command completion", () => 
 		vi.stubEnv("PI_PROCWARD_BIN", writeProtocolPeer());
 		const registry = createProcessRegistry();
 		const abort = new AbortController();
-		const execution = execCommand("never-run", ["cancel-unconfirmed"], process.cwd(), { signal: abort.signal }, {
-			registry,
-			purpose: "pi.exec completion fixture",
-			provenance: { toolName: "pi.exec", toolCallId: "exec-abort" },
-		});
+		const execution = execCommand(
+			"never-run",
+			["cancel-unconfirmed"],
+			process.cwd(),
+			{ signal: abort.signal },
+			{
+				registry,
+				purpose: "pi.exec completion fixture",
+				provenance: { toolName: "pi.exec", toolCallId: "exec-abort" },
+			},
+		);
 		await vi.waitFor(() => expect(registry.list()).toHaveLength(1));
 		abort.abort();
 		await expect(execution).resolves.toMatchObject({
@@ -360,7 +366,7 @@ test.skipIf(process.platform === "win32")(
 			// This is a controlled Unix Node peer; actual Windows CRT execution is
 			// a separate platform gate, not something this dispatch test proves.
 			const { owned, child } = fixture("PROCWARD/1 S {pid} kernel\nPROCWARD/1 X 7\nPROCWARD/1 C kernel\n");
-			expect(owned.args).toEqual(["run", "--quiet", "--control-fd", "3", "--", "command", "argument"]);
+			expect(owned.args).toEqual(["run", "--control-fd", "3", "--", "command", "argument"]);
 			expect(owned.stdio).toEqual(["ignore", "pipe", "pipe", "pipe"]);
 			expect(await waitForChildProcess(child, owned.primaryExit)).toBe(7);
 			expect(await owned.completion).toEqual({ exitCode: 7, scope: "kernel", unconfirmed: false });
