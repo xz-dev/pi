@@ -4,7 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
-import { extname, join, relative, sep } from "node:path";
+import { join, relative, sep } from "node:path";
 
 const HOST_PACKAGES = [
 	{ name: "@earendil-works/pi-coding-agent", dir: "packages/coding-agent", entries: ["package.json", "dist"] },
@@ -229,22 +229,12 @@ function listJsFiles(dir) {
 	return files;
 }
 
-const RUNTIME_FILE_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".json", ".node", ".wasm", ".dll"]);
-
+// Only dependency placement belongs to the resolver. Keep package data, types, maps and licenses intact.
 function copyPackageTree(source, dest) {
 	mkdirSync(dest, { recursive: true });
 	for (const entry of readdirSync(source, { withFileTypes: true })) {
 		if (entry.name === "node_modules") continue;
-		const from = join(source, entry.name);
-		const to = join(dest, entry.name);
-		if (entry.isDirectory()) {
-			copyPackageTree(from, to);
-			continue;
-		}
-		// Dependency trees include sources and maps the runtime never loads. Windows
-		// cold extraction pays for every one of those files.
-		if (entry.name !== "package.json" && extname(entry.name) !== "" && !RUNTIME_FILE_EXTENSIONS.has(extname(entry.name).toLowerCase())) continue;
-		cpSync(from, to, { dereference: true });
+		cpSync(join(source, entry.name), join(dest, entry.name), { recursive: true, dereference: true });
 	}
 }
 
