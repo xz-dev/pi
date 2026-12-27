@@ -38,17 +38,7 @@ import { procwardIncluded } from "./procward-build.ts";
 const BOOTSTRAP_NONCE = "PI_PROCWARD_BOOTSTRAP_NONCE";
 
 // Pi owns the session shutdown budget, independently of procward's CLI defaults.
-const SESSION_OWNER_OPTIONS = [
-	"run",
-	"--quiet",
-	"--grace",
-	"6s",
-	"--fatal-grace",
-	"3s",
-	"--cleanup-deadline",
-	"7500ms",
-	"--",
-];
+const SESSION_OWNER_OPTIONS = ["run", "--grace", "6s", "--fatal-grace", "3s", "--cleanup-deadline", "7500ms", "--"];
 
 let ownerLossObserver: OwnerLossObserver | undefined;
 let ownerLossDeadline: NodeJS.Timeout | undefined;
