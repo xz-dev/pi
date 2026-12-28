@@ -262,7 +262,7 @@ describe("distribution plugin config", () => {
 		expect(loader.takeStartupNotices()).toEqual([]);
 	});
 
-	it("keeps non-interactive stdout clean while creating the config", async () => {
+	it("keeps non-interactive stdout clean and leaves TokenEconomizer unconfigured with the shipped list", async () => {
 		createSettings();
 		const cliPath = resolve(__dirname, "../src/cli.ts");
 		const resolverUrl = pathToFileURL(resolve(__dirname, "../src/experimental/source-resolver.ts")).href;
@@ -296,7 +296,7 @@ describe("distribution plugin config", () => {
 		expect(code).toBe(0);
 		expect(stdout).toBe("");
 		expect(stderr).not.toContain("TokenEconomizer 已配置");
-		expect(existsSync(join(homeDir, ".tokeneconomizer", "config.json"))).toBe(true);
+		expect(existsSync(join(homeDir, ".tokeneconomizer", "config.json"))).toBe(false);
 	});
 
 	it("returns the interactive notice from the resource loader only after creating the file", async () => {
