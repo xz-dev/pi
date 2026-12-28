@@ -40,14 +40,22 @@ describe("distribution packages", () => {
 		};
 	}
 
-	it("offers native MCP without removed Caveman packages and keeps one TokenEconomizer", () => {
-		const sources = DISTRIBUTION_PACKAGES.map((pkg) => (typeof pkg === "string" ? pkg : pkg.source));
-		expect(sources).toHaveLength(30);
-		expect(new Set(sources).size).toBe(sources.length);
-		expect(sources).not.toContain("npm:pi-mcp-adapter");
-		expect(sources).not.toContain("npm:@caveman-ai/pi");
-		expect(sources).not.toContain("git:github.com/JuliusBrussee/caveman");
-		expect(sources.filter((source) => source === "git:github.com/microsoft/TokenEconomizer")).toHaveLength(1);
+	it("offers only the selected distribution packages in load order", () => {
+		expect(DISTRIBUTION_PACKAGES).toEqual([
+			"git:github.com/xz-dev/pi-continuity",
+			"git:github.com/xz-dev/pi-notify",
+			"git:github.com/xz-dev/pi-retry",
+			"git:github.com/xz-dev/pi-continue-watchdog",
+			"git:github.com/xz-dev/pi-reflect-watchdog",
+			"git:github.com/xz-dev/pi-double-confirm-interrupt",
+			"git:github.com/xz-dev/pi-abort-command",
+			"git:github.com/xz-dev/openai-api-pi-extension",
+			"git:github.com/xz-dev/pi-end-conversation",
+			"git:github.com/xz-dev/pi-audit-todo",
+			"git:github.com/xz-dev/pi-audit-ask",
+			"git:github.com/xz-dev/pi-the-right-shell",
+			"git:github.com/xz-dev/pi-stash",
+		]);
 	});
 
 	it("resolves and lists the fallback without saving it in an existing user file", async () => {
