@@ -1,12 +1,15 @@
-/** Babel rewrite that directs explicit child_process imports in transformed extension code to the scoped binding. */
+/** Rewrite that directs explicit child_process imports in transformed extension code to the scoped binding. */
 
-import type { Jiti } from "jiti";
 import { countJitiTransform } from "./extension-startup-diagnostics.ts";
 import { extensionNodeFallbackChildProcess } from "./node-fallback-child-process.ts";
 import { extensionNodeFallbackModule } from "./node-fallback-module.ts";
+import {
+	EXTENSION_NODE_FALLBACK_CHILD_PROCESS_MODULE,
+	EXTENSION_NODE_FALLBACK_MODULE_MODULE,
+	rewriteNativeModuleSpecifiers,
+} from "./node-fallback-specifier-scan.ts";
 
-export const EXTENSION_NODE_FALLBACK_CHILD_PROCESS_MODULE = "pi-internal-extension-node-fallback-child-process";
-export const EXTENSION_NODE_FALLBACK_MODULE_MODULE = "pi-internal-extension-node-fallback-module";
+export { EXTENSION_NODE_FALLBACK_CHILD_PROCESS_MODULE, EXTENSION_NODE_FALLBACK_MODULE_MODULE };
 
 interface StringLiteralNode {
 	type?: string;
@@ -79,34 +82,8 @@ function countExtensionJitiTransform() {
 }
 
 /** Retain the original module text except for actual imports of the scoped process binding. */
-export function nativeExtensionModuleSource(jiti: Jiti, filename: string, source: string): string {
-	const ranges: Array<{ start: number; end: number; replacement: string }> = [];
-	const visitor = specifierVisitor((node) => {
-		const replacement = replacementSpecifier(node);
-		if (replacement !== undefined && node?.start !== undefined && node.end !== undefined)
-			ranges.push({ start: node.start, end: node.end, replacement });
-	});
-	// Use the parser already bundled with jiti, before its CommonJS transform. Bun evaluates the original ESM.
-	jiti.transform({
-		filename,
-		source,
-		babel: {
-			plugins: [
-				() => ({
-					pre(file: { path: { traverse(visitors: typeof visitor): void } }) {
-						file.path.traverse(visitor);
-					},
-				}),
-			],
-		},
-	});
-	let start = 0;
-	const parts: string[] = [];
-	for (const range of ranges) {
-		parts.push(source.slice(start, range.start), `"${range.replacement}"`);
-		start = range.end;
-	}
-	return parts.length ? parts.join("") + source.slice(start) : source;
+export function nativeExtensionModuleSource(source: string): string {
+	return rewriteNativeModuleSpecifiers(source);
 }
 
 /** jiti options fragment plus the virtual module object for one extension loader. */

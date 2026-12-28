@@ -75,13 +75,6 @@ async function install(): Promise<void> {
 		"child-process": extensionNodeFallbackChildProcess,
 		module: extensionNodeFallbackModule,
 	};
-	const { createJiti } = await import("./jiti-static-loader.ts");
-	const fallbackLoader = (await import("./node-fallback-transform.ts")).extensionNodeFallbackLoaderOptions();
-	const jiti: ReturnType<typeof createJiti> = createJiti(import.meta.url, {
-		moduleCache: false,
-		fsCache: false,
-		transformOptions: fallbackLoader.transformOptions,
-	});
 	// Files reached from an attributed native module stay attributed for their own dependencies.
 	const attributed = new Set<string>();
 	let rewriting = false;
@@ -176,7 +169,7 @@ async function install(): Promise<void> {
 			rewriting = true;
 			try {
 				const contents = cachedNativeModuleSource(loaded.format === "module" ? "esm" : "cjs", path, source, () =>
-					nativeExtensionModuleSource(jiti, path, source),
+					nativeExtensionModuleSource(source),
 				);
 				return { ...loaded, source: contents };
 			} catch {
