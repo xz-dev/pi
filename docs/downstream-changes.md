@@ -361,8 +361,6 @@ Extension tooling, skills, and subprocess environment.
   - Limits: A variable `import()`, a directory entry, or a missing dependency stays on jiti. Node has no `Bun.build` and records jiti. A dependency refresh uses jiti until the next install prepare. esbuild stays a repository tool and is not on the install path.
   - Details: [Extension loading](extension-loading.md)
   - Patch branch: [`patch/node-extension-runtime`](https://github.com/xz-dev/pi/tree/patch/node-extension-runtime) (replaces legacy `patch/extension-prebundle` in replay; old branch kept on remote)
-- On Windows, the environment daemon cancels HTTP reads by shutting down the connected socket. A duplicated socket can reject shutdown and leave the read blocked. Other platforms retain their existing cancellation path.
-  - Patch branch: [`patch/env-windows-http-cancel`](https://github.com/xz-dev/pi/tree/patch/env-windows-http-cancel)
 - An HTTP `timeoutMs` that does not fit in an i64 number of seconds is `EINVAL` before the daemon connects, on every OS. A longer value is not turned into the socket error of a closed port.
   - Patch branch: [`patch/env-http-timeout-range`](https://github.com/xz-dev/pi/tree/patch/env-http-timeout-range)
 - Two processes can append to one JSONL session on every release target. `native/session-lock/build.mjs` is the only producer of `session-lock.node`: the release job and every test run compile it for the machine they are on. No platform binary is committed. Publish acceptance fails a target when the staged `pi` does not hold two locks.
