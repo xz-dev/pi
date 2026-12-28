@@ -860,6 +860,10 @@ test("Linux archive smoke provisions a headless display without bypassing clipbo
   assert.match(muslSmoke?.run ?? "", /musl-libraries:\/musl-libraries:ro/);
   assert.match(muslSmoke?.run ?? "", /-e GITHUB_SHA/);
   const tuiCommand = muslSmoke.run.split("\n").find((line) => line.includes("bun scripts/smoke-bun-tui.mjs"));
+  const pull = muslSmoke.run.indexOf('docker pull "$PI_XZ_CONTAINER_IMAGE"');
+  assert.ok(pull >= 0 && pull < muslSmoke.run.indexOf(tuiCommand), "pull the pinned image before timing the TUI");
+  assert.equal(muslSmoke.env.PI_XZ_CONTAINER_IMAGE, "${{ matrix.containerImage }}");
+  assert.match(tuiCommand, /20s docker run --pull=never .*"\$PI_XZ_CONTAINER_IMAGE" bun scripts\/smoke-bun-tui\.mjs/);
   assert.doesNotMatch(tuiCommand, /LD_LIBRARY_PATH|musl-libraries/);
   assert.match(tuiCommand, /--network none/);
   assert.equal(syncSteps.find((step) => step.name === "Test release packaging scripts")?.run, "npm run test:scripts");
