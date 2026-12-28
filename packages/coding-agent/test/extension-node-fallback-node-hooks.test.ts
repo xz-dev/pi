@@ -9,8 +9,8 @@ interface RegisteredHooks {
 	load?: (
 		url: string,
 		context: Record<string, unknown>,
-		nextLoad: (url: string, context: Record<string, unknown>) => { format: string; source: string },
-	) => { format: string; source: string };
+		nextLoad: (url: string, context: Record<string, unknown>) => { format: string | undefined; source: string },
+	) => { format: string | undefined; source: string };
 }
 
 describe("node-fallback-node-hooks host package boundary", () => {
@@ -146,5 +146,7 @@ describe("node-fallback-node-hooks host package boundary", () => {
 		expect(loadUrl(hostChunkUrl)).toBe(source);
 		expect(loadUrl(siblingPrefixUrl)).toContain("pi-internal-extension-node-fallback-child-process");
 		expect(loadUrl(pluginDepUrl)).toContain("pi-internal-extension-node-fallback-child-process");
+		const undefinedFormat = hooks.load!(pluginDepUrl, {}, () => ({ format: undefined, source }));
+		expect(undefinedFormat.source).toContain("pi-internal-extension-node-fallback-child-process");
 	});
 });

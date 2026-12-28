@@ -18,6 +18,17 @@ const SHIM_SCHEME = "pi-extension-node-fallback:";
 const HOST_SDK_SCHEME = "pi-host-sdk:";
 const NATIVE_MODULE_EXTENSION_PATTERN = /\.[cm]?js$/i;
 
+/** Node may omit format for some CommonJS files, including large package mains. */
+function nativeRewriteKind(url: string, format: string | null | undefined): "esm" | "cjs" | undefined {
+	if (format === "module") return "esm";
+	if (format === "commonjs") return "cjs";
+	if (format != null) return undefined;
+	const path = url.split("?")[0] ?? "";
+	if (path.endsWith(".mjs")) return "esm";
+	if (path.endsWith(".cjs") || path.endsWith(".js")) return "cjs";
+	return undefined;
+}
+
 const CHILD_PROCESS_EXPORTS = [
 	"_forkChild",
 	"ChildProcess",
@@ -161,16 +172,15 @@ async function install(): Promise<void> {
 			const loaded = nextLoad(url, context);
 			const path = filePath(url);
 			if (rewriting || !path || !attributed.has(path) || loaded.source == null) return loaded;
-			if (loaded.format !== "commonjs" && loaded.format !== "module") return loaded;
+			const kind = nativeRewriteKind(url, loaded.format);
+			if (kind === undefined) return loaded;
 			const source =
 				typeof loaded.source === "string"
 					? loaded.source
 					: Buffer.from(loaded.source as Uint8Array).toString("utf8");
 			rewriting = true;
 			try {
-				const contents = cachedNativeModuleSource(loaded.format === "module" ? "esm" : "cjs", path, source, () =>
-					nativeExtensionModuleSource(source),
-				);
+				const contents = cachedNativeModuleSource(kind, path, source, () => nativeExtensionModuleSource(source));
 				return { ...loaded, source: contents };
 			} catch {
 				return loaded;
