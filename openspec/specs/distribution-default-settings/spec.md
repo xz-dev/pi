@@ -56,46 +56,26 @@
 
 ```json
 [
-  {
-    "source": "git:github.com/mattpocock/skills",
-    "skillOverrides": { "grill-with-docs": { "disableModelInvocation": false } }
-  },
-  "npm:context-mode",
-  "git:github.com/xz-dev/conventional-commits-skill",
-  "git:github.com/xz-dev/bdd-skill",
   "git:github.com/xz-dev/pi-continuity",
-  "git:github.com/xz-dev/downstream-fork-maintain-skill",
-  "git:github.com/xz-dev/acceptance-test-driven-development-skill",
   "git:github.com/xz-dev/pi-notify",
   "git:github.com/xz-dev/pi-retry",
   "git:github.com/xz-dev/pi-continue-watchdog",
   "git:github.com/xz-dev/pi-reflect-watchdog",
-  "git:github.com/championswimmer/pi-cache-graph",
-  "npm:pi-cache-optimizer",
   "git:github.com/xz-dev/pi-double-confirm-interrupt",
-  "git:github.com/DietrichGebert/ponytail",
-  "git:github.com/nicobailon/pi-subagents",
-  "git:github.com/nicobailon/pi-intercom",
   "git:github.com/xz-dev/pi-abort-command",
   "git:github.com/xz-dev/openai-api-pi-extension",
-  "git:github.com/leanprover/skills",
-  "npm:pi-web-access",
-  "git:github.com/xz-dev/SuperAgents-skill",
-  "git:github.com/xz-dev/pi-herdr-extension",
-  "git:github.com/xz-dev/pi-llm-as-jev",
-  "git:github.com/xz-dev/pi-hermes-skill-memory",
-  "npm:@nicknisi/pi-session-name",
   "git:github.com/xz-dev/pi-end-conversation",
-  "git:github.com/microsoft/TokenEconomizer",
   "git:github.com/xz-dev/pi-audit-todo",
-  "git:github.com/xz-dev/pi-audit-ask"
+  "git:github.com/xz-dev/pi-audit-ask",
+  "git:github.com/xz-dev/pi-the-right-shell",
+  "git:github.com/xz-dev/pi-stash"
 ]
 ```
 
-#### Scenario: 新用户使用原生 MCP 且不加载 Caveman
+#### Scenario: 新用户启用发行清单
 
 - **WHEN** 新用户在个人设置中显式设置 `{"enableBuiltinPackages":true}`，没有显式包声明或禁用记录，且默认包已安装
-- **THEN** 默认清单不引入 `npm:pi-mcp-adapter`；不包含 `npm:@caveman-ai/pi` 和 `git:github.com/JuliusBrussee/caveman`；`git:github.com/microsoft/TokenEconomizer` 只出现一次。
+- **THEN** 发行清单按上述顺序提供且仅提供这 13 个 Git 来源，各出现一次；原生 MCP 不受影响。
 
 ### Requirement: 相关分发插件首次启用时创建 TokenEconomizer 配置
 
@@ -134,7 +114,8 @@ Pi SHALL 按现有包身份合并发行清单和用户清单：npm 按包名，�
 
 #### Scenario: 用户接管带有 skillOverrides 的发行包
 
-- **WHEN** 用户在个人设置中显式设置 `{"enableBuiltinPackages":true}` 后执行 `pi install git:github.com/mattpocock/skills`，此前只有发行版声明了这个包
+- **GIVEN** 测试模板包含带有 `skillOverrides` 的 `git:github.com/mattpocock/skills` 对象声明
+- **WHEN** 用户在个人设置中显式设置 `{"enableBuiltinPackages":true}` 后执行 `pi install git:github.com/mattpocock/skills`
 - **THEN** 用户 `packages` 中出现该来源字符串，包只加载一次；发行版给 `grill-with-docs` 设置的 `disableModelInvocation: false` 不再应用。
 
 ### Requirement: 个人总开关默认停用发行包
@@ -169,18 +150,20 @@ Pi SHALL 按现有包身份合并发行清单和用户清单：npm 按包名，�
 
 #### Scenario: 手工禁用一条对象声明
 
+- **GIVEN** 测试模板包含带有 `skillOverrides` 的 `git:github.com/mattpocock/skills` 对象声明
+
 - **WHEN** 用户设置 `{"enableBuiltinPackages":true,"disabledPackages":["git:github.com/mattpocock/skills"]}`，且没有显式声明这个包
 - **THEN** 该发行包连同它的 `skillOverrides` 均不生效，不因发行清单重新安装；其他发行包不受影响。
 
 #### Scenario: 移除仅由发行版提供的包
 
-- **WHEN** 用户在个人设置中显式设置 `{"enableBuiltinPackages":true}` 后执行 `pi remove npm:context-mode`，该包只存在于发行清单
-- **THEN** 移除成功，`disabledPackages` 包含 `npm:context-mode`；重启或发行版更换该包版本后，均不会因发行清单而重新安装。
+- **WHEN** 用户在个人设置中显式设置 `{"enableBuiltinPackages":true}` 后执行 `pi remove git:github.com/xz-dev/pi-stash`，该包只存在于发行清单
+- **THEN** 移除成功，`disabledPackages` 包含 `git:github.com/xz-dev/pi-stash`；重启或发行版更换该包版本后，均不会因发行清单而重新安装。
 
 #### Scenario: 移除自己也安装过的发行包
 
-- **WHEN** 用户在个人设置中显式设置 `{"enableBuiltinPackages":true}` 后移除 `git:github.com/mattpocock/skills`，且用户清单显式声明过该仓库的某个 ref
-- **THEN** 用户声明被删除，禁用列表只保留一条 `git:github.com/mattpocock/skills`；发行版的对象声明不会重新生效。
+- **WHEN** 用户在个人设置中显式设置 `{"enableBuiltinPackages":true}` 后移除 `git:github.com/xz-dev/pi-stash`，且用户清单显式声明过该仓库的某个 ref
+- **THEN** 用户声明被删除，禁用列表只保留一条 `git:github.com/xz-dev/pi-stash`；发行版的声明不会重新生效。
 
 #### Scenario: 禁用后显式重装
 
