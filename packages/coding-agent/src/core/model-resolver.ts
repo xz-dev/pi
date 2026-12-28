@@ -605,10 +605,9 @@ export async function findInitialModel(options: {
 		const name = pending.get(id);
 		if (name === undefined || signal?.aborted) return;
 		pending.delete(id);
-		signal ??= AbortSignal.timeout(5000);
-		const { aborted, errors } = await modelRuntime.refresh({ providers: [id], signal });
-		if (aborted) warnings.push(`The ${name} model catalog refresh timed out.`);
-		else if (errors.has(id)) warnings.push(`Could not refresh the ${name} model catalog.`);
+		signal ??= AbortSignal.timeout(SELECTION_REFRESH_TIMEOUT_MS);
+		const warning = await refreshProviderCatalogForSelection(modelRuntime, id, name, signal);
+		if (warning) warnings.push(warning);
 	}
 
 	async function restore(provider: string, id: string) {
@@ -647,4 +646,70 @@ export async function findInitialModel(options: {
 		thinkingLevel: perModel ?? defaultThinkingLevel ?? DEFAULT_THINKING_LEVEL,
 		fallbackMessage: warnings.join(" ") || undefined,
 	};
+}
+
+const SELECTION_REFRESH_TIMEOUT_MS = 5000;
+
+/** Refresh one provider catalog and return the exact timeout or provider error, if any. */
+async function refreshProviderCatalogForSelection(
+	modelRuntime: ModelRuntime,
+	providerId: string,
+	providerName: string,
+	signal: AbortSignal,
+): Promise<string | undefined> {
+	const { aborted, errors } = await modelRuntime.refresh({ providers: [providerId], signal });
+	if (aborted) return `The ${providerName} model catalog refresh timed out.`;
+	const error = errors.get(providerId);
+	if (error) return `Could not refresh the ${providerName} model catalog: ${error.message}.`;
+	return undefined;
+}
+
+function cliModelProviderId(
+	modelRuntime: ModelRuntime,
+	cliProvider: string | undefined,
+	cliModel: string,
+): string | undefined {
+	if (cliProvider) {
+		return modelRuntime.getProviders().find((provider) => provider.id.toLowerCase() === cliProvider.toLowerCase())
+			?.id;
+	}
+	const slash = cliModel.indexOf("/");
+	if (slash <= 0) return undefined;
+	const prefix = cliModel.slice(0, slash);
+	return modelRuntime.getProviders().find((provider) => provider.id.toLowerCase() === prefix.toLowerCase())?.id;
+}
+
+/**
+ * Refresh dynamic provider catalogs before `--model` selection.
+ * Uses the same 5s bound as startup selection and reports the exact refresh error.
+ */
+export async function refreshCatalogsBeforeCliModelSelection(
+	modelRuntime: ModelRuntime,
+	cliProvider: string | undefined,
+	cliModel: string,
+): Promise<string | undefined> {
+	if (process.env.PI_OFFLINE !== undefined) return undefined;
+	const cached = resolveCliModel({ cliProvider, cliModel, modelRuntime });
+	if (cached.model && !cached.warning) return undefined;
+
+	const requested = cliModelProviderId(modelRuntime, cliProvider, cliModel);
+	const pending = modelRuntime.getProviders().filter((provider) => {
+		if (!provider.getDefaultModelId || !provider.refreshModels || !modelRuntime.hasConfiguredAuth(provider.id)) {
+			return false;
+		}
+		return requested === undefined || provider.id === requested;
+	});
+	if (pending.length === 0) return undefined;
+
+	const signal = AbortSignal.timeout(SELECTION_REFRESH_TIMEOUT_MS);
+	const warnings: string[] = [];
+	for (const provider of pending) {
+		if (signal.aborted) {
+			warnings.push(`The ${provider.name} model catalog refresh timed out.`);
+			continue;
+		}
+		const warning = await refreshProviderCatalogForSelection(modelRuntime, provider.id, provider.name, signal);
+		if (warning) warnings.push(warning);
+	}
+	return warnings.join(" ") || undefined;
 }

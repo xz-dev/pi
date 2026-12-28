@@ -246,7 +246,7 @@ describe("Radius provider", () => {
 				expect(fetch).toHaveBeenCalledTimes(["offline", "saved", "explicit"].includes(scenario) ? 0 : 1);
 				expect(modelFallbackMessage).toBe(
 					scenario === "failed"
-						? `Could not refresh the Radius model catalog. Using radius/${bundled}`
+						? `Could not refresh the Radius model catalog: private upstream details. Using radius/${bundled}`
 						: undefined,
 				);
 			} finally {

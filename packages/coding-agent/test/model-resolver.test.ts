@@ -12,6 +12,7 @@ import {
 	defaultModelPerProvider,
 	findInitialModel,
 	type ModelReferenceRequest,
+	refreshCatalogsBeforeCliModelSelection,
 	resolveCliModel,
 	resolveModelReference,
 	resolveModelScopeWithDiagnostics,
@@ -19,6 +20,7 @@ import {
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { createInMemoryModelRegistry, createModelRegistry, getModelRuntime } from "./model-runtime-test-utils.ts";
+import { allowNetwork } from "./test-network-env.ts";
 import { createTestResourceLoader } from "./utilities.ts";
 
 // Mock models for testing
@@ -942,6 +944,68 @@ describe("default model selection", () => {
 
 		expect(result.model?.provider).toBe("spark-two");
 		expect(result.model?.id).toBe("deepseek-v4-flash");
+	});
+
+	test("findInitialModel reports the exact catalog refresh error and keeps the cached model", async () => {
+		allowNetwork();
+		const cached = { ...mockModels[0], provider: "gateway", id: "cached" };
+		const refresh = vi.fn(async () => ({
+			aborted: false,
+			errors: new Map([["gateway", new Error("catalog down")]]),
+		}));
+		const modelRuntime = {
+			getProviders: () => [
+				{
+					id: "gateway",
+					name: "Gateway",
+					getDefaultModelId: () => "cached",
+					refreshModels: async () => {},
+				},
+			],
+			hasConfiguredAuth: () => true,
+			getModel: () => undefined,
+			getAvailableSnapshot: () => [cached],
+			getProvider: () => ({ getDefaultModelId: () => "cached" }),
+			refresh,
+		} as unknown as Parameters<typeof findInitialModel>[0]["modelRuntime"];
+
+		const result = await findInitialModel({ modelRuntime, scopedModels: [], isContinuing: false });
+		expect(refresh).toHaveBeenCalledOnce();
+		expect(result.model?.id).toBe("cached");
+		expect(result.fallbackMessage).toBe("Could not refresh the Gateway model catalog: catalog down.");
+	});
+
+	test("refreshCatalogsBeforeCliModelSelection skips a cached --model and reports refresh errors", async () => {
+		allowNetwork();
+		const cached = { ...mockModels[0], provider: "gateway", id: "live" };
+		const refresh = vi.fn(async () => ({
+			aborted: false,
+			errors: new Map([["gateway", new Error("catalog down")]]),
+		}));
+		const present = {
+			getModels: () => [cached],
+			getProviders: () => [
+				{
+					id: "gateway",
+					name: "Gateway",
+					getDefaultModelId: () => "live",
+					refreshModels: async () => {},
+				},
+			],
+			hasConfiguredAuth: () => true,
+			refresh,
+		} as unknown as Parameters<typeof refreshCatalogsBeforeCliModelSelection>[0];
+		expect(await refreshCatalogsBeforeCliModelSelection(present, "gateway", "live")).toBeUndefined();
+		expect(refresh).not.toHaveBeenCalled();
+
+		const missing = {
+			...present,
+			getModels: () => [],
+		} as unknown as Parameters<typeof refreshCatalogsBeforeCliModelSelection>[0];
+		expect(await refreshCatalogsBeforeCliModelSelection(missing, "gateway", "live")).toBe(
+			"Could not refresh the Gateway model catalog: catalog down.",
+		);
+		expect(refresh).toHaveBeenCalledOnce();
 	});
 
 	describe("persisted default model scoping", () => {
