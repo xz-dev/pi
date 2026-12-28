@@ -215,7 +215,6 @@ PATCH_ORDER=(
 	sigstore-pins
 	roam-terminal-archive
 	roam-vault-archive-boundary
-	env-windows-http-cancel
 	collapse-expanded-input
 	prompt-invocation-cards
 	plugin-dependency-updates

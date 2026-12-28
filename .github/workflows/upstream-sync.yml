@@ -121,7 +121,6 @@ jobs:
             +refs/heads/patch/sigstore-pins:refs/remotes/origin/patch/sigstore-pins \
             +refs/heads/patch/roam-terminal-archive:refs/remotes/origin/patch/roam-terminal-archive \
             +refs/heads/patch/roam-vault-archive-boundary:refs/remotes/origin/patch/roam-vault-archive-boundary \
-            +refs/heads/patch/env-windows-http-cancel:refs/remotes/origin/patch/env-windows-http-cancel \
             +refs/heads/patch/collapse-expanded-input:refs/remotes/origin/patch/collapse-expanded-input \
             +refs/heads/patch/prompt-invocation-cards:refs/remotes/origin/patch/prompt-invocation-cards \
             +refs/heads/patch/plugin-dependency-updates:refs/remotes/origin/patch/plugin-dependency-updates \
@@ -219,7 +218,6 @@ jobs:
             sigstore-pins \
             roam-terminal-archive \
             roam-vault-archive-boundary \
-            env-windows-http-cancel \
             collapse-expanded-input \
             prompt-invocation-cards \
             plugin-dependency-updates \
