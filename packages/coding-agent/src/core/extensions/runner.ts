@@ -2,6 +2,7 @@
  * Extension runner - executes extensions and manages their lifecycle.
  */
 
+import { isProxy } from "node:util/types";
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import {
 	getCurrentSystemMessage,
@@ -280,6 +281,39 @@ function snapshotEventHandlers(extensions: Extension[], event: ExtensionEvent["t
 
 function sameMessages(left: AgentMessage[], right: AgentMessage[]): boolean {
 	return left.length === right.length && left.every((message, index) => message === right[index]);
+}
+
+/** Copy mutable containers once per request. Node's structuredClone also copies every large string. */
+function tryCloneContext(messages: AgentMessage[]): AgentMessage[] | undefined {
+	const copies = new Map<object, object>();
+
+	function copy(source: object, depth: number): object | undefined {
+		const existing = copies.get(source);
+		if (existing) return existing;
+		// Leave deep or exotic custom details to the native clone before exhausting the JS stack.
+		if (depth > 128 || isProxy(source)) return undefined;
+		const array = Array.isArray(source);
+		const prototype = Object.getPrototypeOf(source);
+		if (!array && prototype !== Object.prototype && prototype !== null) return undefined;
+
+		const target = array ? new Array<unknown>(source.length) : {};
+		copies.set(source, target);
+		for (const key of Object.keys(source)) {
+			// Never invoke a getter before a possible fallback or assign through the prototype setter.
+			const descriptor = Object.getOwnPropertyDescriptor(source, key);
+			if (key === "__proto__" || !descriptor || !Object.hasOwn(descriptor, "value")) return undefined;
+			let value: unknown = descriptor.value;
+			if (typeof value === "function" || typeof value === "symbol") return undefined;
+			if (value !== null && typeof value === "object") {
+				value = copy(value, depth + 1);
+				if (value === undefined) return undefined;
+			}
+			(target as Record<string, unknown>)[key] = value;
+		}
+		return target;
+	}
+
+	return copy(messages, 0) as AgentMessage[] | undefined;
 }
 
 /**
@@ -1317,7 +1351,8 @@ export class ExtensionRunner {
 	 */
 	async emitContext(messages: AgentMessage[]): Promise<AgentMessage[]> {
 		const ctx = this.createContext();
-		let currentMessages = structuredClone(messages);
+		// Fall back for the entire graph so references across messages stay intact.
+		let currentMessages = tryCloneContext(messages) ?? structuredClone(messages);
 
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "context")) {
 			for (const handler of handlers) {
