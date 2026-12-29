@@ -127,7 +127,7 @@ function splitThinkingSuffix(text: string): { base: string; thinkingLevel: Think
 
 function splitProviderPrefix(
 	text: string,
-	models: readonly Model<Api>[],
+	models: readonly { provider: string }[],
 ): { provider: string; modelText: string } | undefined {
 	// Provider ids may contain "/" themselves (e.g. URL-derived ids), so match known ids, longest first
 	const lowerText = text.toLowerCase();
@@ -428,6 +428,80 @@ export interface ResolveCliModelResult {
 	error: string | undefined;
 }
 
+const SELECTION_REFRESH_TIMEOUT_MS = 5000;
+
+function cliModelError(error: string): ResolveCliModelResult {
+	return { model: undefined, warning: undefined, error };
+}
+
+function emptyCatalogError(provider: string): ResolveCliModelResult {
+	return cliModelError(
+		`No models available for registered provider "${provider}". Check your credentials and run pi --refresh --list-models.`,
+	);
+}
+
+function registeredCliProvider(runtime: ModelRuntime, provider: string) {
+	const id = provider.toLowerCase();
+	return runtime.getProviders().find((entry) => entry.id.toLowerCase() === id);
+}
+
+/** Only session startup may discover an explicitly named provider, never auth or metadata commands. */
+export async function resolveCliSessionModel(
+	options: Omit<Parameters<typeof resolveCliModel>[0], "inlineApiKey"> & { apiKey?: string },
+	signal?: AbortSignal,
+): Promise<ResolveCliModelResult> {
+	const { cliProvider, cliModel, modelRuntime, apiKey } = options;
+	const cached = resolveCliModel({ ...options, inlineApiKey: Boolean(apiKey) });
+	if (!cliModel || (cached.model && !apiKey) || (!cliProvider && !cliModel.includes("/"))) return cached;
+
+	const id =
+		cached.model?.provider ??
+		(cliProvider
+			? registeredCliProvider(modelRuntime, cliProvider)?.id
+			: splitProviderPrefix(
+					cliModel.trim(),
+					modelRuntime.getProviders().map(({ id }) => ({ provider: id })),
+				)?.provider);
+	if (!id || !modelRuntime.getProvider(id)?.refreshModels) return cached;
+	if (!apiKey && modelRuntime.getModels(id).length) return cached;
+
+	const deadline = AbortSignal.timeout(SELECTION_REFRESH_TIMEOUT_MS);
+	const selectionSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+	const failure = (message: string) => cliModelError(`${message} Run pi --refresh --list-models.`);
+	if (selectionSignal.aborted) return failure("Model catalog refresh cancelled.");
+	try {
+		// The offline phase of a key change can invalidate a warm, account-specific catalog.
+		if (apiKey) {
+			await modelRuntime.setRuntimeApiKey(id, apiKey, { signal: selectionSignal });
+			if (cached.model && modelRuntime.getModels(id).length) {
+				if (cached.warning) return resolveCliModel({ ...options, cliProvider: id, inlineApiKey: true });
+				const current = modelRuntime.getModel(id, cached.model.id);
+				if (current) return { ...cached, model: current };
+			}
+		}
+		if (!modelRuntime.hasConfiguredAuth(id)) return emptyCatalogError(id);
+		if (!modelRuntime.getModels(id).length) {
+			if (process.env.PI_OFFLINE !== undefined) return emptyCatalogError(id);
+			const { aborted, errors } = await modelRuntime.refreshForCliSelection(id, selectionSignal);
+			if (aborted) return failure("Model catalog refresh timed out or was cancelled.");
+			if (errors.has(id)) return failure("Could not refresh the model catalog.");
+		}
+	} catch {
+		return failure("Could not refresh the model catalog.");
+	}
+
+	// A different account may expose a similar id. Never substitute it or synthesize a custom id.
+	const models = modelRuntime.getAvailableSnapshot().filter((model) => model.provider === id);
+	if (!models.length) return emptyCatalogError(id);
+	const result = resolveModelReference(
+		{ text: cliModel, provider: id, thinkingSuffix: "strict", fuzzy: false },
+		models,
+		() => true,
+	);
+	if (result.status !== "resolved") return failure(`Model "${cliModel}" not found for provider "${id}".`);
+	return { model: result.model, thinkingLevel: result.thinkingLevel, warning: undefined, error: undefined };
+}
+
 /**
  * Resolve a single model from CLI flags.
  *
@@ -456,22 +530,17 @@ export function resolveCliModel(options: {
 	// Important: use *all* models here, not just models with pre-configured auth.
 	// This allows "--api-key" to be used for first-time setup.
 	const models = [...modelRuntime.getModels()];
+	const provider = cliProvider ? registeredCliProvider(modelRuntime, cliProvider)?.id : undefined;
+	if (cliProvider && !provider) {
+		return cliModelError(`Unknown provider "${cliProvider}". Use --list-models to see available providers/models.`);
+	}
+
+	if (provider && !models.some((model) => model.provider === provider)) return emptyCatalogError(provider);
 	if (models.length === 0) {
 		return {
 			model: undefined,
 			warning: undefined,
 			error: "No models available. Check your installation or add models to models.json.",
-		};
-	}
-
-	const provider = cliProvider
-		? models.find((m) => m.provider.toLowerCase() === cliProvider.toLowerCase())?.provider
-		: undefined;
-	if (cliProvider && !provider) {
-		return {
-			model: undefined,
-			warning: undefined,
-			error: `Unknown provider "${cliProvider}". Use --list-models to see available providers/models.`,
 		};
 	}
 
@@ -605,7 +674,7 @@ export async function findInitialModel(options: {
 		const name = pending.get(id);
 		if (name === undefined || signal?.aborted) return;
 		pending.delete(id);
-		signal ??= AbortSignal.timeout(5000);
+		signal ??= AbortSignal.timeout(SELECTION_REFRESH_TIMEOUT_MS);
 		const { aborted, errors } = await modelRuntime.refresh({ providers: [id], signal });
 		if (aborted) warnings.push(`The ${name} model catalog refresh timed out.`);
 		else if (errors.has(id)) warnings.push(`Could not refresh the ${name} model catalog.`);

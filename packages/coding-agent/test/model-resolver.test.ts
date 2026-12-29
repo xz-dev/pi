@@ -13,12 +13,14 @@ import {
 	findInitialModel,
 	type ModelReferenceRequest,
 	resolveCliModel,
+	resolveCliSessionModel,
 	resolveModelReference,
 	resolveModelScopeWithDiagnostics,
 } from "../src/core/model-resolver.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { createInMemoryModelRegistry, createModelRegistry, getModelRuntime } from "./model-runtime-test-utils.ts";
+import { allowNetwork } from "./test-network-env.ts";
 import { createTestResourceLoader } from "./utilities.ts";
 
 // Mock models for testing
@@ -478,6 +480,7 @@ describe("resolveCliModel", () => {
 	test("does not strip invalid :suffix as thinking level in --model (treat as raw id)", () => {
 		const registry = {
 			getModels: () => allModels,
+			getProviders: () => [{ id: "openai" }],
 		} as unknown as Parameters<typeof resolveCliModel>[0]["modelRuntime"];
 
 		const result = resolveCliModel({
@@ -494,6 +497,7 @@ describe("resolveCliModel", () => {
 	test("allows custom model ids for explicit providers without double prefixing", () => {
 		const registry = {
 			getModels: () => allModels,
+			getProviders: () => [{ id: "openrouter" }],
 		} as unknown as Parameters<typeof resolveCliModel>[0]["modelRuntime"];
 
 		const result = resolveCliModel({
@@ -510,6 +514,7 @@ describe("resolveCliModel", () => {
 	test("returns a clear error when there are no models", () => {
 		const registry = {
 			getModels: () => [],
+			getProviders: () => [{ id: "openai" }],
 		} as unknown as Parameters<typeof resolveCliModel>[0]["modelRuntime"];
 
 		const result = resolveCliModel({
@@ -656,6 +661,7 @@ describe("resolveCliModel", () => {
 		test("explicit --provider with custom model:thinking strips suffix correctly", () => {
 			const registry = {
 				getModels: () => modelsWithNeuralwatt,
+				getProviders: () => [{ id: "neuralwatt" }],
 			} as unknown as Parameters<typeof resolveCliModel>[0]["modelRuntime"];
 
 			const result = resolveCliModel({
@@ -687,6 +693,53 @@ describe("resolveCliModel", () => {
 			expect(result.model?.id).toBe("zai-org/GLM-5.1-FP8:high");
 			expect(result.thinkingLevel).toBeUndefined();
 		});
+	});
+});
+
+describe("resolveCliSessionModel", () => {
+	test.each(["timeout", "cancelled", "unconfigured"])("stops cold discovery: %s", async (scenario) => {
+		allowNetwork();
+		const credentials = AuthStorage.inMemory(
+			scenario === "unconfigured" ? {} : { gateway: { type: "api_key", key: "test" } },
+		);
+		const modelRuntime = getModelRuntime(await createInMemoryModelRegistry(credentials));
+		const controller = new AbortController();
+		const network = vi.fn();
+		modelRuntime.registerNativeProvider({
+			...modelRuntime.getProvider("openai")!,
+			id: "gateway",
+			auth: {
+				apiKey: {
+					name: "Test",
+					resolve: async ({ credential }) =>
+						credential ? { auth: { apiKey: credential.key }, source: "test" } : undefined,
+				},
+			},
+			getModels: () => [],
+			refreshModels: async ({ allowNetwork, signal }) => {
+				if (!allowNetwork) return;
+				network();
+				if (scenario === "cancelled") controller.abort();
+				if (!signal.aborted)
+					await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+			},
+		});
+		try {
+			await modelRuntime.refreshAfterRegistrationConvergence({ allowNetwork: false });
+			const result = await resolveCliSessionModel(
+				{ cliProvider: "gateway", cliModel: "live", modelRuntime },
+				scenario === "timeout" ? AbortSignal.timeout(100) : controller.signal,
+			);
+			expect(result.model).toBeUndefined();
+			expect(result.error).toContain("pi --refresh --list-models");
+			if (scenario === "unconfigured") expect(network).not.toHaveBeenCalled();
+			else {
+				expect(network).toHaveBeenCalledOnce();
+				expect(result.error).toContain(scenario === "timeout" ? "timed out" : "cancelled");
+			}
+		} finally {
+			await modelRuntime.dispose();
+		}
 	});
 });
 

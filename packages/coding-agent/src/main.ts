@@ -49,7 +49,12 @@ import { AuthStorage, ReadOnlyAuthStorage } from "./core/auth-storage.ts";
 import { exportFromFile } from "./core/export-html/index.ts";
 import type { InlineExtension } from "./core/extensions/types.ts";
 import { applyHttpProxySettings, configureHttpDispatcher } from "./core/http-dispatcher.ts";
-import { resolveCliModel, resolveModelScopeWithDiagnostics, type ScopedModel } from "./core/model-resolver.ts";
+import {
+	resolveCliModel,
+	resolveCliSessionModel,
+	resolveModelScopeWithDiagnostics,
+	type ScopedModel,
+} from "./core/model-resolver.ts";
 import { ModelRuntime } from "./core/model-runtime.ts";
 import { restoreStdout, takeOverStdout } from "./core/output-guard.ts";
 import type { ProgressEvent } from "./core/package-manager.ts";
@@ -490,17 +495,17 @@ export async function createSessionManager(
 	return SessionManager.create(cwd, sessionDir, { id: parsed.sessionId });
 }
 
-function buildSessionOptions(
+async function buildSessionOptions(
 	parsed: Args,
 	scopedModels: ScopedModel[],
 	hasExistingSession: boolean,
 	modelRuntime: ModelRuntime,
 	settingsManager: SettingsManager,
-): {
+): Promise<{
 	options: CreateAgentSessionOptions;
 	cliThinkingFromModel: boolean;
 	diagnostics: AgentSessionRuntimeDiagnostic[];
-} {
+}> {
 	const options: CreateAgentSessionOptions = {};
 	const diagnostics: AgentSessionRuntimeDiagnostic[] = [];
 	let cliThinkingFromModel = false;
@@ -515,13 +520,19 @@ function buildSessionOptions(
 		});
 	}
 	if (parsed.model) {
-		const resolved = resolveCliModel({
+		const request = {
 			cliProvider: parsed.provider,
 			cliModel: parsed.model,
 			cliThinking: parsed.thinking,
-			inlineApiKey: Boolean(parsed.apiKey),
 			modelRuntime,
-		});
+		};
+		const resolved =
+			parsed.help || parsed.listModels !== undefined
+				? resolveCliModel({ ...request, inlineApiKey: Boolean(parsed.apiKey) })
+				: await resolveCliSessionModel(
+						{ ...request, apiKey: parsed.apiKey },
+						modelRefreshTimeoutSignal(settingsManager),
+					);
 		if (resolved.warning) {
 			diagnostics.push({ type: "warning", message: resolved.warning });
 		}
@@ -910,7 +921,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			options: sessionOptions,
 			cliThinkingFromModel,
 			diagnostics: sessionOptionDiagnostics,
-		} = buildSessionOptions(
+		} = await buildSessionOptions(
 			parsed,
 			scopedModels,
 			sessionManager.buildSessionContext().messages.length > 0,
@@ -919,13 +930,27 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		);
 		diagnostics.push(...sessionOptionDiagnostics);
 
+		// An unresolved explicit model must not trigger SDK discovery or bind an inline key to a fallback.
+		if (parsed.model && !parsed.help && parsed.listModels === undefined) {
+			const failure = sessionOptionDiagnostics.find((entry) => entry.type === "error");
+			if (failure) {
+				await modelRuntime.dispose();
+				if (!isInitialRuntime) throw new Error(failure.message);
+				writeDiagnosticsToStderr(deduplicateDiagnostics([...startupSettingsDiagnostics, ...diagnostics]));
+				if (diagnostics.some((entry) => entry.message.includes("Failed to load extension"))) {
+					console.error(chalk.yellow(EXTENSION_LOAD_FAILURE_HINT));
+				}
+				process.exit(1);
+			}
+		}
+
 		if (parsed.apiKey) {
 			if (!sessionOptions.model) {
 				diagnostics.push({
 					type: "error",
 					message: "--api-key requires a model to be specified via --model, --provider/--model, or --models",
 				});
-			} else {
+			} else if (modelRuntime.getProviderAuthStatus(sessionOptions.model.provider).source !== "runtime") {
 				await modelRuntime.setRuntimeApiKey(sessionOptions.model.provider, parsed.apiKey);
 			}
 		}
