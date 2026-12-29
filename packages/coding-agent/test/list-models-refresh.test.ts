@@ -1,11 +1,14 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Model, Provider } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ENV_AGENT_DIR } from "../src/config.ts";
+import * as sessions from "../src/core/agent-session-runtime.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
+import { restoreStdout } from "../src/core/output-guard.ts";
 import type { ExtensionFactory } from "../src/core/sdk.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
 import { main } from "../src/main.ts";
 import { allowNetwork } from "./test-network-env.ts";
 
@@ -25,28 +28,38 @@ function model(id: string, provider = "list-refresh-test"): Model<"openai-comple
 }
 
 function catalogExtension(options: {
+	id?: string;
+	getDefaultModelId?: () => string;
 	cached?: Model<"openai-completions">;
+	cachedKey?: string;
 	refreshed?: Model<"openai-completions">;
 	failure?: Error;
-	onNetworkRefresh?: () => void;
+	onNetworkRefresh?: (key?: string) => void;
 }): ExtensionFactory {
 	return (pi) => {
 		let models: readonly Model<"openai-completions">[] = options.cached ? [options.cached] : [];
 		const provider: Provider<"openai-completions"> = {
-			id: "list-refresh-test",
+			id: options.id ?? "list-refresh-test",
+			getDefaultModelId: options.getDefaultModelId,
 			name: "List refresh test",
 			auth: {
 				apiKey: {
 					name: "Test API key",
-					resolve: async () => ({ auth: { apiKey: "test-key" }, source: "test" }),
+					resolve: async ({ credential }) => ({ auth: { apiKey: credential?.key ?? "test-key" }, source: "test" }),
 				},
 			},
 			getModels: () => models,
-			refreshModels: async ({ allowNetwork, publish, stored }) => {
+			refreshModels: async ({ allowNetwork, publish, stored, credential }) => {
 				const storedModels = stored?.models.filter(
 					(model): model is Model<"openai-completions"> => model.api === "openai-completions",
 				);
-				if (storedModels && storedModels.length > 0) {
+				if (options.cachedKey && credential?.type === "api_key" && credential.key !== options.cachedKey) {
+					await publish({
+						update: () => {
+							models = [];
+						},
+					});
+				} else if (storedModels && storedModels.length > 0) {
 					await publish({
 						update: () => {
 							models = storedModels;
@@ -54,7 +67,7 @@ function catalogExtension(options: {
 					});
 				}
 				if (!allowNetwork) return;
-				options.onNetworkRefresh?.();
+				options.onNetworkRefresh?.(credential?.type === "api_key" ? credential.key : undefined);
 				if (options.failure) throw options.failure;
 				if (options.refreshed) {
 					await publish({
@@ -98,6 +111,7 @@ describe("--list-models --refresh", () => {
 	});
 
 	afterEach(() => {
+		restoreStdout();
 		vi.restoreAllMocks();
 		vi.unstubAllEnvs();
 		process.exitCode = originalExitCode;
@@ -106,6 +120,169 @@ describe("--list-models --refresh", () => {
 		if (originalPiOffline === undefined) delete process.env.PI_OFFLINE;
 		else process.env.PI_OFFLINE = originalPiOffline;
 		rmSync(tempDir, { recursive: true, force: true });
+	});
+
+	it.each(["cold", "warm", "prefix"])(
+		"restores an explicit session model before starting the mode: %s",
+		async (scenario) => {
+			const requested = { ...model("live"), reasoning: true };
+			const saved = SessionManager.create(tempDir, tempDir);
+			saved.appendModelChange(requested.provider, requested.id);
+			saved.appendThinkingLevelChange("low");
+			saved.appendMessage({ role: "user", content: "history", timestamp: Date.now() });
+			const refresh = vi.fn();
+			const unrelated = vi.fn();
+			const create = sessions.createAgentSessionRuntime;
+			// Observe the real session before stdin, background refresh or a prompt can run.
+			vi.spyOn(sessions, "createAgentSessionRuntime").mockImplementation(async (...args) => {
+				const runtime = await create(...args);
+				try {
+					expect(runtime.session.model).toMatchObject({ provider: requested.provider, id: requested.id });
+					expect(runtime.session.thinkingLevel).toBe("high");
+					expect(runtime.session.messages).toMatchObject([{ role: "user", content: "history" }]);
+				} finally {
+					await runtime.dispose();
+				}
+				throw new Error("session verified");
+			});
+			const flags =
+				scenario === "prefix"
+					? ["--model", `${requested.provider}/live:high`]
+					: ["--provider", requested.provider.toUpperCase(), "--model", "live:high"];
+			await expect(
+				main(["--session", saved.getSessionFile()!, ...flags], {
+					extensionFactories: [
+						catalogExtension({
+							cached: scenario === "warm" ? requested : undefined,
+							refreshed: requested,
+							onNetworkRefresh: refresh,
+						}),
+						catalogExtension({ id: "other", getDefaultModelId: () => "other", onNetworkRefresh: unrelated }),
+					],
+				}),
+			).rejects.toThrow("session verified");
+			expect(refresh).toHaveBeenCalledTimes(scenario === "warm" ? 0 : 1);
+			expect(unrelated).not.toHaveBeenCalled();
+		},
+	);
+
+	it.each(["native", "configured", "inline"])("reuses %s discovery once, then allows manual refresh", async (kind) => {
+		vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("network disabled")));
+		const requested = model("live");
+		if (kind === "configured") {
+			writeFileSync(
+				join(tempDir, "agent", "models.json"),
+				JSON.stringify({
+					providers: { [requested.provider]: { name: "Configured", baseUrl: "https://example.test/v1" } },
+				}),
+			);
+		}
+		const flags = kind === "inline" ? ["--api-key", "inline-test-key"] : [];
+		const refresh = vi.fn();
+		const other = vi.fn();
+		const create = sessions.createAgentSessionRuntime;
+		vi.spyOn(sessions, "createAgentSessionRuntime").mockImplementation(async (...args) => {
+			const runtime = await create(...args);
+			try {
+				const models = runtime.session.modelRuntime;
+				if (kind === "configured") expect(models.getProvider(requested.provider)?.name).toBe("Configured");
+				expect(refresh).toHaveBeenCalledExactlyOnceWith(kind === "inline" ? "inline-test-key" : "test-key");
+				expect(other).not.toHaveBeenCalled();
+				await models.refresh({ signal: new AbortController().signal });
+				expect(models.getModel(requested.provider, requested.id)).toBeDefined();
+				expect(refresh).toHaveBeenCalledOnce();
+				expect(other).toHaveBeenCalledOnce();
+				await models.refresh({ force: true });
+				expect(refresh).toHaveBeenCalledTimes(2);
+				await models.refresh();
+				expect(refresh).toHaveBeenCalledTimes(3);
+			} finally {
+				await runtime.dispose();
+			}
+			throw new Error("startup refresh verified");
+		});
+		await expect(
+			main(["--mode", "rpc", "--provider", requested.provider, "--model", requested.id, ...flags], {
+				extensionFactories: [
+					catalogExtension({ refreshed: requested, onNetworkRefresh: refresh }),
+					catalogExtension({ id: "other", onNetworkRefresh: other }),
+				],
+			}),
+		).rejects.toThrow("startup refresh verified");
+	});
+
+	it.each(["offline", "missing", "available"])("rechecks a warm catalog under an explicit key: %s", async (kind) => {
+		const cached = model("live");
+		const refreshed = { ...model(kind === "missing" ? "live-v2" : "live"), name: "New account" };
+		const network = vi.fn();
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		const create = sessions.createAgentSessionRuntime;
+		const started = vi.fn();
+		vi.spyOn(sessions, "createAgentSessionRuntime").mockImplementation(async (...args) => {
+			const runtime = await create(...args);
+			started();
+			try {
+				expect(runtime.session.model?.name).toBe(refreshed.name);
+			} finally {
+				await runtime.dispose();
+			}
+			throw new Error("session verified");
+		});
+		const flags = ["--mode", "rpc", "--provider", cached.provider, "--model", cached.id, "--api-key", "other-key"];
+		if (kind === "offline") flags.push("--offline");
+		await expect(
+			main(flags, {
+				extensionFactories: [
+					catalogExtension({ cached, cachedKey: "test-key", refreshed, onNetworkRefresh: network }),
+				],
+			}),
+		).rejects.toThrow(kind === "available" ? "session verified" : "process.exit(1)");
+		expect(started).toHaveBeenCalledTimes(kind === "available" ? 1 : 0);
+		if (kind === "offline") expect(network).not.toHaveBeenCalled();
+		else expect(network).toHaveBeenCalledExactlyOnceWith("other-key");
+	});
+
+	it.each(["unknown", "bare", "offline", "failed", "missing", "empty"])(
+		"does not start a fallback session: %s",
+		async (scenario) => {
+			const error = vi.spyOn(console, "error").mockImplementation(() => {});
+			const refresh = vi.fn();
+			const unrelated = vi.fn();
+			const flags =
+				scenario === "bare" ? [] : ["--provider", scenario === "unknown" ? "unknown" : "list-refresh-test"];
+			if (scenario === "offline") flags.push("--offline");
+			await expect(
+				main(["--mode", "rpc", ...flags, "--model", "unique-missing-model"], {
+					extensionFactories: [
+						catalogExtension({
+							refreshed: scenario === "missing" ? model("unique-missing-model-v2") : undefined,
+							failure: scenario === "failed" ? new Error("403 private detail") : undefined,
+							onNetworkRefresh: refresh,
+						}),
+						catalogExtension({ id: "other", getDefaultModelId: () => "other", onNetworkRefresh: unrelated }),
+					],
+				}),
+			).rejects.toThrow("process.exit(1)");
+			expect(unrelated).not.toHaveBeenCalled();
+			expect(refresh).toHaveBeenCalledTimes(["missing", "failed", "empty"].includes(scenario) ? 1 : 0);
+			const output = error.mock.calls.flat().join("\n");
+			expect(output).not.toContain("private detail");
+			if (scenario === "unknown") expect(output).toContain("Unknown provider");
+			else if (scenario === "bare" || scenario === "missing") expect(output).toContain("not found");
+			else expect(output).toContain("pi --refresh --list-models");
+		},
+	);
+
+	it("does not discover an explicit empty provider when only listing models", async () => {
+		const refresh = vi.fn();
+		vi.spyOn(console, "log").mockImplementation(() => {});
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		await expect(
+			main(["--list-models", "--provider", "list-refresh-test", "--model", "live"], {
+				extensionFactories: [catalogExtension({ getDefaultModelId: () => "live", onNetworkRefresh: refresh })],
+			}),
+		).rejects.toThrow("process.exit(0)");
+		expect(refresh).not.toHaveBeenCalled();
 	});
 
 	it("lists cached extension models without network refresh by default", async () => {
