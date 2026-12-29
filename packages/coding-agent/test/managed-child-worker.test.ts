@@ -186,11 +186,15 @@ test.skipIf(process.platform === "win32")(
 				expect(silentElapsed).toBeGreaterThanOrEqual(2200);
 				expect(silentElapsed).toBeLessThan(3200);
 			} finally {
-				try { closeSync(rw2); } catch {}
+				try {
+					closeSync(rw2);
+				} catch {}
 			}
 		} finally {
 			Object.defineProperty(process, "platform", originalPlatform);
-			try { closeSync(rw); } catch {}
+			try {
+				closeSync(rw);
+			} catch {}
 			rmSync(dir, { recursive: true, force: true });
 		}
 	},
