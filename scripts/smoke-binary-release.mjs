@@ -194,7 +194,9 @@ try {
 	if (!existsSync(sessionSmoke)) throw new Error("concurrent session e2e is required for every release target");
 	{
 		const started = performance.now();
-		const sessionDeadline = 20_000 * hangGuardScale;
+		// Publish 52540103355: Windows x64 cold extraction took 18017-22025 ms, and
+		// two concurrent starts held no session lock before the 20 s deadline.
+		const sessionDeadline = 60_000 * hangGuardScale;
 		const evidence = await runConcurrentSessionSmoke(executable, {
 			deadlineMs: sessionDeadline,
 			closeTimeoutMs: 15_000 * hangGuardScale,
