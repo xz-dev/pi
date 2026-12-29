@@ -733,6 +733,7 @@ test("manual macOS verification stays available on demand only", () => {
 
 test("acceptance matrix is generated from explicit per-target smoke descriptors", () => {
   const updateHarness = readFileSync(join(ROOT, "scripts", "e2e-binary-self-update.mjs"), "utf8");
+  assert.match(updateHarness, /timeout = 60_000 \* \(target\.emulated \? EMULATED_SMOKE_SLOWDOWN : 1\)/);
   assert.match(workflowText, /bun-targets\.mjs --acceptance-matrix/);
   assert.match(workflowText, /fromJSON\(needs\.release-matrix\.outputs\.acceptance-matrix\)/);
   assert.match(workflowText, /fromJSON\(needs\.release-matrix\.outputs\.update-matrix\)/);
