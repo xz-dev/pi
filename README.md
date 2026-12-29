@@ -87,6 +87,7 @@ Fixes:
 - Models from extensions load before startup
 - Context % stays right after model list refresh
 - Model picker keeps your selection during refresh
+- Lower copying overhead in Node.js for [extension context hooks](docs/downstream-changes.md#extensions-and-environment) in long sessions
 - Empty messages from extensions no longer break Gemini
 - Two processes can append to one session on every release target. Tests and the publish build compile that target's session lock; a missing addon fails the run
 - [Windows HTTP cancellation](docs/downstream-changes.md#extensions-and-environment) uses the environment daemon's connected socket so a blocked read can stop
