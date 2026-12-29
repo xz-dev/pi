@@ -55,6 +55,7 @@ describe("distribution packages", () => {
 			"git:github.com/xz-dev/pi-audit-ask",
 			"git:github.com/xz-dev/pi-the-right-shell",
 			"git:github.com/xz-dev/pi-stash",
+			"git:github.com/xz-dev/pi-edit-whitespace",
 		]);
 	});
 
