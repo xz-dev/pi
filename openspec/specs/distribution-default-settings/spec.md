@@ -68,14 +68,21 @@
   "git:github.com/xz-dev/pi-audit-todo",
   "git:github.com/xz-dev/pi-audit-ask",
   "git:github.com/xz-dev/pi-the-right-shell",
-  "git:github.com/xz-dev/pi-stash"
+  "git:github.com/xz-dev/pi-stash",
+  "git:github.com/xz-dev/pi-edit-whitespace"
 ]
 ```
 
 #### Scenario: 新用户启用发行清单
 
 - **WHEN** 新用户在个人设置中显式设置 `{"enableBuiltinPackages":true}`，没有显式包声明或禁用记录，且默认包已安装
-- **THEN** 发行清单按上述顺序提供且仅提供这 13 个 Git 来源，各出现一次；原生 MCP 不受影响。
+- **THEN** 发行清单按上述顺序提供且仅提供这 14 个 Git 来源，各出现一次；原生 MCP 不受影响。
+
+#### Scenario: 在编辑差异中区分行尾空格和制表符
+
+- **GIVEN** 用户已启用发行清单且 `pi-edit-whitespace` 已加载
+- **WHEN** `edit` 将一行末尾的两个空格替换为一个制表符
+- **THEN** 预览和结果的删除行末尾高亮显示 `··`，新增行末尾高亮显示 `⇥`。这些标记只用于显示，不写入文件、补丁或工具结果。
 
 ### Requirement: 相关分发插件首次启用时创建 TokenEconomizer 配置
 
