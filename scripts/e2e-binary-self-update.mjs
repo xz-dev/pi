@@ -11,7 +11,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { bunTarget, releaseArchiveName } from "./lib/bun-targets.mjs";
+import { bunTarget, EMULATED_SMOKE_SLOWDOWN, releaseArchiveName } from "./lib/bun-targets.mjs";
 import { MANIFEST_SCHEMA_VERSION, readReleaseArchive } from "./lib/github-release.mjs";
 import { run } from "./lib/e2e-command.mjs";
 
@@ -93,9 +93,13 @@ const server = createServer((request, response) => {
 });
 
 function probe(path, args, env) {
-	const result = spawnSync(path, args, { env, encoding: "utf8", timeout: 60_000 });
+	// Publish 52593334693: the emulated FreeBSD arm64 cold --version exceeded this
+	// 60 s probe. The release smoke already scales the same command budget.
+	const timeout = 60_000 * (target.emulated ? EMULATED_SMOKE_SLOWDOWN : 1);
+	const result = spawnSync(path, args, { env, encoding: "utf8", timeout });
 	if (result.status !== 0) {
-		throw new Error(`${path} ${args.join(" ")} failed: ${result.stderr || result.stdout}`);
+		const detail = result.stderr || result.stdout || result.error?.message || `status ${result.status} signal ${result.signal}`;
+		throw new Error(`${path} ${args.join(" ")} failed: ${detail}`);
 	}
 	return (result.stdout ?? "").trim();
 }
