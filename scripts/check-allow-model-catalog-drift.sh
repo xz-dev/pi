@@ -28,7 +28,7 @@ is_model_catalog_drift() {
 	esac
 
 	case "$line" in
-		*"error TS2345:"*|*"error TS7053:"*|*"error TS2339:"*|*"error TS18046:"*) ;;
+		*"error TS2345:"*|*"error TS7053:"*|*"error TS2339:"*|*"error TS2551:"*|*"error TS18046:"*) ;;
 		*) return 1 ;;
 	esac
 
