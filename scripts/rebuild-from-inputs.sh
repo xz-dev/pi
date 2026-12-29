@@ -172,6 +172,7 @@ PATCH_ORDER=(
 	skill-overrides
 	retry-non-retryable-patterns
 	slow-hook-tui-only
+	context-clone
 	ws-cached-empty-delta
 	codex-websocket-recovery
 	responses-websocket-transport
