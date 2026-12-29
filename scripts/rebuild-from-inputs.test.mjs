@@ -224,7 +224,8 @@ test("complete marker and workflow declare the same common-first patch vector", 
 		assert.deepEqual(applied, ["ci", ...order, "openspec"]);
 		assert.equal(applied.filter(name => name === "session-shutdown-contract").length, 1);
 		assert.equal((marker.match(/^origin\/patch\/session-shutdown-contract /gm) ?? []).length, 1);
-		assert.equal(order.length, 81);
+		assert.equal(order.length, 82);
+		assert.equal(order[order.indexOf("slow-hook-tui-only") + 1], "context-clone");
 		assert.equal(order[order.indexOf("ws-retry-jitter") + 1], "forever-retry");
 		assert.equal(order[order.indexOf("message-origin") + 1], "request-switch-notices");
 		assert.equal(order[order.indexOf("request-switch-notices") + 1], "session-model-overrides");
@@ -1291,7 +1292,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(sync.includes("refs/heads/patch/env-native-test-fixtures:refs/remotes/origin/patch/env-native-test-fixtures"));
 	assert.ok(sync.includes("            env-native-test-fixtures \\\n"));
 	const order = readFileSync(SCRIPT, "utf8").match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
-	assert.equal(order.length, 81);
+	assert.equal(order.length, 82);
 	assert.ok(sync.includes("refs/heads/patch/session-model-overrides:refs/remotes/origin/patch/session-model-overrides"));
 	assert.ok(sync.includes("refs/heads/patch/forever-retry:refs/remotes/origin/patch/forever-retry"));
 	assert.ok(sync.includes("refs/heads/patch/request-switch-notices:refs/remotes/origin/patch/request-switch-notices"));

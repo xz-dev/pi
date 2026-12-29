@@ -346,6 +346,9 @@ Extension tooling, skills, and subprocess environment.
 - Show awaited extension handlers exceeding `slowSyncHookThresholdMs` (plain-value handlers) or `slowAsyncHookThresholdMs` (promise-returning handlers) only in interactive TUI, with synchronous handlers in warning yellow and asynchronous handlers in default gray. During shutdown, show the current handler while waiting, clear fast handlers, and keep slow handlers on the terminal without writing timing diagnostics to session history, model context, RPC/print events, or disk. Both thresholds default to `-1` (disabled); set a value `>= 0` in `settings.json` to opt in.
   - Use case: Diagnose slow extension hooks without persisting diagnostic records.
   - Patch branch: [`patch/slow-hook-tui-only`](https://github.com/xz-dev/pi/tree/patch/slow-hook-tui-only)
+- Reduce the cost of copying long request contexts in Node.js for `context` and `context_with_system` hooks. Extensions can still edit complete messages and nested tool details in place without changing session history.
+  - Limits: Only `context_with_system` sees system messages. No new setting, migration or higher heap limit is needed.
+  - Patch branch: [`patch/context-clone`](https://github.com/xz-dev/pi/tree/patch/context-clone)
 - Run codemode scripts from the standalone executable with no Pi source tree. The worker is loaded from the binary, not from `./src/extensions/codemode/worker.ts`. Publish acceptance runs that check on every target's built binary; a missing script result fails that target.
   - Details: [Codemode in the standalone binary](codemode-standalone.md)
   - Patch branch: [`patch/codemode-standalone-worker`](https://github.com/xz-dev/pi/tree/patch/codemode-standalone-worker)
