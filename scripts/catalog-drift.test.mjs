@@ -16,8 +16,12 @@ test("CI isolates only retired upstream fixtures and reactivates them when the c
 	const data = join(ai, "src/providers/data");
 	mkdirSync(data, { recursive: true });
 	mkdirSync(join(ai, "test"));
-	writeFileSync(join(ai, "src/models.generated.ts"), 'import { ZAI_CLASSIFIER_MODELS, ZAI_IMAGE_MODELS, ZAI_MODELS } from "./providers/zai.models.ts";\n');
+	writeFileSync(join(ai, "src/models.generated.ts"), [
+		'import { ZAI_CLASSIFIER_MODELS, ZAI_IMAGE_MODELS, ZAI_MODELS } from "./providers/zai.models.ts";',
+		'import { GITHUB_COPILOT_CLASSIFIER_MODELS, GITHUB_COPILOT_IMAGE_MODELS, GITHUB_COPILOT_MODELS } from "./providers/github-copilot.models.ts";',
+	].join("\n"));
 	writeFileSync(join(ai, "src/providers/zai.models.ts"), "");
+	writeFileSync(join(ai, "src/providers/github-copilot.models.ts"), "");
 	function catalog(ids) {
 		const api = "openai-completions";
 		const rows = ids.map((id) => [`chat:${id}`, {
@@ -26,7 +30,9 @@ test("CI isolates only retired upstream fixtures and reactivates them when the c
 		}]);
 		const contents = JSON.stringify({ [api]: Object.fromEntries(rows) });
 		writeFileSync(join(data, "zai.json"), contents);
-		const manifest = createModelDataManifest(readModelDataStructure(ai), { "zai.json": contents }, new Date().toISOString());
+		const copilot = JSON.stringify({ [api]: Object.fromEntries(rows.map(([key, model]) => [key, { ...model, provider: "github-copilot" }])) });
+		writeFileSync(join(data, "github-copilot.json"), copilot);
+		const manifest = createModelDataManifest(readModelDataStructure(ai), { "zai.json": contents, "github-copilot.json": copilot }, new Date().toISOString());
 		writeFileSync(join(data, ".manifest.json"), JSON.stringify(manifest));
 	}
 	function run(price, ci = "true", file = "zai-coding-plan-models.test.ts") {
@@ -67,7 +73,30 @@ test("CI isolates only retired upstream fixtures and reactivates them when the c
 	const mixed = run(1, "true", choices);
 	assert.equal(mixed.status, 1, mixed.log);
 	assert.match(mixed.log, /independent check/);
+	const types = "model-catalog-types.test.ts";
+	function copilotCase(extra = "") {
+		writeFileSync(join(ai, "test", types), `
+			const GITHUB_COPILOT_MODELS = { live: { api: "wrong" } };
+			it("routes GitHub Copilot Grok 4.5 through the Responses API", () => {
+				expectTypeOf(GITHUB_COPILOT_MODELS["gone"].api).toEqualTypeOf<"openai-responses">();
+				expect(GITHUB_COPILOT_MODELS["gone"].api).toBe("openai-responses");
+				${extra}
+			});
+			it("other live models", () => { expect(GITHUB_COPILOT_MODELS["live"].api).toBe("wrong"); });
+		`);
+		return run(1, "true", types);
+	}
+	const unavailable = copilotCase();
+	assert.equal(unavailable.status, 0, unavailable.log);
+	assert.match(unavailable.log, /::warning::.*github-copilot chat models gone/);
+	const live = copilotCase('expect(GITHUB_COPILOT_MODELS["live"].api).toBe("openai-responses");');
+	assert.equal(live.status, 1, live.log);
+	assert.match(live.log, /wrong/);
 	catalog(["live", "gone"]);
+	const available = copilotCase();
+	assert.equal(available.status, 1, available.log);
+	assert.match(available.log, /reading 'api'/);
+	assert.doesNotMatch(available.log, /::warning::/);
 	const restored = run(1);
 	assert.equal(restored.status, 1, restored.log);
 	assert.match(restored.log, /restored price/);

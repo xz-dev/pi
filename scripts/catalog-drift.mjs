@@ -4,6 +4,10 @@ import { readModelDataStructure, validateModelDataDirectory } from "../packages/
 
 // Scope by upstream file, suite and case, not by model version. Unknown tests run normally.
 const scopes = {
+	"model-catalog-types.test.ts": {
+		provider: "github-copilot",
+		titles: ["routes GitHub Copilot Grok 4.5 through the Responses API"],
+	},
 	"openai-responses-compat.test.ts": {
 		provider: "openai",
 		suite: "openai-responses provider defaults",
@@ -130,9 +134,15 @@ function maskCase(call, provider, absent, code) {
 	if (absent(lookup(init)?.value)) return skip;
 	if (init?.type === "ArrayExpression") return filterRows(init, (row) => lookup(row)?.value, skip);
 
-	// A single callback can price several models. Keep every independent live assertion.
+	// Both expectTypeOf and expect evaluate the catalog lookup at runtime.
 	const retired = body.filter((statement) => {
-		const match = /^expect\(get(?:Builtin)?Model\("([^"]+)", "([^"]+)"\)/.exec(code.slice(statement.start, statement.end));
+		const text = code.slice(statement.start, statement.end);
+		if (provider === "github-copilot") {
+			const access = /^expect(?:TypeOf)?\(GITHUB_COPILOT_MODELS\["([^"]+)"\]\.api\)\.(?:toEqualTypeOf\(\)|toBe\("openai-responses"\));?$/.exec(text);
+			return absent(access?.[1]);
+		}
+		// A single callback can price several models. Keep every independent live assertion.
+		const match = /^expect\(get(?:Builtin)?Model\("([^"]+)", "([^"]+)"\)/.exec(text);
 		return match?.[1] === provider && absent(match[2]);
 	});
 	return retired.length && retired.length === body.length ? skip : retired.map((statement) => [statement, ""]);
