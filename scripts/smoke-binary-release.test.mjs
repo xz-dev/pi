@@ -49,6 +49,9 @@ test("every release target fails acceptance when it cannot hold two session lock
 	assert.match(smokeScript, /evidence\?\.status !== "passed"/);
 	assert.match(smokeScript, /PI_CONCURRENT_SESSION_DEADLINE_MS/);
 	assert.match(smokeScript, /const sessionDeadline = 60_000 \* hangGuardScale;/);
+	assert.match(smokeScript, /const holdLimitMs = 20_000 \* hangGuardScale;/);
+	assert.match(smokeScript, /evidence\.elapsedMs <= holdLimitMs/);
+	assert.match(smokeScript, /if \(!withinLimit\) throw/);
 	assert.doesNotMatch(smokeScript, /target\.os === "linux" && target\.libc !== "musl"/);
 	assert.doesNotMatch(smokeScript, /"skipped"/);
 	const packager = readFileSync(join(import.meta.dirname, "build-binaries.sh"), "utf8");
@@ -412,7 +415,7 @@ mkdir -p "$TMPDIR/pi-resources-$uid/${target}/1.2.3/native"
 printf '{}' > "$TMPDIR/pi-resources-$uid/${target}/1.2.3/native/clipboard-native-provenance.json"
 if [ -n "$BUN_JSC_verboseDiskCache" ]; then echo "[Disk Cache] Cache hit for sourceCode /$bunfs/entry" >&2; fi
 case "$1" in
-  --version) echo 1.2.3;;
+  --version) printf '%s' "$HOME" > "$PI_CODING_AGENT_DIR/smoke-home" || exit 1; echo 1.2.3;;
   --help) echo Usage: pi;;
   --list-models) echo model;;
   --provider) exec "${process.execPath}" "${codemodeStub}";;
@@ -422,9 +425,13 @@ case "$1" in
     echo 'pi-smoke: dynamic SDK loaded (reload)';;
   -p) exec "${process.execPath}" "${driver}" "$@";;
   --session)
+    # Both holders must use the profile where this exact executable was installed and checked.
+    [ "$(cat "$PI_CODING_AGENT_DIR/smoke-home")" = "$HOME" ] || { echo 'session profile changed' >&2; exit 1; }
+    # Resume with both history and settings, so neither holder needs an initial commit.
+    grep -q '"type":"thinking_level_change"' "$2" && grep -q '"type":"message"' "$2" || exit 1
     runtime="$("${process.execPath}" -e 'process.stdout.write(require("node:os").userInfo().homedir)')/.pi-session-runtime"
-    mkdir -p "$runtime"
-    lock="$runtime/fixture-$$"
+    mkdir -p "$runtime/files/fixture/live"
+    lock="$runtime/files/fixture/live/$$.lock"
     printf '%s\n' $$ > "$lock"
     cat >/dev/null
     rm -f "$lock"
@@ -460,6 +467,8 @@ esac
 			assert.equal(record.ownerLifecycle.status, "passed");
 			assertOwnerLifecycle(record.ownerLifecycle, "linux");
 		} else assert.equal(record.ownerLifecycle, null);
+		const session = record.commands.find(({ name }) => name === "concurrent-session");
+		assert.ok(session.holdMs >= 0 && session.holdMs <= session.elapsedMs + 1);
 		assert.equal(record.timingsMs.interactive, 37);
 	} finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -560,6 +569,33 @@ test("TUI harness waits past node-runtime prewarm progress lines before sending 
 	} finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("concurrent session smoke rejects split slots and nonzero EOF exits", async (t) => {
+	const root = mkdtempSync(join(tmpdir(), "pi-holder-eof-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const executable = join(root, "pi");
+	writeFileSync(executable, `#!/bin/sh
+live="$RUNTIME/files/\${SLOT:-$$}/live"
+mkdir -p "$live" || exit 1
+touch "$live/$$.lock" "$live/takeover.lock" || exit 1
+cat >/dev/null
+exit "$CODE"
+`, { mode: 0o755 });
+	for (const [slot, code] of [["", "0"], ["shared", "7"]]) {
+		const runtimeDir = join(root, `runtime-${code}`);
+		const evidence = await runConcurrentSessionSmoke(executable, {
+			runtimeDir, deadlineMs: 1_000, closeTimeoutMs: 2_000,
+			env: { ...process.env, RUNTIME: runtimeDir, SLOT: slot, CODE: code },
+		});
+		assert.equal(evidence.status, "failed");
+		assert.equal(evidence.added, slot ? 2 : 1);
+		for (const holder of [evidence.first, evidence.second]) {
+			assert.equal(holder.exitCode, null);
+			assert.deepEqual(holder.afterEof, { closed: true, exitCode: Number(code), signalCode: null });
+		}
+		if (slot) assert.match(evidence.error, /after EOF/);
+	}
+});
+
 test("concurrent session smoke reports child output, exit/signal codes, timings, and lock paths on failure", async () => {
 	const root = mkdtempSync(join(tmpdir(), "pi-concurrent-diag-"));
 	try {
@@ -573,6 +609,7 @@ test("concurrent session smoke reports child output, exit/signal codes, timings,
 			`const runtimeDir = ${JSON.stringify(runtimeDir)};`,
 			"const liveDir = join(runtimeDir, 'files', 'slot', 'live');",
 			"mkdirSync(liveDir, { recursive: true });",
+			"writeFileSync(join(runtimeDir, 'files', 'slot', 'commit.lock'), 'not a live holder');",
 			"let isFirst = false;",
 			"try { mkdirSync(join(root, 'first-claim')); isFirst = true; } catch {}",
 			"if (isFirst) {",

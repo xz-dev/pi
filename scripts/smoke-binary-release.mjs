@@ -196,18 +196,23 @@ try {
 		const started = performance.now();
 		// Publish 52540103355: Windows x64 cold extraction took 18017-22025 ms, and
 		// two concurrent starts held no session lock before the 20 s deadline.
+		// Keep the longer hang guard for diagnostics, not as a performance allowance.
+		const holdLimitMs = 20_000 * hangGuardScale;
 		const sessionDeadline = 60_000 * hangGuardScale;
 		const evidence = await runConcurrentSessionSmoke(executable, {
 			deadlineMs: sessionDeadline,
 			closeTimeoutMs: 15_000 * hangGuardScale,
-			env: { ...process.env, PI_CONCURRENT_SESSION_DEADLINE_MS: String(sessionDeadline) },
+			// Stay in the verified installation. A different profile would extract the app again in both holders.
+			env: { ...env, PI_CONCURRENT_SESSION_DEADLINE_MS: String(sessionDeadline) },
 		});
-		commands.push({ name: "concurrent-session", command: `${process.execPath} smoke-concurrent-session.mjs ${executable}`, status: evidence?.status === "passed" ? 0 : 1, elapsedMs: Math.round(performance.now() - started) });
+		const withinLimit = evidence?.status === "passed" && evidence.elapsedMs <= holdLimitMs;
+		commands.push({ name: "concurrent-session", command: `${process.execPath} smoke-concurrent-session.mjs ${executable}`, status: withinLimit ? 0 : 1, elapsedMs: Math.round(performance.now() - started), holdMs: evidence?.elapsedMs });
 		if (evidence?.status !== "passed") {
 			concurrentSession = evidence;
 			console.error(`concurrent session diagnostics: ${JSON.stringify(evidence)}`);
 			throw new Error(`concurrent session e2e failed: ${evidence?.error || "missing evidence"}`);
 		}
+		if (!withinLimit) throw new Error(`concurrent session hold ${evidence.elapsedMs}ms exceeds ${holdLimitMs}ms`);
 	}
 	// Resource materialization: the paste-probed TUI session below unfolds the
 	// embedded native helper into the per-user tmpdir cache (Linux needs a

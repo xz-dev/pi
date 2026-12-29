@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 
 export const MAX_OUTPUT_TAIL_CHARS = 4096;
 export const MAX_ADDED_PATHS = 20;
@@ -114,6 +114,7 @@ function summarizeChild(state, snapshot) {
 		exitCode: snapshot.exitCode,
 		signalCode: snapshot.signalCode,
 		elapsedMs: snapshot.exitElapsedMs,
+		afterEof: { closed: state.closed, exitCode: state.exitCode, signalCode: state.signalCode },
 		stdout: state.stdout,
 		stderr: state.stderr,
 	};
@@ -133,12 +134,32 @@ export async function runConcurrentSessionSmoke(executable, options = {}) {
 		Number.isFinite(options.closeTimeoutMs) && options.closeTimeoutMs > 0 ? options.closeTimeoutMs : 15_000;
 	const runtime = options.runtimeDir ?? join(userInfo().homedir, ".pi-session-runtime");
 	const before = new Set(filesUnder(runtime));
+	// A commit lock, a takeover, or two different sessions cannot prove concurrent occupancy.
+	function newHolders() {
+		const slots = new Map();
+		let most = [];
+		for (const path of filesUnder(runtime)) {
+			if (before.has(path) || !path.endsWith(".lock") || path.endsWith(`${sep}takeover.lock`)) continue;
+			const slot = dirname(path);
+			if (!slot.endsWith(`${sep}live`)) continue;
+			const holders = slots.get(slot) ?? [];
+			holders.push(path);
+			slots.set(slot, holders);
+			if (holders.length > most.length) most = holders;
+		}
+		return most;
+	}
 	const dir = mkdtempSync(join(tmpdir(), "pi-concurrent-session-"));
 	const session = join(dir, "session.jsonl");
-	writeFileSync(
-		session,
-		`${JSON.stringify({ type: "session", version: 3, id: "e2e", timestamp: "2020-01-01T00:00:00.000Z", cwd: dir })}\n`,
-	);
+	// A header alone makes both startups write initial settings under the exclusive commit lock.
+	// Resume an existing conversation to test two live holders, not two concurrent writers.
+	const timestamp = "2020-01-01T00:00:00.000Z";
+	const entries = [
+		{ type: "session", version: 3, id: "e2e", timestamp, cwd: dir },
+		{ type: "thinking_level_change", id: "00000001", parentId: null, timestamp, thinkingLevel: "off" },
+		{ type: "message", id: "00000002", parentId: "00000001", timestamp, message: { role: "user", content: "fixture", timestamp: Date.parse(timestamp) } },
+	];
+	writeFileSync(session, `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
 
 	const startedAt = Date.now();
 	const first = startHolder(executable, session, env, startedAt);
@@ -155,11 +176,11 @@ export async function runConcurrentSessionSmoke(executable, options = {}) {
 			if (first.exitCode !== null || second.exitCode !== null || first.signalCode !== null || second.signalCode !== null) {
 				break;
 			}
-			addedFiles = filesUnder(runtime).filter((path) => !before.has(path));
+			addedFiles = newHolders();
 			if (addedFiles.length >= 2) break;
 			await new Promise((resolve) => setTimeout(resolve, 50));
 		}
-		addedFiles = filesUnder(runtime).filter((path) => !before.has(path));
+		addedFiles = newHolders();
 		holdElapsedMs = Date.now() - startedAt;
 		firstSnapshot = {
 			failed: first.failed,
@@ -185,7 +206,8 @@ export async function runConcurrentSessionSmoke(executable, options = {}) {
 		rmSync(dir, { recursive: true, force: true });
 	}
 
-	const passed =
+	const held =
+		holdElapsedMs <= deadlineMs &&
 		addedFiles.length >= 2 &&
 		!firstSnapshot.failed &&
 		!secondSnapshot.failed &&
@@ -193,8 +215,8 @@ export async function runConcurrentSessionSmoke(executable, options = {}) {
 		secondSnapshot.exitCode === null &&
 		firstSnapshot.signalCode === null &&
 		secondSnapshot.signalCode === null;
-	if (passed) {
-		return { status: "passed", executable };
+	if (held && [first, second].every((state) => state.closed && !state.failed && state.exitCode === 0 && state.signalCode === null)) {
+		return { status: "passed", executable, elapsedMs: holdElapsedMs };
 	}
 	const addedPaths = addedFiles.slice(0, MAX_ADDED_PATHS).map((path) => relative(runtime, path));
 	return {
@@ -208,6 +230,8 @@ export async function runConcurrentSessionSmoke(executable, options = {}) {
 		addedPathsTruncated: addedFiles.length > MAX_ADDED_PATHS,
 		first: summarizeChild(first, firstSnapshot),
 		second: summarizeChild(second, secondSnapshot),
-		error: `pi executable did not hold two session locks (added ${addedFiles.length}, exits ${firstSnapshot.exitCode}/${secondSnapshot.exitCode}, signals ${firstSnapshot.signalCode}/${secondSnapshot.signalCode})`,
+		error: held
+			? "pi session holders did not exit cleanly after EOF"
+			: `pi executable did not hold two session locks (added ${addedFiles.length}, exits ${firstSnapshot.exitCode}/${secondSnapshot.exitCode}, signals ${firstSnapshot.signalCode}/${secondSnapshot.signalCode})`,
 	};
 }
