@@ -62,7 +62,7 @@ Features:
 - [Prebundled extensions](docs/extension-loading.md): `pi install` and `pi update --extensions` prepare each entry after dependencies settle. A later process reuses that private decision, including `pi -e` and `/reload`, when the input bytes still match. A missing bundle, a bundle that throws, or an input that changed loads through jiti. The JIT stays on; bytecode, transpile, and rewrite caches stay separate
 - [Install and run extensions without preinstalling Node.js or npm](docs/extension-node-fallback.md)
 - [Codemode in the standalone binary](docs/codemode-standalone.md): the worker is embedded, and every release target checks a script result with no source tree
-- [Distribution packages](docs/downstream-changes.md#distribution-defaults) stay off until personal settings set `enableBuiltinPackages` to `true`
+- [Distribution packages](docs/downstream-changes.md#distribution-defaults) stay off until personal settings set `enableBuiltinPackages` to `true`. The optional [pi-edit-whitespace](https://github.com/xz-dev/pi-edit-whitespace) plugin highlights trailing spaces (`·`) and tabs (`⇥`) on added and removed lines in `edit` previews and results.
 - [Update extension dependencies](docs/updating.md#extension-dependencies) even when the extension itself hasn't changed
 - [Use English tool output](docs/downstream-changes.md#extensions-and-environment) to save tokens without changing Pi's UI language
 - [Hide startup diagnostics by default](docs/downstream-changes.md#tui-and-display)
