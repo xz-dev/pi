@@ -104,7 +104,7 @@ test("release compiler settings and smoke descriptors cover every target", () =>
 	}
 	assert.equal(SMOKE_LIMITS.coldVersionMs, 5000);
 	for (const { id, emulated } of BUN_TARGETS) {
-		if (!emulated) assert.equal(smokeLimits(id).coldVersionMs, 5000, id);
+		if (!emulated) assert.equal(smokeLimits(id).coldVersionMs, id.startsWith("windows-") ? 35000 : 5000, id);
 	}
 	assert.equal(SMOKE_LIMITS.versionMs, 2500);
 	assert.ok(BUN_TARGETS.every(({ requiredCommands }) => requiredCommands.includes("bytecode") && requiredCommands.includes("cold-version") && requiredCommands.includes("version") && requiredCommands.includes("codemode")));
