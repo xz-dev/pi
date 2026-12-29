@@ -65,7 +65,12 @@ export function cachedNativeModuleSource(
 ): string {
 	const hit = readRecord(filename, source, kind);
 	if (hit !== undefined) return hit;
-	const needsParse = source.includes("child_process") || source.includes("module") || source.includes("\\");
+	// A negative filter only. A comment between tokens or an escape in a possible name
+	// must reach Babel, which decides whether this is an import and whether it is shadowed.
+	const needsParse =
+		/(?:import|from|require|jitiImport|\\u[\w{}]+)[\s()]*(?:\/[*/]|<!--|-->|["'](?:[a-z_:]*\\|(?:node:)?(?:child_process|module)["']))/.test(
+			source,
+		);
 	const output = needsParse ? rewrite() : source;
 	if (needsParse) countCompatParse();
 	writeRecord(filename, source, kind, output);
