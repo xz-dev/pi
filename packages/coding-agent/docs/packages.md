@@ -28,6 +28,8 @@ This distribution reads `src/core/distribution-defaults.json` at runtime to get 
 
 This list only suppresses distribution defaults, not explicit installs. You can reinstall a package without changing the list. To restore the distribution declaration, remove the source from `disabledPackages` and leave it out of your personal `packages`.
 
+The optional [pi-edit-whitespace](https://github.com/xz-dev/pi-edit-whitespace) package highlights trailing spaces (`·`) and tabs (`⇥`) on added and removed lines in `edit` previews and results. It changes only the display. To install it without enabling the full list, run `pi install git:github.com/xz-dev/pi-edit-whitespace`.
+
 The current distribution does not include TokenEconomizer. In a template that includes both TokenEconomizer and `openai-api-pi-extension`, when both distribution packages are enabled, Pi creates `~/.tokeneconomizer/config.json` once on the first run after the installed extension entry exists. The file sets `loopguard` to `nudge`, `microskills` to `envfacts`, and `pi_extensions` to the installed extension entry path. Pi does not overwrite an existing file, including a user-edited one, and an interactive session shows one notice after a new file is created. The config uses the active Pi agent/git directory, so custom agent directories are reflected without storing a personal absolute path in the package.
 
 Project packages are installed and loaded only after project trust is resolved. Packages can execute extension code and can include skills that instruct the model to run programs. Review third-party package source before installing it. Review project package declarations before granting project trust.
