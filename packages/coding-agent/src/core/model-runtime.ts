@@ -201,6 +201,7 @@ export class ModelRuntime implements Models {
 	private readonly lifetime = new AbortController();
 	/** Rejection-neutral tail of registration-triggered refresh convergence. */
 	private registrationConvergence: Promise<void> | undefined;
+	private freshlySelectedProvider: Provider | undefined;
 
 	private constructor(
 		credentials: RuntimeCredentials,
@@ -639,6 +640,7 @@ export class ModelRuntime implements Models {
 	): Promise<void> {
 		try {
 			signal.throwIfAborted();
+			this.freshlySelectedProvider = undefined;
 			this.recomposeProvider(providerId);
 			const compositionError = this.compositionErrors.get(providerId);
 			if (compositionError) throw new Error(compositionError);
@@ -936,22 +938,42 @@ export class ModelRuntime implements Models {
 		});
 	}
 
+	/** Reuse successful CLI discovery in the immediately following RPC or TUI startup refresh. */
+	async refreshForCliSelection(providerId: string, signal: AbortSignal): Promise<ModelsRefreshResult> {
+		// Distribution transports that support immediate retries must not repeat this one-shot request.
+		const selection = { providers: [providerId], signal, disableImmediateRetries: true };
+		const result = await this.refresh(selection);
+		if (!result.aborted && !result.errors.has(providerId)) {
+			this.freshlySelectedProvider = this.getProvider(providerId);
+		}
+		return result;
+	}
+
 	async refresh(options: ModelsRefreshOptions = {}): Promise<ModelsRefreshResult> {
+		const selected = this.freshlySelectedProvider;
+		this.freshlySelectedProvider = undefined;
 		// A catalog refresh resolves (and so refreshes) expired OAuth credentials; it stops with the runtime.
 		const signal = this.withLifetime(options.signal);
 		if (this.lifetime.signal.aborted) return { aborted: true, errors: new Map() };
-		this.config = await ModelConfig.load(this.modelsPath);
-		this.configureRadiusProviders();
-		if (options.providers) {
-			for (const providerId of new Set(options.providers)) this.recomposeProvider(providerId);
-		} else {
-			this.rebuildProviders();
-		}
 		const refreshOptions = {
 			...options,
 			signal,
 			allowNetwork: options.allowNetwork ?? this.modelNetworkEnabled,
 		};
+		// Finish the same startup pass. Recomposing a configured provider would discard its live catalog.
+		if (selected && !options.providers && !options.force && options.allowNetwork === undefined) {
+			refreshOptions.providers = this.getProviders()
+				.filter((provider) => provider !== selected)
+				.map((provider) => provider.id);
+		} else {
+			this.config = await ModelConfig.load(this.modelsPath);
+			this.configureRadiusProviders();
+			if (options.providers) {
+				for (const providerId of new Set(options.providers)) this.recomposeProvider(providerId);
+			} else {
+				this.rebuildProviders();
+			}
+		}
 		// Published pi-ai builds before ModelsStore returned void and accepted a provider ID.
 		// The fallback keeps source-mode CLI tests working without rebuilding workspace dependencies.
 		const result = ((await this.models.refresh(refreshOptions)) as ModelsRefreshResult | undefined) ?? {
