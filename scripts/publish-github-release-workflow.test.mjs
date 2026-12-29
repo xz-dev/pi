@@ -183,6 +183,7 @@ test("upstream sync check tolerates only the known model-catalog drift class", (
   assert.match(helper, /error TS2345/);
   assert.match(helper, /error TS7053/);
   assert.match(helper, /error TS2339/);
+  assert.match(helper, /error TS2551/);
   assert.match(helper, /ModelId/);
   assert.match(helper, /does not exist on type '"\*Compat/);
   assert.match(helper, /packages\/ai\/test\//);
@@ -209,12 +210,12 @@ test("model-catalog drift helper discriminates filtered vs real errors", () => {
     writeNpm('echo ok; exit 0');
     assert.equal(runHelper().status, 0);
     // 2. only drift-class errors -> exit 0 with warning
-    writeNpm(`cat <<'EOF'\npackages/ai/test/x.test.ts(285,4): error TS2345: Argument of type 'Model<"anthropic-messages" | "openai-completions">' is not assignable to parameter of type 'Model<"anthropic-messages">'.\npackages/ai/test/x.test.ts(285,27): error TS2345: Argument of type '"anthropic/claude-3-haiku"' is not assignable to parameter of type '"aion-labs/aion-2.0" | "~z-ai/glm-latest"'.\npackages/ai/test/x.test.ts(286,24): error TS2339: Property 'allowEmptySignature' does not exist on type 'AnthropicMessagesCompat | OpenAICompletionsCompat'.\npackages/ai/test/x.test.ts(287,38): error TS2345: Argument of type '"glm-5.2"' is not assignable to parameter of type '"glm-5.3"'.\npackages/ai/test/x.test.ts(1526,25): error TS2339: Property 'maxTokensField' does not exist on type 'AnthropicMessagesCompat | OpenAICompletionsCompat | OpenAIResponsesCompat'.\nEOF\nexit 1`);
+    writeNpm(`cat <<'EOF'\npackages/ai/test/x.test.ts(285,4): error TS2345: Argument of type 'Model<"anthropic-messages" | "openai-completions">' is not assignable to parameter of type 'Model<"anthropic-messages">'.\npackages/ai/test/x.test.ts(285,27): error TS2345: Argument of type '"anthropic/claude-3-haiku"' is not assignable to parameter of type '"aion-labs/aion-2.0" | "~z-ai/glm-latest"'.\npackages/ai/test/x.test.ts(286,24): error TS2339: Property 'allowEmptySignature' does not exist on type 'AnthropicMessagesCompat | OpenAICompletionsCompat'.\npackages/ai/test/x.test.ts(287,38): error TS2345: Argument of type '"glm-5.2"' is not assignable to parameter of type '"glm-5.3"'.\npackages/ai/test/x.test.ts(1526,25): error TS2339: Property 'maxTokensField' does not exist on type 'AnthropicMessagesCompat | OpenAICompletionsCompat | OpenAIResponsesCompat'.\npackages/ai/test/model-catalog-types.test.ts(17,37): error TS2551: Property 'grok-4.5' does not exist on type 'ChatModelCatalog<{ "openai-responses": { "chat:grok-4.6": { id: string } } }>'. Did you mean 'grok-4.6'?\nEOF\nexit 1`);
     const drift = runHelper();
     assert.equal(drift.status, 0, drift.stderr);
     assert.match(drift.stderr, /Ignoring known model-catalog drift/);
     // 3. a src error survives the filter -> exit 1
-    writeNpm(`cat <<'EOF'\npackages/ai/test/x.test.ts(1,1): error TS2345: Argument of type '"retired-model"' is not assignable to parameter of type '"a" | "b"'.\npackages/ai/test/x.test.ts(1,2): error TS2339: Property 'unrelatedProperty' does not exist on type 'Fixture'.\npackages/ai/src/providers/openrouter.ts(9,2): error TS2322: Type 'Provider<"openai-completions" | "x">' is not assignable to type 'Provider<"openai-completions">'.\nEOF\nexit 1`);
+    writeNpm(`cat <<'EOF'\npackages/ai/test/x.test.ts(1,1): error TS2345: Argument of type '"retired-model"' is not assignable to parameter of type '"a" | "b"'.\npackages/ai/test/x.test.ts(1,2): error TS2339: Property 'unrelatedProperty' does not exist on type 'Fixture'.\npackages/ai/test/x.test.ts(1,3): error TS2551: Property 'nmae' does not exist on type 'Fixture'. Did you mean 'name'?\npackages/ai/src/providers/openrouter.ts(9,2): error TS2322: Type 'Provider<"openai-completions" | "x">' is not assignable to type 'Provider<"openai-completions">'.\nEOF\nexit 1`);
     const real = runHelper();
     assert.equal(real.status, 1);
     assert.match(real.stderr, /outside the known model-catalog drift class/);
