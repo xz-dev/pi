@@ -8,9 +8,15 @@ node scripts/check-lockfile-commit.mjs || exit 1
 # checked with Biome directly, since the check sees only its working copy.
 node scripts/pre-commit-stage.mjs record || exit 1
 
-# Run the check script (formatting, linting and type checking of packages/* and apps/roam, the browser smoke check)
+# Run the check script (formatting, linting and type checking of packages/* and apps/roam, the browser smoke check).
+# In GitHub Actions the sync gate tolerates only the documented model-catalog drift class, so run the same drift-aware
+# check here instead of raw npm run check.
 echo "Running formatting, linting, and type checking..."
-npm run check
+if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+  bash scripts/check-allow-model-catalog-drift.sh
+else
+  npm run check
+fi
 CHECK=$?
 
 node scripts/pre-commit-stage.mjs restage || exit 1
