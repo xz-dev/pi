@@ -48,6 +48,7 @@ test("every release target fails acceptance when it cannot hold two session lock
 	assert.match(smokeScript, /runConcurrentSessionSmoke\(executable/);
 	assert.match(smokeScript, /evidence\?\.status !== "passed"/);
 	assert.match(smokeScript, /PI_CONCURRENT_SESSION_DEADLINE_MS/);
+	assert.match(smokeScript, /const sessionDeadline = 60_000 \* hangGuardScale;/);
 	assert.doesNotMatch(smokeScript, /target\.os === "linux" && target\.libc !== "musl"/);
 	assert.doesNotMatch(smokeScript, /"skipped"/);
 	const packager = readFileSync(join(import.meta.dirname, "build-binaries.sh"), "utf8");
