@@ -168,14 +168,17 @@ async function install(): Promise<void> {
 			const loaded = nextLoad(url, context);
 			const path = filePath(url);
 			if (rewriting || !path || !attributed.has(path) || loaded.source == null) return loaded;
-			if (loaded.format !== "commonjs" && loaded.format !== "module") return loaded;
+			// Node may leave format unset for an attributed JS file. Infer only the cache key, not Node's format.
+			const format = loaded.format ?? context.format;
+			if (format != null && format !== "commonjs" && format !== "module") return loaded;
+			const kind = format === "module" || (format == null && path.endsWith(".mjs")) ? "esm" : "cjs";
 			const source =
 				typeof loaded.source === "string"
 					? loaded.source
 					: Buffer.from(loaded.source as Uint8Array).toString("utf8");
 			rewriting = true;
 			try {
-				const contents = cachedNativeModuleSource(loaded.format === "module" ? "esm" : "cjs", path, source, () =>
+				const contents = cachedNativeModuleSource(kind, path, source, () =>
 					nativeExtensionModuleSource(jiti, path, source),
 				);
 				return { ...loaded, source: contents };
