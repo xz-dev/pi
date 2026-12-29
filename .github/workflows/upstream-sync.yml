@@ -79,6 +79,7 @@ jobs:
             +refs/heads/patch/skill-overrides:refs/remotes/origin/patch/skill-overrides \
             +refs/heads/patch/retry-non-retryable-patterns:refs/remotes/origin/patch/retry-non-retryable-patterns \
             +refs/heads/patch/slow-hook-tui-only:refs/remotes/origin/patch/slow-hook-tui-only \
+            +refs/heads/patch/context-clone:refs/remotes/origin/patch/context-clone \
             +refs/heads/patch/ws-cached-empty-delta:refs/remotes/origin/patch/ws-cached-empty-delta \
             +refs/heads/patch/codex-websocket-recovery:refs/remotes/origin/patch/codex-websocket-recovery \
             +refs/heads/patch/responses-websocket-transport:refs/remotes/origin/patch/responses-websocket-transport \
@@ -176,6 +177,7 @@ jobs:
             skill-overrides \
             retry-non-retryable-patterns \
             slow-hook-tui-only \
+            context-clone \
             ws-cached-empty-delta \
             codex-websocket-recovery \
             responses-websocket-transport \
@@ -433,12 +435,14 @@ jobs:
               test/status-indicator.test.ts \
               test/interactive-tui.test.ts
           )
-          # Plain session storage, disk-compression guidance and retry/compaction publication seams.
+          # Plain session storage, disk-compression guidance, context hooks and retry/compaction publication seams.
           (
             cd packages/coding-agent
             PI_OFFLINE=1 node ../../node_modules/vitest/dist/cli.js --run \
               test/session-disk-compression.test.ts \
               test/agent-session-runtime-events.test.ts \
+              test/context-clone.test.ts \
+              test/suite/regressions/9789-context-handler-system-messages.test.ts \
               test/session-manager \
               test/suite/manual-retry.test.ts \
               test/suite/agent-session-background-compaction.test.ts \
