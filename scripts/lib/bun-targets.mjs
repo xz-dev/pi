@@ -58,7 +58,10 @@ export const SMOKE_LIMITS = Object.freeze({
 export const EMULATED_SMOKE_SLOWDOWN = 15;
 /** Timing budgets scale for emulated acceptance; size budgets never do. */
 export function smokeLimits(id) {
-	if (!bunTarget(id).emulated) return SMOKE_LIMITS;
+	const target = bunTarget(id);
+	// Publish 52178343057: Windows cold-version took 18804-20336 ms after the
+	// SDK payload reached 19881 files. Linux stayed inside the 5000 ms budget.
+	if (!target.emulated) return target.os === "windows" ? Object.freeze({ ...SMOKE_LIMITS, coldVersionMs: 35000 }) : SMOKE_LIMITS;
 	const scaled = Object.fromEntries(Object.entries(SMOKE_LIMITS).map(([key, value]) => [key, key.endsWith("Ms") ? value * EMULATED_SMOKE_SLOWDOWN : value]));
 	// Publish 52100119405: emulated cold-version took 82934 ms. App extraction of
 	// 19879 SDK files took 71556 ms, past the 15x cold-version budget of 75000 ms.
