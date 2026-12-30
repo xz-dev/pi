@@ -118,7 +118,14 @@ import { type BeforeAgentStartTrigger, emitSessionShutdownEvent } from "./extens
 import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.ts";
 import { type BashExecutionMessage, type CustomMessage, convertToLlm } from "./messages.ts";
 import { ModelRegistry } from "./model-registry.ts";
-import type { ModelRuntime } from "./model-runtime.ts";
+import {
+	catalogUnavailableMessage,
+	isEmptyCatalog,
+	isScopeSelectionPending,
+	resolveStartupScope,
+	selectScopedModel,
+} from "./model-resolver.ts";
+import type { CatalogRefresh, ModelRuntime } from "./model-runtime.ts";
 import { NestedToolCallRunner } from "./nested-tool-calls.ts";
 import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts";
 import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
@@ -529,6 +536,19 @@ export class AgentSession {
 	private _modelRuntime: ModelRuntime;
 	private _cacheWarmer?: Pick<CacheWarmer, "cancel" | "status" | "onAgentSettled" | "onModeChanged" | "onWarmed">;
 	private _unsubscribeModelsChanged: () => void;
+	private _startupModels?: {
+		patterns: string[];
+		pending: Map<string, readonly string[]>;
+		selection?: {
+			provider?: string;
+			modelId?: string;
+			previous?: { provider: string; modelId: string };
+			waitingFor: Set<string>;
+			continuing: boolean;
+			thinkingLevel?: ThinkingLevel;
+		};
+		warn: (message: string) => void;
+	};
 
 	// Tool registry for extension getTools/setTools
 	private _toolRegistry: Map<string, AgentTool> = new Map();
@@ -557,7 +577,10 @@ export class AgentSession {
 		if (this._cacheWarmer) {
 			this._cacheWarmer.onWarmed = (entry) => this._emit({ type: "entry_appended", entry });
 		}
-		this._unsubscribeModelsChanged = this._modelRuntime.onModelsChanged(() => this._refreshModelsFromRuntime());
+		this._unsubscribeModelsChanged = this._modelRuntime.onModelsChanged((refresh) => {
+			this._refreshModelsFromRuntime();
+			if (refresh && this._startupModels && !this._isShuttingDown) this._resolveStartupModels(refresh);
+		});
 		this._extensionRunnerRef = config.extensionRunnerRef;
 		this._initialActiveToolNames = config.initialActiveToolNames;
 		this._usesDefaultTools = config.usesDefaultTools ?? false;
@@ -1191,6 +1214,7 @@ export class AgentSession {
 	}
 
 	private _resolveIdleWaitIfIdle(): void {
+		if (this._startupModels?.selection) this._applyStartupSelection();
 		if (!this.isIdle || !this._resolveIdleWait) {
 			return;
 		}
@@ -1868,6 +1892,7 @@ export class AgentSession {
 
 	/** Update scoped models for cycling */
 	setScopedModels(scopedModels: Array<{ model: Model<any>; thinkingLevel?: ThinkingLevel }>): void {
+		this._startupModels = undefined;
 		this._scopedModels = scopedModels;
 	}
 
@@ -2065,6 +2090,7 @@ export class AgentSession {
 	 */
 	private async _startRun(trigger: BeforeAgentStartTrigger, onStarted?: () => void): Promise<void> {
 		this._assertNotShuttingDown();
+		this._assertStartupModelReady();
 		this._isAgentRunActive = true;
 		this._agentRunAbortRequested = false;
 		let messages: AgentMessage[];
@@ -2387,6 +2413,7 @@ export class AgentSession {
 		if (!this.model) {
 			throw new Error(formatNoModelSelectedMessage());
 		}
+		this._assertStartupModelReady();
 
 		const hasConfiguredAuth =
 			this._modelRuntime.hasConfiguredAuth(this.model.provider) ||
@@ -2816,6 +2843,7 @@ export class AgentSession {
 		const thinkingLevel = this._getThinkingLevelForModelSwitch(model);
 		this.agent.state.model = model;
 		this.sessionManager.appendModelChange(model.provider, model.id);
+		if (this._startupModels) this._startupModels.selection = undefined;
 		if (options.persist) {
 			this.settingsManager.setDefaultModelAndProvider(model.provider, model.id);
 			this._addPersistedDefaultToNonEmptyScope(model);
@@ -2830,15 +2858,15 @@ export class AgentSession {
 	}
 
 	private _addPersistedDefaultToNonEmptyScope(model: Model<any>): void {
-		if (this._scopedModels.length === 0) return;
+		if (this._scopedModels.length === 0 && !this._startupModels?.pending.size) return;
 		if (this._scopedModels.some((scoped) => modelsAreEqual(scoped.model, model))) return;
 
 		this._scopedModels = [...this._scopedModels, { model }];
 
+		const modelReference = `${model.provider}/${model.id}`;
+		if (this._startupModels) this._startupModels.patterns = [...this._startupModels.patterns, modelReference];
 		const enabledModels = this.settingsManager.getEnabledModels();
 		if (!enabledModels?.length) return;
-
-		const modelReference = `${model.provider}/${model.id}`;
 		if (enabledModels.some((pattern) => pattern.toLowerCase() === modelReference.toLowerCase())) return;
 		this.settingsManager.setEnabledModels([...enabledModels, modelReference]);
 	}
@@ -2879,6 +2907,7 @@ export class AgentSession {
 		// Apply model
 		this.agent.state.model = next.model;
 		this.sessionManager.appendModelChange(next.model.provider, next.model.id);
+		if (this._startupModels) this._startupModels.selection = undefined;
 		if (options.persist) {
 			this.settingsManager.setDefaultModelAndProvider(next.model.provider, next.model.id);
 			this._addPersistedDefaultToNonEmptyScope(next.model);
@@ -2910,6 +2939,7 @@ export class AgentSession {
 		const thinkingLevel = this._getThinkingLevelForModelSwitch(nextModel);
 		this.agent.state.model = nextModel;
 		this.sessionManager.appendModelChange(nextModel.provider, nextModel.id);
+		if (this._startupModels) this._startupModels.selection = undefined;
 		if (options.persist) {
 			this.settingsManager.setDefaultModelAndProvider(nextModel.provider, nextModel.id);
 			this._addPersistedDefaultToNonEmptyScope(nextModel);
@@ -2943,6 +2973,7 @@ export class AgentSession {
 		const isChanging = effectiveLevel !== previousLevel;
 
 		this.agent.state.thinkingLevel = effectiveLevel;
+		if (this._startupModels?.selection) this._startupModels.selection.thinkingLevel = level;
 
 		if (options.persist) {
 			this.settingsManager.setDefaultThinkingLevel(level);
@@ -3676,6 +3707,140 @@ export class AgentSession {
 			: undefined;
 	}
 
+	/** @internal Keep unresolved CLI intent until a catalog pass has checked model availability. */
+	deferStartupModels(options: {
+		patterns: string[];
+		pending: Map<string, readonly string[]>;
+		continuing: boolean;
+		explicit: boolean;
+		thinkingLevel?: ThinkingLevel;
+		warn: (message: string) => void;
+	}): boolean {
+		const { patterns, pending, continuing, explicit, warn } = options;
+		const branch = continuing && !explicit ? this.sessionManager.getBranch() : undefined;
+		const previous =
+			branch && getBranchSelection(branch, (provider, id) => this._modelRuntime.getModel(provider, id));
+		const provider = this.settingsManager.getDefaultProvider();
+		const modelId = this.settingsManager.getDefaultModel();
+		const waitingFor = new Set<string>();
+		// History takes priority over the saved default. Either catalog can finish first.
+		if (previous && isEmptyCatalog(this._modelRuntime, previous.provider)) waitingFor.add(previous.provider);
+		const restored = previous && this.model?.provider === previous.provider && this.model.id === previous.modelId;
+		if (
+			!restored &&
+			provider &&
+			modelId &&
+			isEmptyCatalog(this._modelRuntime, provider) &&
+			(continuing || !this._scopedModels.length)
+		) {
+			waitingFor.add(provider);
+		}
+		const select =
+			!explicit &&
+			(waitingFor.size > 0 ||
+				(!continuing &&
+					isScopeSelectionPending(patterns, pending, this._scopedModels, this._modelRuntime, provider, modelId)));
+		if (select || pending.size) {
+			const recorded = branch?.findLast((entry) => entry.type === "thinking_level_change");
+			const thinkingLevel = options.thinkingLevel ?? (recorded?.thinkingLevel as ThinkingLevel | undefined);
+			this._startupModels = {
+				patterns,
+				pending,
+				selection: select ? { previous, provider, modelId, waitingFor, continuing, thinkingLevel } : undefined,
+				warn,
+			};
+		}
+		return select;
+	}
+
+	/** @internal The scope editor must not commit a partial startup snapshot as a user edit. */
+	get startupModelPatterns(): string[] | undefined {
+		return this._startupModels?.patterns;
+	}
+
+	/** @internal A startup fallback cannot serve a turn, including a recovered turn. */
+	get isStartupModelPending(): boolean {
+		return this._startupModels?.selection !== undefined;
+	}
+
+	private _assertStartupModelReady(): void {
+		if (this.isStartupModelPending) {
+			throw new Error("Model catalog not ready. Retry after refresh or choose a model explicitly with /model.");
+		}
+	}
+
+	private _resolveStartupModels(refresh: CatalogRefresh): void {
+		const startup = this._startupModels;
+		if (!startup) return;
+		const { patterns, pending, selection, warn } = startup;
+		const available = this._modelRuntime.getAvailableSnapshot();
+		const waiting = new Set([...pending.values()].flat());
+		for (const id of selection?.waitingFor ?? []) waiting.add(id);
+		const ready = new Set<string>();
+		for (const id of waiting) {
+			if (!refresh.has(id)) continue;
+			if (refresh.get(id) === "failed" || !available.some((model) => model.provider === id)) {
+				warn(catalogUnavailableMessage(id));
+			} else {
+				ready.add(id);
+			}
+		}
+		// A later login or manual retry can finish the same intent without starting another request.
+		if (!ready.size) return;
+		for (const id of ready) {
+			waiting.delete(id);
+			selection?.waitingFor.delete(id);
+		}
+		if (pending.size) {
+			const scope = resolveStartupScope(patterns, this._modelRuntime, waiting);
+			this._scopedModels = scope.scopedModels;
+			startup.pending = scope.pending;
+			for (const diagnostic of scope.diagnostics) if (pending.has(diagnostic.pattern)) warn(diagnostic.message);
+		}
+		if (!selection && !startup.pending.size) this._startupModels = undefined;
+		else this._applyStartupSelection();
+	}
+
+	// A cancelled tree navigation can return to the same branch after the catalog has settled.
+	private _applyStartupSelection(): void {
+		const startup = this._startupModels;
+		if (!startup?.selection || this._isShuttingDown || !this.isIdle) return;
+		const { selection, patterns, pending, warn } = startup;
+		const { previous, provider, modelId, continuing, waitingFor } = selection;
+		if (previous && waitingFor.has(previous.provider)) return;
+		const available = this._modelRuntime.getAvailableSnapshot();
+		const restored =
+			previous && available.find((model) => model.provider === previous.provider && model.id === previous.modelId);
+		if (!restored && provider && waitingFor.has(provider) && (continuing || !this._scopedModels.length)) return;
+		if (
+			!continuing &&
+			isScopeSelectionPending(patterns, pending, this._scopedModels, this._modelRuntime, provider, modelId)
+		)
+			return;
+		const preferred = available.find((model) => model.provider === provider && model.id === modelId);
+		const scoped = continuing ? undefined : selectScopedModel(this._scopedModels, provider, modelId);
+		startup.selection = undefined;
+		if (!pending.size) this._startupModels = undefined;
+		const target = restored ?? scoped?.model ?? preferred;
+		if (previous && !restored) warn(`Could not restore model ${previous.provider}/${previous.modelId}.`);
+		if (!target) {
+			if (!previous && provider && modelId) warn(`Could not restore model ${provider}/${modelId}.`);
+			return;
+		}
+		const previousModel = this.model;
+		const level =
+			selection.thinkingLevel ??
+			scoped?.thinkingLevel ??
+			this.settingsManager.getModelThinkingLevel(target.provider, target.id) ??
+			this.settingsManager.getDefaultThinkingLevel() ??
+			DEFAULT_THINKING_LEVEL;
+		this.agent.state.model = target;
+		this.agent.state.thinkingLevel = clampThinkingLevel(target, level) as ThinkingLevel;
+		if (!modelsAreEqual(previousModel, target)) {
+			void this._extensionRunner.emit({ type: "model_select", model: target, previousModel, source: "restore" });
+		}
+	}
+
 	private _refreshModelsFromRuntime(): void {
 		const currentModel = this.model;
 		if (currentModel) {
@@ -4009,6 +4174,7 @@ export class AgentSession {
 
 		const oldRunner = this._extensionRunner;
 		const previousFlagValues = oldRunner.getFlagValues();
+		this._startupModels = undefined;
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
 		this._assertNotShuttingDown();
 		oldRunner.invalidate();
@@ -4447,6 +4613,7 @@ export class AgentSession {
 			// Switch leaf (with or without summary)
 			// Summary is attached at the navigation target position (newLeafId), not the old branch
 			let summaryEntry: BranchSummaryEntry | undefined;
+			this._startupModels = undefined;
 			if (summaryText) {
 				// Create summary at target position (can be null for root)
 				const summaryId = this.sessionManager.branchWithSummary(
