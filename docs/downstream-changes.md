@@ -299,6 +299,7 @@ Model catalog refresh, selection, and provider-facing fixes.
 - Interactive and RPC sessions use the existing background refresh to restore the startup model and the `enabledModels` or `--models` list. A later model selection or list edit takes precedence.
   - Use case: After an update, a provider may need a fresh catalog. You can keep the session open instead of restarting Pi.
   - Limits: While the model is uncertain, Pi rejects prompts and manual `/retry` instead of sending them to a temporary fallback. Retry after the refresh or select a model in `/model`. Eligible automatic recovery waits for the existing refresh without blocking input. New input, cancellation or navigation takes priority. For a first CLI run without a compatible cache, use `pi --refresh --list-models` online. Offline mode does not fetch catalogs.
+  - With `--api-key`, Pi must know which provider will receive the key. If the scope is unresolved or the new account changes the selection, specify `--provider <name> --model <id>`.
   - Patch branches: [`patch/model-refresh-session-rebind`](https://github.com/xz-dev/pi/tree/patch/model-refresh-session-rebind), [`patch/retry-startup-model`](https://github.com/xz-dev/pi/tree/patch/retry-startup-model)
 - Rebind active and scoped sessions to refreshed same-ID model metadata so context percentages and automatic compaction use the current context window.
   - Use case: Keep context percentages and compaction limits correct after a provider refreshes model metadata.
