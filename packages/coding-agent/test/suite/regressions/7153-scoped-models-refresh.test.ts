@@ -96,6 +96,39 @@ describe("issue #7153 scoped models refresh", () => {
 		});
 	});
 
+	it("keeps startup selection pending while browsing and leaves the recovered scope intact on retry", async () => {
+		harness = await createHarness({ models: [{ id: "cached" }, { id: "other" }] });
+		const { session, models } = harness;
+		const cached = models[0];
+		const cold = { ...cached, provider: "cold", id: "x" };
+		session.setScopedModels([{ model: cached }]);
+		session.deferStartupModels({
+			patterns: ["cold/x", `${cached.provider}/${cached.id}`],
+			pending: new Map([["cold/x", ["cold"]]]),
+			continuing: false,
+			explicit: false,
+			warn: vi.fn(),
+		});
+		const { selector, complete } = openSelector(harness, models);
+		const screen = () => stripAnsi(selector.render(160).join("\n"));
+		complete(models, { aborted: false, errors: new Map([["cold", new Error("offline")]]) });
+		await vi.waitFor(() => expect(screen()).toContain("Could not refresh cold"));
+		expect(session.isStartupModelPending).toBe(true);
+		expect(screen()).toContain("cold/x");
+
+		selector.handleInput("\x12");
+		// Simulate the session resolving startup intent before the refresh promise settles.
+		const recovered = [{ model: cold }, { model: cached }];
+		session.setScopedModels(recovered);
+		const write = vi.spyOn(session, "setScopedModels");
+		complete([...models, cold], { aborted: false, errors: new Map() });
+		await vi.waitFor(() => expect(screen()).toContain("Model catalogs refreshed."));
+		expect(screen()).toContain("2/3 enabled");
+		expect(write).not.toHaveBeenCalled();
+		expect(session.scopedModels).toEqual(recovered);
+		selector.handleInput("\x1b");
+	});
+
 	it("gives every retry its configured timeout and preserves unsaved edits", async () => {
 		harness = await createHarness({
 			models: [{ id: "alpha" }, { id: "beta" }, { id: "gamma" }, { id: "new-model" }],
