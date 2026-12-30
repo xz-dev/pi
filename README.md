@@ -84,7 +84,7 @@ Fixes:
 - Selection panels fit small screens and phone keyboards
 - No wasted summary after a finished answer
 - Compaction summaries survive `/tree` navigation to retained messages
-- Models from extensions load before startup
+- [Restore the startup model and cycling list](docs/downstream-changes.md#models-and-providers) when an extension's catalog becomes available in the background
 - Context % stays right after model list refresh
 - Model picker keeps your selection during refresh
 - Lower copying overhead in Node.js for [extension context hooks](docs/downstream-changes.md#extensions-and-environment) in long sessions
