@@ -327,6 +327,20 @@ export interface ResolveModelScopeResult {
 	diagnostics: ModelScopeDiagnostic[];
 }
 
+// Scope globs strip a valid thinking suffix before even the literal-ID lookup. Plain
+// references try the entire ID first. Startup stability must use the same precedence.
+function parseScopePattern(pattern: string) {
+	if (!pattern.includes("*") && !pattern.includes("?") && !pattern.includes("[")) {
+		return { kind: "reference", text: pattern } as const;
+	}
+	const thinking = splitThinkingSuffix(pattern);
+	return { kind: "glob", text: thinking?.base ?? pattern, thinkingLevel: thinking?.thinkingLevel } as const;
+}
+
+function matchesScopeGlob(pattern: string, provider: string, id: string): boolean {
+	return minimatch(`${provider}/${id}`, pattern, { nocase: true }) || minimatch(id, pattern, { nocase: true });
+}
+
 /**
  * Resolve scope patterns (`--models`, `enabledModels`) to models with optional thinking levels.
  *
@@ -357,12 +371,9 @@ export function resolveModelScopeFromModels(
 	};
 
 	for (const pattern of patterns) {
-		// Check if pattern contains glob characters
-		if (pattern.includes("*") || pattern.includes("?") || pattern.includes("[")) {
-			// Extract optional thinking level suffix (e.g., "provider/*:high")
-			const thinking = splitThinkingSuffix(pattern);
-			const globPattern = thinking?.base ?? pattern;
-			const thinkingLevel = thinking?.thinkingLevel;
+		const parsed = parseScopePattern(pattern);
+		if (parsed.kind === "glob") {
+			const { text: globPattern, thinkingLevel } = parsed;
 
 			// Ids such as `bracketed-model[1m]` are not globs
 			const exact = resolveModelReference(
@@ -378,11 +389,7 @@ export function resolveModelScopeFromModels(
 			} else {
 				// Match against "provider/modelId" format OR just model ID
 				// This allows "*sonnet*" to match without requiring "anthropic/*sonnet*"
-				matches = models.filter(
-					(m) =>
-						minimatch(`${m.provider}/${m.id}`, globPattern, { nocase: true }) ||
-						minimatch(m.id, globPattern, { nocase: true }),
-				);
+				matches = models.filter((m) => matchesScopeGlob(globPattern, m.provider, m.id));
 			}
 			if (matches.length === 0) noMatch(pattern);
 			for (const model of matches) add(model, thinkingLevel);
@@ -407,6 +414,114 @@ export function resolveModelScopeFromModels(
 	}
 
 	return { scopedModels, diagnostics };
+}
+
+/** A missing row in an empty dynamic catalog is not evidence that the pattern is invalid. */
+export function resolveStartupScope(patterns: string[], runtime: ModelRuntime, remaining?: ReadonlySet<string>) {
+	const available = runtime.getAvailableSnapshot();
+	const models = remaining?.size ? available.filter((model) => !remaining.has(model.provider)) : available;
+	const scope = resolveModelScopeFromModels(patterns, models);
+	const pending = new Map<string, readonly string[]>();
+	if (!patterns.length || remaining?.size === 0) return { ...scope, pending };
+	const providers = runtime.getProviders().map(({ id }) => ({ provider: id }));
+	const cold = remaining
+		? [...remaining]
+		: providers
+				.map(({ provider }) => provider)
+				.filter((id) => runtime.hasConfiguredAuth(id) && isEmptyCatalog(runtime, id));
+	for (const pattern of patterns) {
+		// Only an exact, unsplit named reference wins unconditionally. A cold provider
+		// can publish a literal ID before glob, fuzzy or thinking-suffix interpretation.
+		const { text } = parseScopePattern(pattern);
+		const id = splitProviderPrefix(text.trim(), providers)?.provider;
+		if (id && !cold.includes(id)) {
+			if (!cold.length && !isEmptyCatalog(runtime, id)) continue;
+			const exact = findExactModelReferenceMatch(text, models);
+			if (exact?.provider === id) continue;
+			if (
+				!remaining &&
+				isEmptyCatalog(runtime, id) &&
+				scope.diagnostics.some((d) => d.pattern === pattern && d.code === "no-match")
+			) {
+				pending.set(pattern, [id, ...cold]);
+				continue;
+			}
+		}
+		if (cold.length) pending.set(pattern, cold);
+	}
+	const diagnostics = scope.diagnostics.filter(({ pattern }) => !pending.has(pattern));
+	return { scopedModels: scope.scopedModels, diagnostics, pending };
+}
+
+/** The first turn and an inline credential must never target a provisional scoped choice. */
+export function isScopeSelectionPending(
+	patterns: string[],
+	pending: ReadonlyMap<string, readonly string[]>,
+	scopedModels: ScopedModel[],
+	runtime: ModelRuntime,
+	provider?: string,
+	modelId?: string,
+): boolean {
+	if (!pending.size) return false;
+	const available = runtime.getAvailableSnapshot();
+	const saved = scopedModels.find(({ model }) => model.provider === provider && model.id === modelId);
+	if (saved) {
+		// A provisional raw or fuzzy match does not establish that the default will remain in scope.
+		const settled = patterns.filter((pattern) => isStableScopeMatch(pattern, pending.get(pattern), saved.model));
+		return !resolveModelScopeFromModels(settled, available).scopedModels.some(({ model }) =>
+			modelsAreEqual(model, saved.model),
+		);
+	}
+	// A failed outside default matters only while a pattern can still admit it.
+	if (provider && modelId) {
+		for (const [pattern, ids] of pending) {
+			if (!ids.includes(provider)) continue;
+			const { kind, text } = parseScopePattern(pattern);
+			// References can also match a name that is not yet known. Globs only test IDs,
+			// including a literal ID such as model[1m] before wildcard expansion.
+			if (kind === "reference" || matchesScopeGlob(text, provider, modelId)) return true;
+			const literal = text.trim();
+			const named = splitProviderPrefix(literal, [{ provider }]);
+			if (
+				literal.toLowerCase() === modelId.toLowerCase() ||
+				named?.modelText.toLowerCase() === modelId.toLowerCase()
+			)
+				return true;
+		}
+	}
+	const first = patterns.findIndex((pattern) => pending.has(pattern));
+	return first === 0 || !resolveModelScopeFromModels(patterns.slice(0, first), available).scopedModels.length;
+}
+
+// A bare exact ID can gain more providers without losing the saved one. A cold named
+// prefix is different: once authenticated it can replace a previous raw-ID match.
+function isStableScopeMatch(pattern: string, pending: readonly string[] | undefined, model: Model<Api>): boolean {
+	if (!pending) return true;
+	const { text } = parseScopePattern(pattern);
+	return (
+		text.trim().toLowerCase() === model.id.toLowerCase() &&
+		!splitProviderPrefix(
+			text.trim(),
+			pending.map((provider) => ({ provider })),
+		)
+	);
+}
+
+export function isEmptyCatalog(runtime: ModelRuntime, provider: string): boolean {
+	return !!runtime.getProvider(provider)?.refreshModels && runtime.getModels(provider).length === 0;
+}
+
+export function catalogUnavailableMessage(provider: string): string {
+	return `No models available for registered provider "${provider}". Check your credentials and run pi --refresh --list-models.`;
+}
+
+/** A new CLI session prefers its saved default within the scope, then the first match in pattern order. */
+export function selectScopedModel(
+	scopedModels: ScopedModel[],
+	provider?: string,
+	id?: string,
+): ScopedModel | undefined {
+	return scopedModels.find(({ model }) => model.provider === provider && model.id === id) ?? scopedModels[0];
 }
 
 export async function resolveModelScopeWithDiagnostics(
@@ -435,9 +550,7 @@ function cliModelError(error: string): ResolveCliModelResult {
 }
 
 function emptyCatalogError(provider: string): ResolveCliModelResult {
-	return cliModelError(
-		`No models available for registered provider "${provider}". Check your credentials and run pi --refresh --list-models.`,
-	);
+	return cliModelError(catalogUnavailableMessage(provider));
 }
 
 function registeredCliProvider(runtime: ModelRuntime, provider: string) {
