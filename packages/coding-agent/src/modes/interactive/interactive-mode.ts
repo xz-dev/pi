@@ -1382,14 +1382,17 @@ export class InteractiveMode {
 
 		await this.init();
 
-		if (!process.env.PI_OFFLINE) {
+		let retryAfterRefresh: (() => Promise<void>) | undefined;
+		const refreshCatalogs = !process.env.PI_OFFLINE;
+		if (refreshCatalogs) {
 			const controller = new AbortController();
 			const timeoutMs = this.session.settingsManager.getModelRefreshTimeoutMs();
 			const timeout = timeoutMs === undefined ? undefined : setTimeout(() => controller.abort(), timeoutMs);
 			void refreshModelCatalogs(this.session.modelRuntime, controller.signal)
 				.then(() => this.updateAvailableProviderCount())
 				.catch(() => {})
-				.finally(() => clearTimeout(timeout));
+				.finally(() => clearTimeout(timeout))
+				.then(() => retryAfterRefresh?.());
 		}
 
 		// Start version check asynchronously
@@ -1458,15 +1461,23 @@ export class InteractiveMode {
 
 		void this.maybeWarnAboutAnthropicSubscriptionAuth();
 
-		// One cold-start idle check, decided before init() so the first render can
-		// promise the run truthfully. Fresh input always takes precedence over recovery.
-		if (this.startupRecoveryWillRun()) {
-			await this.handleRetryCommand(() => this.startupRecoveryWillRun());
+		// Only an already eligible recovery may wait for the startup catalog refresh.
+		const shouldStart = () =>
+			this.startupRecovery === startupRecovery &&
+			!startupRecovery.session.retryModelPending &&
+			this.startupRecoveryWillRun();
+		const recover = async () => {
+			if (shouldStart()) await this.handleRetryCommand(shouldStart);
+			if (this.startupRecovery !== startupRecovery) return;
+			startupRecovery.eligible = false;
+			this.ui.invalidate();
+			this.ui.requestRender();
+		};
+		if (refreshCatalogs && startupRecovery.session.retryModelPending && this.startupRecoveryWillRun()) {
+			retryAfterRefresh = recover;
+		} else {
+			await recover();
 		}
-		// Recovery runs at most once; the hint must never promise another automatic run.
-		startupRecovery.eligible = false;
-		this.ui.invalidate();
-		this.ui.requestRender();
 
 		// Process initial messages
 		if (initialMessage) {
@@ -3697,6 +3708,8 @@ export class InteractiveMode {
 		this.defaultEditor.onSubmit = async (text: string) => {
 			text = text.trim();
 			if (!text) return;
+			// The input loop can consume a submission before the catalog refresh finishes.
+			if (this.startupRecovery) this.startupRecovery.eligible = false;
 
 			// Handle commands
 			if (text === "/settings") {
@@ -7933,6 +7946,7 @@ export class InteractiveMode {
 	}
 
 	stop(fullscreenExitOutput = this.settingsManager.getFullscreenExitOutput()): void {
+		this.startupRecovery = undefined;
 		this.pendingRetainedShutdownSlowLines = [];
 		this.disposeActiveSelector();
 		if (this.settingsManager.getShowTerminalProgress()) {
