@@ -296,6 +296,10 @@ Model catalog refresh, selection, and provider-facing fixes.
 - Wait for extension-provider registration refreshes before startup resolves configured models, while preserving synchronous registration and caller-owned cancellation.
   - Use case: Start with models an extension registered asynchronously instead of resolving a stale catalog.
   - Patch branch: [`patch/model-refresh`](https://github.com/xz-dev/pi/tree/patch/model-refresh)
+- Interactive and RPC sessions use the existing background refresh to restore the startup model and the `enabledModels` or `--models` list. A later model selection or list edit takes precedence.
+  - Use case: After an update, a provider may need a fresh catalog. You can keep the session open instead of restarting Pi.
+  - Limits: If Pi cannot yet determine the startup model, it rejects the first prompt rather than sending it to a temporary fallback. Retry after the refresh or select a model in `/model`. For a first CLI run without a compatible cache, use `pi --refresh --list-models` online. Offline mode does not fetch catalogs.
+  - Patch branch: [`patch/model-refresh-session-rebind`](https://github.com/xz-dev/pi/tree/patch/model-refresh-session-rebind)
 - Rebind active and scoped sessions to refreshed same-ID model metadata so context percentages and automatic compaction use the current context window.
   - Use case: Keep context percentages and compaction limits correct after a provider refreshes model metadata.
   - Patch branch: [`patch/model-refresh-session-rebind`](https://github.com/xz-dev/pi/tree/patch/model-refresh-session-rebind)
