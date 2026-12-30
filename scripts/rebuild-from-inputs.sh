@@ -189,6 +189,7 @@ PATCH_ORDER=(
 	defer-threshold-compaction
 	startup-submit-readiness
 	cold-start-retry
+	retry-startup-model
 	compaction-boundary-insert
 	async-compaction
 	session-compression
@@ -280,6 +281,7 @@ CHAIN_EDGES=(
 	slow-hook-tui-only:defer-threshold-compaction
 	defer-threshold-compaction:startup-submit-readiness
 	startup-submit-readiness:cold-start-retry
+	cold-start-retry:retry-startup-model
 	cold-start-retry:compaction-boundary-insert
 	compaction-boundary-insert:async-compaction
 	async-compaction:session-compression

@@ -224,7 +224,9 @@ test("complete marker and workflow declare the same common-first patch vector", 
 		assert.deepEqual(applied, ["ci", ...order, "openspec"]);
 		assert.equal(applied.filter(name => name === "session-shutdown-contract").length, 1);
 		assert.equal((marker.match(/^origin\/patch\/session-shutdown-contract /gm) ?? []).length, 1);
-		assert.equal(order.length, 82);
+		assert.equal(order.length, 83);
+		assert.equal(order[order.indexOf("cold-start-retry") + 1], "retry-startup-model");
+		assert.equal(order[order.indexOf("retry-startup-model") + 1], "compaction-boundary-insert");
 		assert.equal(order[order.indexOf("slow-hook-tui-only") + 1], "context-clone");
 		assert.equal(order[order.indexOf("ws-retry-jitter") + 1], "forever-retry");
 		assert.equal(order[order.indexOf("message-origin") + 1], "request-switch-notices");
@@ -874,15 +876,21 @@ test("recovery prerequisites replay as ordered ranges while presentation remains
 		args.push("--patch", `${name}=${tip}`);
 		predecessor = branch;
 	}
+	const retry = fixture.file("retry.txt", "startup model\n", "retry-startup-model", "patch/retry-startup-model", "patch/cold-start-retry");
+	args.push("--patch", `retry-startup-model=${retry}`);
 	const presentation = fixture.file("presentation.txt", "visible errors\n", "presentation", "patch/retry-error-presentation");
 	args.push("--patch", `retry-error-presentation=${presentation}`);
 	const { target } = replay(fixture, args);
 	try {
 		assert.equal(readFileSync(join(target, "recovery.txt"), "utf8"), content);
+		assert.equal(readFileSync(join(target, "retry.txt"), "utf8"), "startup model\n");
 		assert.equal(readFileSync(join(target, "presentation.txt"), "utf8"), "visible errors\n");
+		const boundary = names.indexOf("compaction-boundary-insert");
 		assert.deepEqual(log(target), [
 			"base", "ci-content",
-			...names.slice(0, -1),
+			...names.slice(0, boundary),
+			"retry-startup-model",
+			...names.slice(boundary, -1),
 			"presentation",
 			"message-origin",
 			"record upstream sync inputs (diagnostic subset)",
@@ -1161,6 +1169,7 @@ for (const [ancestor, descendant] of [
 	["slow-hook-tui-only", "defer-threshold-compaction"],
 	["defer-threshold-compaction", "startup-submit-readiness"],
 	["startup-submit-readiness", "cold-start-retry"],
+	["cold-start-retry", "retry-startup-model"],
 	["cold-start-retry", "compaction-boundary-insert"],
 	["session-compression", "message-origin"],
 	["message-origin", "request-switch-notices"],
@@ -1292,7 +1301,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(sync.includes("refs/heads/patch/env-native-test-fixtures:refs/remotes/origin/patch/env-native-test-fixtures"));
 	assert.ok(sync.includes("            env-native-test-fixtures \\\n"));
 	const order = readFileSync(SCRIPT, "utf8").match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
-	assert.equal(order.length, 82);
+	assert.equal(order.length, 83);
 	assert.ok(sync.includes("refs/heads/patch/session-model-overrides:refs/remotes/origin/patch/session-model-overrides"));
 	assert.ok(sync.includes("refs/heads/patch/forever-retry:refs/remotes/origin/patch/forever-retry"));
 	assert.ok(sync.includes("refs/heads/patch/request-switch-notices:refs/remotes/origin/patch/request-switch-notices"));
@@ -1381,7 +1390,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 		"shared-transport-subpaths",
 		"align-minimatch-pin",
 	]);
-	for (const name of ["procward-vendor", "env-process-output-drain", "env-http-timeout-range", "chord-sync-test-timeout", "env-windows-rename-retry", "ai-gc-weakref-settle", "collapse-expanded-input", "prompt-invocation-cards", "plugin-dependency-updates", "long-turn-runner", "tui-prompt-feedback", "bun-native-sdk-import", "llama-compression-probe", "radius-intro-quit", "p4-mac-xcode-26", "extension-node-toolchain", "node-extension-runtime", "concurrent-session-branches", "tui-native-o3", "explicit-background-tool-mode", "align-ws-pin", "shared-transport-subpaths"]) {
+	for (const name of ["retry-startup-model", "procward-vendor", "env-process-output-drain", "env-http-timeout-range", "chord-sync-test-timeout", "env-windows-rename-retry", "ai-gc-weakref-settle", "collapse-expanded-input", "prompt-invocation-cards", "plugin-dependency-updates", "long-turn-runner", "tui-prompt-feedback", "bun-native-sdk-import", "llama-compression-probe", "radius-intro-quit", "p4-mac-xcode-26", "extension-node-toolchain", "node-extension-runtime", "concurrent-session-branches", "tui-native-o3", "explicit-background-tool-mode", "align-ws-pin", "shared-transport-subpaths"]) {
 		assert.ok(sync.includes(`refs/heads/patch/${name}:refs/remotes/origin/patch/${name}`));
 		assert.ok(sync.includes(`            ${name} \\\n`));
 		assert.ok(downstreamChanges.includes(`patch/${name}`));
