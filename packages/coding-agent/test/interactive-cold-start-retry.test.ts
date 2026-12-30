@@ -16,6 +16,8 @@ interface ModeSeams {
 	checkForPackageUpdates(): Promise<string[]>;
 	checkTmuxKeyboardSetup(): Promise<string | undefined>;
 	maybeWarnAboutAnthropicSubscriptionAuth(): Promise<void>;
+	setupEditorSubmitHandler(): void;
+	cancelStartupRecovery(): void;
 	renderWidgets(): void;
 	shutdown(): Promise<void>;
 	editor: CustomEditor;
@@ -123,6 +125,53 @@ describe("cold-start retry", () => {
 		expect(harness.faux.state.callCount).toBe(1);
 		expect(harness.sessionManager.hasUnfinishedWork()).toBe(false);
 	});
+
+	it.each(["ready", "pending", "submission", "cancel", "navigation", "replacement"] as const)(
+		"waits for the existing startup refresh without blocking input: %s",
+		async (action) => {
+			const harness = await open();
+			const replacement = action === "replacement" ? await open() : undefined;
+			const { mode, seams, runtime, idle } = ui(harness);
+			const gate = Promise.withResolvers<void>();
+			let pending = true;
+			Object.defineProperty(harness.session, "isStartupModelPending", { get: () => pending });
+			const refresh = vi.spyOn(harness.session.modelRuntime, "refresh").mockImplementation(async () => {
+				await gate.promise;
+				pending = action === "pending";
+				return { aborted: false, errors: new Map() };
+			});
+			const retry = vi.spyOn(harness.session, "retry");
+			vi.stubEnv("PI_OFFLINE", undefined);
+			try {
+				await expect(mode.run()).rejects.toBe(idle);
+				expect(retry).not.toHaveBeenCalled();
+				if (action === "submission") {
+					seams.setupEditorSubmitHandler();
+					vi.mocked(mode.getUserInput).mockRestore();
+					const input = mode.getUserInput();
+					await seams.editor.onSubmit!("fresh task");
+					expect(await input).toBe("fresh task");
+				}
+				if (action === "cancel") seams.cancelStartupRecovery();
+				if (action === "navigation") {
+					const manager = harness.sessionManager;
+					const leafId = manager.getLeafId()!;
+					manager.branch(manager.getBranch()[0]!.id);
+					manager.branch(leafId);
+				}
+				if (replacement) runtime.session = replacement.session;
+			} finally {
+				gate.resolve();
+			}
+			// Submission and Esc clear eligibility immediately; let the refresh callbacks run too.
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			await vi.waitFor(() => expect(seams.startupRecovery?.eligible).toBe(false));
+			expect(refresh).toHaveBeenCalledTimes(1);
+			expect(retry).toHaveBeenCalledTimes(action === "ready" ? 1 : 0);
+			expect(harness.faux.state.callCount).toBe(action === "ready" ? 1 : 0);
+			if (replacement) expect(replacement.faux.state.callCount).toBe(0);
+		},
+	);
 
 	it.each(["regular", "fullscreen"] as const)(
 		"promises automatic recovery on the first %s render, then removes the hint after it runs",
@@ -598,7 +647,10 @@ describe("cold-start retry", () => {
 				if (operation === "retry") expect(reopened.getLeafId()).not.toBe(previousLeaf);
 				// The aborted record's working-end closes the run: no auto recovery.
 				expect(reopened.hasUnfinishedWork()).toBe(false);
-				const restored = await createHarness({ sessionManager: reopened, settings: { retry: { enabled: false }, radiusIntroShown: true } });
+				const restored = await createHarness({
+					sessionManager: reopened,
+					settings: { retry: { enabled: false }, radiusIntroShown: true },
+				});
 				harnesses.push(restored);
 				restored.session.refreshContext();
 				expect(restored.session.canRetry).toBe(true);
