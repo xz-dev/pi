@@ -8,6 +8,7 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import {
 	applyBatch,
+	type ChordStore,
 	createHost,
 	defineDocument,
 	defineFacet,
