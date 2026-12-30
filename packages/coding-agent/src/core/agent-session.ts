@@ -2585,10 +2585,17 @@ export class AgentSession {
 		});
 	}
 
+	/** @internal The model-refresh-session-rebind patch distinguishes a temporary fallback from a selection. */
+	get retryModelPending(): boolean {
+		return "isStartupModelPending" in this && this.isStartupModelPending === true;
+	}
+
 	/** Recover a safe boundary; an optional startup guard lets fresh input take priority after authentication. */
 	async retry(shouldStart?: () => boolean): Promise<void> {
 		if (shouldStart?.() === false) return;
 		this._planRetry();
+		if (this.retryModelPending)
+			throw new Error("Model catalog not ready. Try /retry after refresh or select a model first.");
 		const expectedSessionId = this.sessionManager.getSessionId();
 		const expectedLeafId = this.sessionManager.getLeafId();
 		const expectedGeneration = this.sessionManager.getGeneration();
