@@ -3,7 +3,7 @@ import type { ModelRuntime } from "../../core/model-runtime.ts";
 import { raceWithAbortSignal } from "../../utils/abort.ts";
 import { modelRefreshKey } from "./components/keybinding-hints.ts";
 
-type ModelCatalogRuntime = Pick<ModelRuntime, "refresh">;
+type ModelCatalogRuntime = Pick<ModelRuntime, "refresh"> & Partial<Pick<ModelRuntime, "waitForCatalogChecks">>;
 export type CatalogRefreshSource = "automatic" | "manual";
 
 export function modelRefreshStatus(message: string, kind: "success" | "warning"): string {
@@ -32,9 +32,13 @@ class ModelCatalogRefreshCoordinator {
 		if (!active) {
 			const controller = new AbortController();
 			let created!: ActiveModelCatalogRefresh;
-			const operation = modelRuntime.refresh(
-				source === "manual" ? { signal: controller.signal, force: true } : { signal: controller.signal },
-			);
+			const operation = modelRuntime
+				.refresh(source === "manual" ? { signal: controller.signal, force: true } : { signal: controller.signal })
+				.then(async (result) => {
+					// A concurrent getAvailable() can own the final snapshot after refresh() returns.
+					await modelRuntime.waitForCatalogChecks?.(result, controller.signal);
+					return result;
+				});
 			const promise = raceWithAbortSignal(operation, controller.signal).finally(() => {
 				if (this.activeByRuntime.get(modelRuntime) === created) {
 					this.activeByRuntime.delete(modelRuntime);

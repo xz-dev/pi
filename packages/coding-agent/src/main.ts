@@ -50,10 +50,12 @@ import { exportFromFile } from "./core/export-html/index.ts";
 import type { InlineExtension } from "./core/extensions/types.ts";
 import { applyHttpProxySettings, configureHttpDispatcher } from "./core/http-dispatcher.ts";
 import {
+	catalogUnavailableMessage,
+	isScopeSelectionPending,
 	resolveCliModel,
 	resolveCliSessionModel,
-	resolveModelScopeWithDiagnostics,
-	type ScopedModel,
+	resolveStartupScope,
+	selectScopedModel,
 } from "./core/model-resolver.ts";
 import { ModelRuntime } from "./core/model-runtime.ts";
 import { restoreStdout, takeOverStdout } from "./core/output-guard.ts";
@@ -497,12 +499,13 @@ export async function createSessionManager(
 
 async function buildSessionOptions(
 	parsed: Args,
-	scopedModels: ScopedModel[],
+	modelPatterns: string[],
 	hasExistingSession: boolean,
 	modelRuntime: ModelRuntime,
 	settingsManager: SettingsManager,
 ): Promise<{
 	options: CreateAgentSessionOptions;
+	scope: ReturnType<typeof resolveStartupScope>;
 	cliThinkingFromModel: boolean;
 	diagnostics: AgentSessionRuntimeDiagnostic[];
 }> {
@@ -550,26 +553,38 @@ async function buildSessionOptions(
 		}
 	}
 
-	if (!options.model && scopedModels.length > 0 && !hasExistingSession) {
-		// Check if saved default is in scoped models - use it if so, otherwise first scoped model
-		const savedProvider = settingsManager.getDefaultProvider();
-		const savedModelId = settingsManager.getDefaultModel();
-		const savedModel = savedProvider && savedModelId ? modelRuntime.getModel(savedProvider, savedModelId) : undefined;
-		const savedInScope = savedModel ? scopedModels.find((sm) => modelsAreEqual(sm.model, savedModel)) : undefined;
-
-		if (savedInScope) {
-			options.model = savedInScope.model;
-			// Use thinking level from scoped model config if explicitly set
-			if (!parsed.thinking && savedInScope.thinkingLevel) {
-				options.thinkingLevel = savedInScope.thinkingLevel;
+	// Explicit discovery and inline credentials can replace the entire provider catalog.
+	const savedProvider = settingsManager.getDefaultProvider();
+	const savedId = settingsManager.getDefaultModel();
+	let scope = resolveStartupScope(modelPatterns, modelRuntime);
+	if (!parsed.model && !hasExistingSession) {
+		let selected = selectScopedModel(scope.scopedModels, savedProvider, savedId);
+		if (parsed.apiKey && selected) {
+			// An account change can remove the original row. Never transfer the key to a fallback.
+			const pending = () =>
+				isScopeSelectionPending(
+					modelPatterns,
+					scope.pending,
+					scope.scopedModels,
+					modelRuntime,
+					savedProvider,
+					savedId,
+				);
+			if (pending()) selected = undefined;
+			else {
+				await modelRuntime.setRuntimeApiKey(selected.model.provider, parsed.apiKey);
+				scope = resolveStartupScope(modelPatterns, modelRuntime);
+				const current = selectScopedModel(scope.scopedModels, savedProvider, savedId);
+				selected = current && modelsAreEqual(current.model, selected.model) && !pending() ? current : undefined;
 			}
-		} else {
-			options.model = scopedModels[0].model;
-			// Use thinking level from first scoped model if explicitly set
-			if (!parsed.thinking && scopedModels[0].thinkingLevel) {
-				options.thinkingLevel = scopedModels[0].thinkingLevel;
-			}
+			if (!selected)
+				diagnostics.push({
+					type: "error",
+					message: "Cannot apply --api-key to an unresolved model scope. Specify --provider <name> --model <id>.",
+				});
 		}
+		options.model = selected?.model;
+		options.thinkingLevel = selected?.thinkingLevel;
 	}
 
 	// Thinking level from CLI (takes precedence over scoped model thinking levels set above)
@@ -580,15 +595,14 @@ async function buildSessionOptions(
 	// Scoped models for Ctrl+P cycling
 	// Keep thinking level undefined when not explicitly set in the model pattern.
 	// Undefined means "inherit current session thinking level" during cycling.
-	if (scopedModels.length > 0) {
-		options.scopedModels = scopedModels.map((sm) => ({
-			model: sm.model,
-			thinkingLevel: sm.thinkingLevel,
-		}));
-	}
+	if (scope.scopedModels.length > 0) options.scopedModels = scope.scopedModels;
 
-	// API key from CLI - set as a non-persistent runtime override
-	// (handled by caller before createAgentSession)
+	if (parsed.apiKey && !options.model && !diagnostics.some((entry) => entry.type === "error")) {
+		diagnostics.push({
+			type: "error",
+			message: "--api-key requires a model to be specified via --model, --provider/--model, or --models",
+		});
+	}
 
 	// Tools
 	if (parsed.noTools) {
@@ -603,7 +617,7 @@ async function buildSessionOptions(
 		options.excludeTools = [...parsed.excludeTools];
 	}
 
-	return { options, cliThinkingFromModel, diagnostics };
+	return { options, scope, cliThinkingFromModel, diagnostics };
 }
 
 function resolveCliPaths(cwd: string, paths: string[] | undefined): string[] | undefined {
@@ -907,31 +921,32 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			})),
 		];
 
-		const modelPatterns = parsed.models ?? settingsManager.getEnabledModels();
-		const { scopedModels, diagnostics: modelScopeDiagnostics } =
-			modelPatterns && modelPatterns.length > 0
-				? await resolveModelScopeWithDiagnostics(modelPatterns, modelRuntime, {
-						signal: modelRefreshTimeoutSignal(settingsManager),
-					})
-				: { scopedModels: [], diagnostics: [] };
-		// Returned as diagnostics instead of printed: this factory runs again on /new, /resume and /fork,
-		// while the interactive TUI draws on the terminal (#11264).
-		diagnostics.push(...modelScopeDiagnostics);
+		const modelPatterns = parsed.models ?? settingsManager.getEnabledModels() ?? [];
+		const hasExistingSession = sessionManager.buildSessionContext().messages.length > 0;
 		const {
 			options: sessionOptions,
+			scope,
 			cliThinkingFromModel,
 			diagnostics: sessionOptionDiagnostics,
-		} = await buildSessionOptions(
-			parsed,
-			scopedModels,
-			sessionManager.buildSessionContext().messages.length > 0,
-			modelRuntime,
-			settingsManager,
-		);
+		} = await buildSessionOptions(parsed, modelPatterns, hasExistingSession, modelRuntime, settingsManager);
 		diagnostics.push(...sessionOptionDiagnostics);
+		const background = isInitialRuntime && !offlineMode && (appMode === "rpc" || appMode === "interactive");
+		// Keep diagnostics inside the TUI on session replacement (#11264). A forced list checks the final catalog below.
+		const reportScope = (resolved: typeof scope) => {
+			const warnings: AgentSessionRuntimeDiagnostic[] = [...resolved.diagnostics];
+			for (const provider of new Set([...resolved.pending.values()].flat())) {
+				warnings.push({ type: "warning", message: catalogUnavailableMessage(provider) });
+			}
+			return warnings;
+		};
+		if (!parsed.refreshModels) {
+			diagnostics.push(
+				...(background && !parsed.help && parsed.listModels === undefined ? scope.diagnostics : reportScope(scope)),
+			);
+		}
 
 		// An unresolved explicit model must not trigger SDK discovery or bind an inline key to a fallback.
-		if (parsed.model && !parsed.help && parsed.listModels === undefined) {
+		if ((parsed.model || parsed.apiKey) && !parsed.help && parsed.listModels === undefined) {
 			const failure = sessionOptionDiagnostics.find((entry) => entry.type === "error");
 			if (failure) {
 				await modelRuntime.dispose();
@@ -944,15 +959,13 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			}
 		}
 
-		if (parsed.apiKey) {
-			if (!sessionOptions.model) {
-				diagnostics.push({
-					type: "error",
-					message: "--api-key requires a model to be specified via --model, --provider/--model, or --models",
-				});
-			} else if (modelRuntime.getProviderAuthStatus(sessionOptions.model.provider).source !== "runtime") {
-				await modelRuntime.setRuntimeApiKey(sessionOptions.model.provider, parsed.apiKey);
-			}
+		if (
+			parsed.apiKey &&
+			parsed.model &&
+			sessionOptions.model &&
+			modelRuntime.getProviderAuthStatus(sessionOptions.model.provider).source !== "runtime"
+		) {
+			await modelRuntime.setRuntimeApiKey(sessionOptions.model.provider, parsed.apiKey);
 		}
 
 		if (isInitialRuntime) {
@@ -999,6 +1012,9 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 					console.error(chalk.red(`Error: ${message}; showing cached models.`));
 					refreshFailed = true;
 				}
+				writeDiagnosticsToStderr(
+					deduplicateDiagnostics(reportScope(resolveStartupScope(modelPatterns, modelRuntime))),
+				);
 			}
 			const pattern = typeof parsed.listModels === "string" ? parsed.listModels : undefined;
 			await listModels(modelRuntime, pattern, modelRefreshTimeoutSignal(settingsManager));
@@ -1020,6 +1036,23 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		const cliThinkingOverride = parsed.thinking !== undefined || cliThinkingFromModel;
 		if (created.session.model && cliThinkingOverride) {
 			created.session.setThinkingLevel(created.session.thinkingLevel);
+		}
+		if (background) {
+			const reported = new Set<string>();
+			const deferred = created.session.deferStartupModels({
+				patterns: modelPatterns,
+				pending: scope.pending,
+				continuing: hasExistingSession,
+				explicit: parsed.model !== undefined,
+				thinkingLevel: parsed.thinking,
+				warn: (message) => {
+					if (reported.has(message)) return;
+					reported.add(message);
+					if (appMode === "interactive") created.session.extensionRunner.getUIContext().notify(message, "warning");
+					else writeDiagnosticsToStderr([{ type: "warning", message }]);
+				},
+			});
+			if (deferred) created.modelFallbackMessage = undefined;
 		}
 		// "Could not restore model x/y. Using a/b." is set again on /resume and /fork. As a diagnostic, every
 		// mode reports it at startup and after each replacement. Without any model, the message is login

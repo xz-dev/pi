@@ -5768,22 +5768,26 @@ export class InteractiveMode {
 	private showModelsSelector(): void {
 		let availableModels = [...this.session.modelRuntime.getAvailableSnapshot()];
 		let availableModelIds = new Set(availableModels.map((model) => `${model.provider}/${model.id}`));
-		const configuredPatterns = this.settingsManager.getEnabledModels();
+		// The session can finish resolving startup intent before the refresh promise settles.
+		const startupPatterns = this.session.startupModelPatterns;
 		const sessionScopedModels = this.session.scopedModels;
-		const configuredEnabledIds = (models: readonly Model<any>[]): string[] | null => {
-			if (!configuredPatterns?.length) return null;
-			const resolved = resolveModelScopeFromModels(configuredPatterns, models);
-			const ids = resolved.scopedModels.map((scoped) => `${scoped.model.provider}/${scoped.model.id}`);
-			for (const diagnostic of resolved.diagnostics) {
+		const configuredPatterns =
+			startupPatterns ?? (sessionScopedModels.length ? undefined : this.settingsManager.getEnabledModels());
+		const configuredEnabledIds = (): string[] | null => {
+			const scope = startupPatterns !== undefined ? this.session.scopedModels : sessionScopedModels;
+			const resolved = configuredPatterns?.length
+				? resolveModelScopeFromModels(configuredPatterns, availableModels)
+				: undefined;
+			const enabled = scope.length ? scope : resolved?.scopedModels;
+			if (!enabled) return null;
+			const ids = enabled.map((scoped) => `${scoped.model.provider}/${scoped.model.id}`);
+			for (const diagnostic of resolved?.diagnostics ?? []) {
 				if (diagnostic.code === "no-match" && !ids.includes(diagnostic.pattern)) ids.push(diagnostic.pattern);
 			}
 			return ids;
 		};
 
-		let currentEnabledIds =
-			sessionScopedModels.length > 0
-				? sessionScopedModels.map((scoped) => `${scoped.model.provider}/${scoped.model.id}`)
-				: configuredEnabledIds(availableModels);
+		let currentEnabledIds = configuredEnabledIds();
 		let selectionChanged = false;
 
 		const updateSessionModels = (enabledIds: string[] | null): void => {
@@ -5820,13 +5824,14 @@ export class InteractiveMode {
 				if (!active) return;
 				availableModels = [...this.session.modelRuntime.getAvailableSnapshot()];
 				availableModelIds = new Set(availableModels.map((model) => `${model.provider}/${model.id}`));
-				if (!selectionChanged && sessionScopedModels.length === 0) {
-					currentEnabledIds = configuredEnabledIds(availableModels);
+				const browsingStartupScope = !selectionChanged && startupPatterns !== undefined;
+				if (browsingStartupScope || (!selectionChanged && sessionScopedModels.length === 0)) {
+					currentEnabledIds = configuredEnabledIds();
 					selector.updateModels(availableModels, currentEnabledIds);
 				} else {
 					selector.updateModels(availableModels);
 				}
-				if (currentEnabledIds !== null) updateSessionModels(currentEnabledIds);
+				if (!browsingStartupScope && currentEnabledIds !== null) updateSessionModels(currentEnabledIds);
 				if (result.aborted && controller.signal.aborted) {
 					selector.setRefreshStatus("Model refresh timed out; showing cached models.", "warning");
 				} else if (result.errors.size > 0) {

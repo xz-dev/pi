@@ -96,6 +96,60 @@ function extensionResultWithNativeProvider(provider: Provider): LoadExtensionsRe
 	return { extensions: [], errors: [], runtime };
 }
 
+it.each(["unrelated", "replacement", "credential"])(
+	"keeps a running catalog request only for an unchanged provider: %s",
+	async (change) => {
+		const runtime = await ModelRuntime.create({ credentials: AuthStorage.inMemory(), modelsPath: null });
+		const started = deferred();
+		const finish = deferred();
+		const settled = deferred();
+		const models = { current: [] as readonly AnyModel[] };
+		const provider: Provider = {
+			...makeNativeProvider(models),
+			auth: { apiKey: { name: "test", resolve: async () => ({ auth: { apiKey: "test" }, source: "test" }) } },
+		};
+		let accepted: boolean | undefined;
+		let request: AbortSignal | undefined;
+		provider.refreshModels = async ({ allowNetwork, publish, signal }) => {
+			if (!allowNetwork) return;
+			request = signal;
+			started.resolve();
+			await finish.promise;
+			try {
+				accepted = await publish({
+					update: () => {
+						models.current = [storedModel];
+					},
+				});
+			} catch (error) {
+				if (!signal.aborted) throw error;
+				accepted = false;
+			} finally {
+				settled.resolve();
+			}
+		};
+		runtime.registerNativeProvider(provider);
+		await runtime.refreshAfterRegistrationConvergence({ allowNetwork: false });
+		const refresh = runtime.refresh({ providers: [provider.id], allowNetwork: true });
+		try {
+			await started.promise;
+			if (change === "credential") await runtime.setRuntimeApiKey(provider.id, "changed");
+			else {
+				const id = change === "replacement" ? provider.id : "another-provider";
+				runtime.registerNativeProvider({ ...makeNativeProvider({ current: [] }), id });
+				await runtime.refreshAfterRegistrationConvergence({ providers: [id], allowNetwork: false });
+			}
+			expect(request?.aborted).toBe(change !== "unrelated");
+		} finally {
+			finish.resolve();
+			await Promise.all([refresh, settled.promise]);
+			await runtime.dispose();
+		}
+		expect(accepted).toBe(change === "unrelated");
+		expect(models.current).toEqual(change === "unrelated" ? [storedModel] : []);
+	},
+);
+
 it("uses a fresh registration deadline after extension loading", async () => {
 	const timeoutControllers: AbortController[] = [];
 	const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {

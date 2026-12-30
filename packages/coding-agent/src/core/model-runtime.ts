@@ -100,6 +100,9 @@ interface RegisteredVirtualModel {
 	route: VirtualModelDefinition["route"];
 }
 
+/** Online catalogs covered by the committed availability snapshot, by provider. */
+export type CatalogRefresh = ReadonlyMap<string, "checked" | "failed">;
+
 interface ModelRuntimeSnapshot {
 	all: readonly Model<Api>[];
 	available: readonly Model<Api>[];
@@ -193,6 +196,7 @@ export class ModelRuntime implements Models {
 		auth: new Map(),
 	};
 	private availabilityRefreshSeq = 0;
+	private readonly pendingCatalogs = new Map<string, { signal: AbortSignal; result?: ModelsRefreshResult }>();
 	private availabilityErrorSeq = 0;
 	private readonly providerAvailabilitySeq = new Map<string, number>();
 	private availabilityError: string | undefined;
@@ -306,6 +310,8 @@ export class ModelRuntime implements Models {
 
 	/** Returns the provider without virtual models, or undefined when only virtual models define it. */
 	private recomposeProvider(providerId: string): Provider | undefined {
+		this.pendingCatalogs.delete(providerId);
+		if (this.freshlySelectedProvider?.id === providerId) this.freshlySelectedProvider = undefined;
 		const provider = this.composeProvider(providerId);
 		const virtualModels = [...(this.virtualModels.get(providerId)?.values() ?? [])].map((entry) => entry.model);
 		if (virtualModels.length > 0) this.models.setProvider(withVirtualModels(providerId, provider, virtualModels));
@@ -340,13 +346,10 @@ export class ModelRuntime implements Models {
 		this.updateModelSnapshot();
 	}
 
-	private updateModelSnapshot(): void {
-		const all = [...this.models.getModels()];
-		this.snapshot = {
-			...this.snapshot,
-			all,
-			available: all.filter((model) => this.snapshot.configuredProviders.has(model.provider)),
-		};
+	private updateModelSnapshot(providerId?: string): void {
+		// Registration can provisionally enable its own rows, never another provider's unverified publication.
+		const provisional = providerId && this.hasConfiguredAuth(providerId) ? providerId : undefined;
+		this.snapshot = { ...this.snapshot, ...this.filteredCatalog(this.snapshot.available, provisional) };
 		this.notifyModelsChanged();
 	}
 
@@ -364,6 +367,7 @@ export class ModelRuntime implements Models {
 			),
 			this.credentials.list({ signal }),
 		]);
+		signal.throwIfAborted();
 		if (seq !== this.availabilityRefreshSeq) return;
 		const auth = new Map(checks);
 		const configuredProviders = new Set(
@@ -371,29 +375,74 @@ export class ModelRuntime implements Models {
 				.filter((entry): entry is [string, AuthCheck] => entry[1] !== undefined)
 				.map(([providerId]) => providerId),
 		);
-		this.snapshot = {
-			all: [...this.models.getModels()],
-			available: [...available],
-			configuredProviders,
-			storedProviders: new Set(credentials.map((entry) => entry.providerId)),
-			auth,
-		};
+		const storedProviders = new Set(credentials.map((entry) => entry.providerId));
+		// A scoped check started after this pass owns only its provider. Keep the other results,
+		// including catalogs that finished while an extension registered an unrelated provider.
+		const newer = this.providerAvailabilitySeq;
+		for (const id of newer.keys()) {
+			auth.set(id, this.snapshot.auth.get(id));
+			if (this.snapshot.configuredProviders.has(id)) configuredProviders.add(id);
+			else configuredProviders.delete(id);
+			if (this.snapshot.storedProviders.has(id)) storedProviders.add(id);
+			else storedProviders.delete(id);
+		}
+		const catalog = newer.size
+			? this.filteredCatalog([
+					...available.filter((model) => !newer.has(model.provider)),
+					...this.snapshot.available.filter((model) => newer.has(model.provider)),
+				])
+			: { all: this.models.getModels(), available };
+		this.snapshot = { ...catalog, configuredProviders, storedProviders, auth };
 		if (errorSeq === this.availabilityErrorSeq) this.availabilityError = undefined;
 	}
 
-	private queueAvailabilityRefresh(signal?: AbortSignal): Promise<void> {
+	private async queueAvailabilityRefresh(signal?: AbortSignal): Promise<void> {
 		const seq = ++this.availabilityRefreshSeq;
-		for (const [providerId, providerSeq] of this.providerAvailabilitySeq) {
-			this.providerAvailabilitySeq.set(providerId, providerSeq + 1);
-		}
+		this.providerAvailabilitySeq.clear();
 		const errorSeq = ++this.availabilityErrorSeq;
 		const effectiveSignal = operationSignal(signal);
-		return this.runAvailabilityRefresh(seq, errorSeq, effectiveSignal).catch((error) => {
+		let availabilityFailed = false;
+		try {
+			await this.runAvailabilityRefresh(seq, errorSeq, effectiveSignal);
+		} catch (error) {
+			availabilityFailed = true;
 			if (errorSeq === this.availabilityErrorSeq && !effectiveSignal.aborted) {
 				this.availabilityError = error instanceof Error ? error.message : String(error);
 			}
 			throw error;
+		} finally {
+			if (seq === this.availabilityRefreshSeq) this.finishCatalogChecks(availabilityFailed);
+		}
+	}
+
+	// getAvailable() can take over the auth check of a full or scoped refresh. Only the
+	// winning check can settle its catalogs, and only after the network phase finished.
+	private finishCatalogChecks(failed: boolean, providerId?: string): void {
+		const completed = new Map<string, "checked" | "failed">();
+		for (const [id, { signal, result }] of this.pendingCatalogs) {
+			if (!result || (providerId !== undefined ? providerId !== id : this.providerAvailabilitySeq.has(id))) continue;
+			this.pendingCatalogs.delete(id);
+			completed.set(id, failed || signal.aborted || result.aborted || result.errors.has(id) ? "failed" : "checked");
+		}
+		if (completed.size) this.notifyModelsChanged(completed);
+	}
+
+	/** @internal Finish only this pass's outstanding auth checks, without starting a new refresh. */
+	async waitForCatalogChecks(result: ModelsRefreshResult, signal: AbortSignal): Promise<void> {
+		const pending = () => {
+			for (const pass of this.pendingCatalogs.values()) if (pass.result === result) return true;
+			return false;
+		};
+		if (!pending()) return;
+		const settled = Promise.withResolvers<void>();
+		const unsubscribe = this.onModelsChanged(() => {
+			if (!pending()) settled.resolve();
 		});
+		try {
+			await raceWithAbortSignal(settled.promise, this.withLifetime(signal));
+		} finally {
+			unsubscribe();
+		}
 	}
 
 	/**
@@ -401,9 +450,9 @@ export class ModelRuntime implements Models {
 	 * check runs. Cancellation does not roll those changes back.
 	 * Keep eligibility by provider and ID, not by model object: a removed ID disappears,
 	 * a retained ID uses its current definition, and a new ID waits for approval.
-	 * Unlike updateModelSnapshot(), this never infers eligibility from configured auth.
+	 * Only the provider being registered may expose provisional rows before its auth check completes.
 	 */
-	private filteredCatalog(approved: readonly Model<Api>[]) {
+	private filteredCatalog(approved: readonly Model<Api>[], provisional?: string) {
 		const ids = new Map<string, Set<string>>();
 		for (const model of approved) {
 			const providerIds = ids.get(model.provider);
@@ -411,16 +460,17 @@ export class ModelRuntime implements Models {
 			else ids.set(model.provider, new Set([model.id]));
 		}
 		const all = this.models.getModels();
-		return { all, available: all.filter((model) => ids.get(model.provider)?.has(model.id)) };
+		return {
+			all,
+			available: all.filter((model) => model.provider === provisional || ids.get(model.provider)?.has(model.id)),
+		};
 	}
 
 	/** A scoped check can change eligibility only for its own provider. */
 	private async refreshProviderAvailability(providerId: string, signal: AbortSignal): Promise<void> {
-		// Invalidate any full availability pass that started before this credential change.
-		++this.availabilityRefreshSeq;
-		const providerSeq = (this.providerAvailabilitySeq.get(providerId) ?? 0) + 1;
-		this.providerAvailabilitySeq.set(providerId, providerSeq);
 		const errorSeq = ++this.availabilityErrorSeq;
+		this.providerAvailabilitySeq.set(providerId, errorSeq);
+		let failed = false;
 		try {
 			const [available, auth, credential] = await Promise.all([
 				this.models.getAvailable(providerId, { signal }),
@@ -428,7 +478,7 @@ export class ModelRuntime implements Models {
 				this.credentials.read(providerId, { signal }),
 			]);
 			signal.throwIfAborted();
-			if (this.providerAvailabilitySeq.get(providerId) !== providerSeq) return;
+			if (this.providerAvailabilitySeq.get(providerId) !== errorSeq) return;
 			const configuredProviders = new Set(this.snapshot.configuredProviders);
 			const storedProviders = new Set(this.snapshot.storedProviders);
 			const authByProvider = new Map(this.snapshot.auth);
@@ -450,14 +500,17 @@ export class ModelRuntime implements Models {
 			};
 			if (errorSeq === this.availabilityErrorSeq) this.availabilityError = undefined;
 		} catch (error) {
+			failed = true;
 			if (
-				this.providerAvailabilitySeq.get(providerId) === providerSeq &&
+				this.providerAvailabilitySeq.get(providerId) === errorSeq &&
 				errorSeq === this.availabilityErrorSeq &&
 				!signal.aborted
 			) {
 				this.availabilityError = error instanceof Error ? error.message : String(error);
 			}
 			throw error;
+		} finally {
+			if (this.providerAvailabilitySeq.get(providerId) === errorSeq) this.finishCatalogChecks(failed, providerId);
 		}
 	}
 
@@ -473,13 +526,14 @@ export class ModelRuntime implements Models {
 		return this.models.getModels(providerId);
 	}
 
-	private readonly modelListeners = new Set<() => void>();
+	private readonly modelListeners = new Set<(refresh?: CatalogRefresh) => void>();
 
-	private notifyModelsChanged(): void {
-		for (const listener of this.modelListeners) listener();
+	private notifyModelsChanged(refresh?: CatalogRefresh): void {
+		for (const listener of this.modelListeners) listener(refresh);
 	}
 
-	onModelsChanged(listener: () => void): () => void {
+	/** Only a completed online catalog pass can settle pending startup selections. */
+	onModelsChanged(listener: (refresh?: CatalogRefresh) => void): () => void {
 		this.modelListeners.add(listener);
 		return () => this.modelListeners.delete(listener);
 	}
@@ -640,7 +694,6 @@ export class ModelRuntime implements Models {
 	): Promise<void> {
 		try {
 			signal.throwIfAborted();
-			this.freshlySelectedProvider = undefined;
 			this.recomposeProvider(providerId);
 			const compositionError = this.compositionErrors.get(providerId);
 			if (compositionError) throw new Error(compositionError);
@@ -951,7 +1004,7 @@ export class ModelRuntime implements Models {
 
 	async refresh(options: ModelsRefreshOptions = {}): Promise<ModelsRefreshResult> {
 		const selected = this.freshlySelectedProvider;
-		this.freshlySelectedProvider = undefined;
+		if (!options.providers) this.freshlySelectedProvider = undefined;
 		// A catalog refresh resolves (and so refreshes) expired OAuth credentials; it stops with the runtime.
 		const signal = this.withLifetime(options.signal);
 		if (this.lifetime.signal.aborted) return { aborted: true, errors: new Map() };
@@ -974,15 +1027,22 @@ export class ModelRuntime implements Models {
 				this.rebuildProviders();
 			}
 		}
+		const pass: { signal: AbortSignal; result?: ModelsRefreshResult } = { signal };
+		if (refreshOptions.allowNetwork) {
+			for (const id of refreshOptions.providers ?? this.providerIds()) this.pendingCatalogs.set(id, pass);
+		}
 		// Published pi-ai builds before ModelsStore returned void and accepted a provider ID.
 		// The fallback keeps source-mode CLI tests working without rebuilding workspace dependencies.
-		const result = ((await this.models.refresh(refreshOptions)) as ModelsRefreshResult | undefined) ?? {
+		const published = ((await this.models.refresh(refreshOptions)) as ModelsRefreshResult | undefined) ?? {
 			aborted: signal.aborted,
 			errors: new Map(),
 		};
-		const errors = new Map(result.errors);
+		const errors = new Map(published.errors);
+		const result = { aborted: published.aborted, errors };
+		pass.result = result;
+		// Keep previously approved identities until the asynchronous availability check completes.
+		this.snapshot = { ...this.snapshot, ...this.filteredCatalog(this.snapshot.available) };
 		if (options.providers) {
-			this.snapshot = { ...this.snapshot, ...this.filteredCatalog(this.snapshot.available) };
 			// Scoped refresh publishes the catalog even if a later availability check is cancelled.
 			this.notifyModelsChanged();
 			await Promise.all(
@@ -997,14 +1057,15 @@ export class ModelRuntime implements Models {
 				}),
 			);
 		} else {
-			this.updateModelSnapshot();
 			try {
 				await this.queueAvailabilityRefresh(signal);
 			} catch {
 				// Availability errors are recorded by the latest pass; refreshed models remain usable.
 			}
+			if (!refreshOptions.allowNetwork) this.notifyModelsChanged();
 		}
-		return { aborted: result.aborted || signal.aborted, errors };
+		result.aborted ||= signal.aborted;
+		return result;
 	}
 
 	/**
@@ -1018,14 +1079,15 @@ export class ModelRuntime implements Models {
 	}
 
 	/**
-	 * Start a full offline refresh after a registration mutation and track it for the startup barrier.
+	 * Restore only the changed provider. Rebuilding every provider would invalidate unrelated
+	 * in-flight requests and discard a live catalog just discovered for explicit CLI selection.
 	 * The refresh starts immediately (upstream timing): a caller's own later refresh() must bump the
 	 * availability sequence last, or its availability result is discarded as stale.
 	 * The tail stays rejection-neutral.
 	 */
-	private queueRegistrationConvergence(): void {
+	private queueRegistrationConvergence(providerId: string): void {
 		const previous = this.registrationConvergence;
-		const operation = this.refresh({ allowNetwork: false });
+		const operation = this.refresh({ allowNetwork: false, providers: [providerId] });
 		const tail = Promise.all([previous, operation]).then(
 			() => undefined,
 			() => undefined,
@@ -1041,13 +1103,13 @@ export class ModelRuntime implements Models {
 		this.extensionProviders.delete(provider.id);
 		this.nativeExtensionProviders.set(provider.id, provider);
 		this.recomposeProvider(provider.id);
-		this.updateModelSnapshot();
+		this.updateModelSnapshot(provider.id);
 		this.markProvisionallyConfigured(
 			provider.id,
 			configuredRequestAuthStatus(this.config.getProvider(provider.id), undefined),
 			provider.auth.oauth && !provider.auth.apiKey ? "oauth" : "api_key",
 		);
-		this.queueRegistrationConvergence();
+		this.queueRegistrationConvergence(provider.id);
 	}
 
 	/**
@@ -1069,7 +1131,7 @@ export class ModelRuntime implements Models {
 			...this.snapshot,
 			auth,
 			configuredProviders,
-			available: this.snapshot.all.filter((model) => configuredProviders.has(model.provider)),
+			...this.filteredCatalog(this.snapshot.available, providerId),
 		};
 	}
 
@@ -1087,13 +1149,13 @@ export class ModelRuntime implements Models {
 		}
 		this.extensionProviders.set(providerId, effective);
 		this.recomposeProvider(providerId);
-		this.updateModelSnapshot();
+		this.updateModelSnapshot(providerId);
 		this.markProvisionallyConfigured(
 			providerId,
 			configuredRequestAuthStatus(this.config.getProvider(providerId), effective),
 			effective.oauth && !effective.apiKey ? "oauth" : "api_key",
 		);
-		this.queueRegistrationConvergence();
+		this.queueRegistrationConvergence(providerId);
 	}
 
 	unregisterProvider(providerId: string): void {
@@ -1101,7 +1163,7 @@ export class ModelRuntime implements Models {
 		this.nativeExtensionProviders.delete(providerId);
 		this.recomposeProvider(providerId);
 		this.updateModelSnapshot();
-		this.queueRegistrationConvergence();
+		this.queueRegistrationConvergence(providerId);
 	}
 
 	/**
@@ -1126,8 +1188,8 @@ export class ModelRuntime implements Models {
 			const configuredProviders = new Set(this.snapshot.configuredProviders).add(providerId);
 			this.snapshot = { ...this.snapshot, auth, configuredProviders };
 		}
-		this.updateModelSnapshot();
-		this.queueRegistrationConvergence();
+		this.updateModelSnapshot(providerId);
+		this.queueRegistrationConvergence(providerId);
 	}
 
 	unregisterVirtualModel(providerId: string, id: string): void {
@@ -1136,7 +1198,7 @@ export class ModelRuntime implements Models {
 		if (models.size === 0) this.virtualModels.delete(providerId);
 		this.recomposeProvider(providerId);
 		this.updateModelSnapshot();
-		this.queueRegistrationConvergence();
+		this.queueRegistrationConvergence(providerId);
 	}
 
 	/**
