@@ -1362,14 +1362,6 @@ export type CommitResult =
 	| { readonly kind: "refused"; readonly stored: number; readonly refused: unknown };
 
 /**
- * What `Storage.commit()` stored: the number of durable batches (`stored`: every one), and, when one was refused
- * (`refused`), why.
- */
-export type CommitResult =
-	| { readonly kind: "stored"; readonly stored: number }
-	| { readonly kind: "refused"; readonly stored: number; readonly refused: unknown };
-
-/**
  * Atomic persistence boundary for Session records.
  *
  * Storage trusts the owning Session to supply semantically valid records, references,
