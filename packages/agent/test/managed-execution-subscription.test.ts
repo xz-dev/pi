@@ -17,6 +17,45 @@ function pendingExecution() {
 }
 
 describe("managed execution active set", () => {
+	it("numbers all task kinds in registration order without reusing a cleared task ID", () => {
+		const tasks = new ManagedExecutionRegistry();
+		const other = new ManagedExecutionRegistry();
+		try {
+			const first = pendingExecution();
+			expect(tasks.register(first.registration)).toBe("1");
+			expect(tasks.registerLongTurn(pendingExecution().registration)).toBe("2");
+			const cleanup = { exitCode: 0, scope: undefined, unconfirmed: false };
+			expect(
+				tasks.registerBackgroundProcess(first.registration, {
+					completion: Promise.resolve(cleanup),
+					cancel: async () => cleanup,
+				}),
+			).toBe("3");
+			expect(tasks.renew("2", 10).id).toBe("2");
+			expect(tasks.list().map((task) => task.id)).toEqual(["1", "2", "3"]);
+			expect(other.register(pendingExecution().registration)).toBe("1");
+			tasks.clear();
+			const current = pendingExecution();
+			expect(tasks.register(current.registration)).toBe("4");
+			expect(() => tasks.cancel("1")).toThrow("Unknown managed tool execution");
+			expect(current.registration.controller.signal.aborted).toBe(false);
+		} finally {
+			tasks.dispose();
+			other.dispose();
+		}
+	});
+	it("aborts an already running call when it cannot reserve a task ID", () => {
+		const tasks = new ManagedExecutionRegistry();
+		tasks.setTaskIdAllocator(() => {
+			throw new Error("session file is busy");
+		});
+		const call = pendingExecution();
+		expect(() => tasks.register(call.registration)).toThrow("session file is busy");
+		expect(call.registration.controller.signal.aborted).toBe(true);
+		expect(tasks.list()).toEqual([]);
+		call.resolve({ content: [], details: {}, isError: true });
+	});
+
 	it("notifies after registration, asynchronous completion, and clear; unsubscribe stops notifications", async () => {
 		const registry = new ManagedExecutionRegistry();
 		const completionNotice = vi.fn();
