@@ -236,13 +236,13 @@ describe("interactive managed tasks", () => {
 			const activeOutput = ui.chat().slice(beforeList);
 			expect(activeOutput).toContain(`${active.id} ordinary cancel_requested bash`);
 			expect(activeOutput).toContain(`${longTurn.id} long_turn running bash`);
-			expect(activeOutput).not.toContain(failed.id);
+			expect(activeOutput).not.toContain(`${failed.id} ordinary`);
 			const beforeInactive = ui.chat().length;
 			await editor.onSubmit?.("/tool_call_tasks inactive");
 			const inactiveOutput = ui.chat().slice(beforeInactive);
 			expect(inactiveOutput).toContain(`${failed.id} ordinary error bash`);
-			expect(inactiveOutput).not.toContain(active.id);
-			expect(inactiveOutput).not.toContain(longTurn.id);
+			expect(inactiveOutput).not.toContain(`${active.id} ordinary`);
+			expect(inactiveOutput).not.toContain(`${longTurn.id} long_turn`);
 			await editor.onSubmit?.("/tool_call_tasks unknown");
 			expect(ui.chat()).toContain("Usage: /tool_call_tasks [inactive]");
 			expect(ui.harness.faux.state.callCount).toBe(0);
@@ -267,8 +267,8 @@ describe("interactive managed tasks", () => {
 			await vi.waitFor(() => expect(editor.getText()).toBe("/tool_call_tasks "));
 			expect(editor.isShowingAutocomplete()).toBe(false);
 			ui.terminal.sendInput("\r");
-			await vi.waitFor(() => expect(ui.chat()).toContain(active.id));
-			expect(ui.chat()).not.toContain(terminal.id);
+			await vi.waitFor(() => expect(ui.chat()).toContain(`${active.id} ordinary running bash`));
+			expect(ui.chat()).not.toContain(`${terminal.id} long_turn`);
 			editor.setText("/tool_call_tasks ");
 			ui.terminal.sendInput("\t");
 			await vi.waitFor(() => expect(editor.isShowingAutocomplete()).toBe(true));
@@ -279,7 +279,7 @@ describe("interactive managed tasks", () => {
 			ui.terminal.sendInput("\t");
 			await vi.waitFor(() => expect(editor.getText().trim()).toBe("/tool_call_tasks inactive"));
 			ui.terminal.sendInput("\r");
-			await vi.waitFor(() => expect(ui.chat()).toContain(terminal.id));
+			await vi.waitFor(() => expect(ui.chat()).toContain(`${terminal.id} long_turn completed bash`));
 			editor.setText("/tool_call_tasks nope");
 			ui.terminal.sendInput("\t");
 			expect(editor.isShowingAutocomplete()).toBe(false);

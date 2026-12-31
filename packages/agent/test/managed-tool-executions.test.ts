@@ -690,6 +690,38 @@ describe("managed tool executions", () => {
 		expect(managed(agent).info(taskId)?.status).toBe("error");
 	});
 
+	it("keeps a successful sibling result when a task number cannot be reserved", async () => {
+		vi.useFakeTimers();
+		const hang = createHangTool("hang");
+		const fast = createHangTool("fast");
+		const agent = new Agent({
+			initialState: { tools: [hang.tool, fast.tool] },
+			streamFn: streamToolCallsThenStop([
+				{ type: "toolCall", id: "slow", name: "hang", arguments: {} },
+				{ type: "toolCall", id: "done", name: "fast", arguments: {} },
+			]),
+			backgroundToolCalls: { hang: { detachAfterSeconds: 1 } },
+			toolExecution: "parallel",
+		});
+		agent.managedExecutions.setTaskIdAllocator(() => {
+			throw new Error("session file is busy");
+		});
+		const prompt = agent.prompt("run both");
+		await Promise.all([hang.started.promise, fast.started.promise]);
+		fast.finish.resolve({ text: "saved" });
+		await vi.advanceTimersByTimeAsync(1000);
+		await prompt;
+		expect(hang.abortSeen.current).toBe(true);
+		expect(agent.managedExecutions.list()).toEqual([]);
+		const results = toolResultMessages(agent);
+		expect(results).toMatchObject([
+			{ toolCallId: "slow", isError: true },
+			{ toolCallId: "done", isError: false },
+		]);
+		expect(textOf(results[0]!)).toContain("session file is busy");
+		expect(textOf(results[1]!)).toBe("saved");
+	});
+
 	it("keeps sibling parallel tool results in assistant source order while one call detaches", async () => {
 		vi.useFakeTimers();
 		const hang = createHangTool("hang");
