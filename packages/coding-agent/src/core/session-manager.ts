@@ -20,6 +20,7 @@ import {
 	existsSync,
 	fstatSync,
 	fsyncSync,
+	ftruncateSync,
 	mkdirSync,
 	openSync,
 	readdirSync,
@@ -45,7 +46,7 @@ import {
 	createCustomMessage,
 } from "./messages.ts";
 import { getRawInputText, normalizeRawInputText, setRawInputText } from "./raw-input-text.ts";
-import { SessionFileDeletedError, SessionFileLock } from "./session-file-lock.ts";
+import { SessionFileBusyError, SessionFileDeletedError, SessionFileLock } from "./session-file-lock.ts";
 import { cleanupBinding } from "./session-route.ts";
 export const CURRENT_SESSION_VERSION = 3;
 
@@ -143,6 +144,33 @@ export interface CustomEntry<T = unknown> extends SessionEntryBase {
 	type: "custom";
 	customType: string;
 	data?: T;
+}
+
+const TASK_ID_ENTRY = "xz.pi.managed-task-id";
+
+// Use native custom state so other Pi readers can follow the parent chain without a format migration.
+function isTaskNumber(entry: FileEntry): entry is CustomEntry<number> & { data: number } {
+	return (
+		entry.type === "custom" &&
+		entry.customType === TASK_ID_ENTRY &&
+		typeof entry.data === "number" &&
+		Number.isSafeInteger(entry.data) &&
+		entry.data > 0
+	);
+}
+
+// Registration is synchronous. Tolerate a concurrent append without spinning or retrying a write.
+function acquireTaskLock(file: string): SessionFileLock {
+	let pause: Int32Array | undefined;
+	for (let delay = 1; ; delay *= 2) {
+		try {
+			return SessionFileLock.acquire(file);
+		} catch (error) {
+			if (!(error instanceof SessionFileBusyError) || delay > 8) throw error;
+			pause ??= new Int32Array(new SharedArrayBuffer(4));
+			Atomics.wait(pause, 0, 0, delay);
+		}
+	}
 }
 
 /** Label entry for user-defined bookmarks/markers on entries. */
@@ -275,11 +303,20 @@ export interface ContinuationCommit {
 
 export type ContinuationFileWriter = (temporaryFile: string, destinationFile: string, contents: Buffer) => void;
 
-const writeContinuationFile: ContinuationFileWriter = (temporaryFile, destinationFile, contents) => {
+// A cleanup error cannot undo a rename or a successful fsync. Retrying close can hit a reused fd.
+function closeAfterCommit(fd: number): void {
+	try {
+		closeSync(fd);
+	} catch {
+		// Keep the committed result or the original write failure.
+	}
+}
+
+function replaceSessionFile(temporaryFile: string, destinationFile: string, write: (fd: number) => void): void {
 	const mode = existsSync(destinationFile) ? statSync(destinationFile).mode & 0o777 : 0o600;
 	const fileDescriptor = openSync(temporaryFile, "wx", mode);
 	try {
-		writeFileSync(fileDescriptor, contents);
+		write(fileDescriptor);
 		fsyncSync(fileDescriptor);
 	} finally {
 		closeSync(fileDescriptor);
@@ -295,10 +332,10 @@ const writeContinuationFile: ContinuationFileWriter = (temporaryFile, destinatio
 			// Some filesystems do not support directory fsync. The atomic rename
 			// has already succeeded, so this durability reinforcement is best-effort.
 		} finally {
-			if (directoryDescriptor !== undefined) closeSync(directoryDescriptor);
+			if (directoryDescriptor !== undefined) closeAfterCommit(directoryDescriptor);
 		}
 	}
-};
+}
 
 export interface SessionInfo {
 	path: string;
@@ -369,6 +406,11 @@ function migrateV1ToV2(entries: FileEntry[]): void {
 		}
 
 		if (entry.type === "run_state") continue;
+		// Reservations can be appended before the first edit migrates this linear history.
+		if (isTaskNumber(entry)) {
+			entry.parentId = prevId;
+			continue;
+		}
 		entry.id = generateId(ids);
 		entry.parentId = prevId;
 		prevId = entry.id;
@@ -801,16 +843,32 @@ export function loadEntriesFromFile(filePath: string): FileEntry[] {
 	const resolvedFilePath = normalizePath(filePath);
 	if (!existsSync(resolvedFilePath)) return [];
 
+	return readSessionFile(resolvedFilePath).entries;
+}
+
+interface SessionFileSnapshot {
+	entries: FileEntry[];
+	identity: string;
+	size: number;
+}
+
+// The name can be replaced during the scan. Only the descriptor identifies the rows we actually read.
+function readSessionFile(resolvedFilePath: string, offset = 0): SessionFileSnapshot {
 	const entries: FileEntry[] = [];
 	let pending = "";
+	let size = offset;
+	let identity: string;
 	const fd = openSync(resolvedFilePath, "r");
 	try {
+		const held = fstatSync(fd, { bigint: true });
+		identity = `${held.dev}:${held.ino}:${held.birthtimeNs}`;
 		const decoder = new StringDecoder("utf8");
 		const buffer = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
 
 		while (true) {
-			const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
+			const bytesRead = readSync(fd, buffer, 0, buffer.length, offset ? size : null);
 			if (bytesRead === 0) break;
+			size += bytesRead;
 
 			const text = decoder.write(buffer.subarray(0, bytesRead));
 			// Only the new text is scanned, so a line longer than the read buffer is not rescanned per read.
@@ -834,14 +892,13 @@ export function loadEntriesFromFile(filePath: string): FileEntry[] {
 	}
 
 	// Validate session header before repairing the file.
-	if (entries.length === 0) return entries;
 	const header = entries[0];
-	if (header.type !== "session" || typeof (header as { id?: unknown }).id !== "string") {
-		return [];
+	if (!offset && (!header || header.type !== "session" || typeof (header as { id?: unknown }).id !== "string")) {
+		return { entries: [], size, identity };
 	}
 
 	if (pending) appendFileSync(resolvedFilePath, "\n");
-	return entries;
+	return { entries, size, identity };
 }
 
 /**
@@ -857,7 +914,7 @@ function parseSessionHeaderCandidate(line: string): SessionHeader | null | undef
 	return entry;
 }
 
-function readSessionHeader(filePath: string): SessionHeader | null {
+function readSessionHeader(filePath: string, limit = MAX_SESSION_HEADER_SCAN_BYTES): SessionHeader | null {
 	const fd = openSync(filePath, "r");
 	try {
 		const decoder = new StringDecoder("utf8");
@@ -865,8 +922,8 @@ function readSessionHeader(filePath: string): SessionHeader | null {
 		const lineChunks: string[] = [];
 		let scannedBytes = 0;
 
-		while (scannedBytes < MAX_SESSION_HEADER_SCAN_BYTES) {
-			const readLength = Math.min(buffer.length, MAX_SESSION_HEADER_SCAN_BYTES - scannedBytes);
+		while (scannedBytes < limit) {
+			const readLength = Math.min(buffer.length, limit - scannedBytes);
 			const bytesRead = readSync(fd, buffer, 0, readLength, null);
 			if (bytesRead === 0) {
 				lineChunks.push(decoder.end());
@@ -1204,7 +1261,12 @@ export class SessionManager {
 	private takeoverLock: SessionFileLock | undefined;
 	private claimedFile: string | undefined;
 	private flushed: boolean = false;
+	/** @internal Another window can create the session file after the SDK picked a provisional ID. */
+	onFirstWriter?: (provisionalId: string, savedId: string) => void;
 	private migrationPending = false;
+	private lastTaskId = 0;
+	private savedTaskParent: string | null = null;
+	private indexedMetadataCount = 0;
 	private fileEntries: FileEntry[] = [];
 	/** The last getSessionName() answer and the entries it covers, see getSessionName(). */
 	private sessionNameCache?: { entries: FileEntry[]; length: number; name: string | undefined };
@@ -1216,15 +1278,17 @@ export class SessionManager {
 	/** Navigation only. Appends do not move it. */
 	private navigationEpoch = 0;
 	private consumedBytes = 0;
-	private consumedIdentity = "";
+	/** Undefined before binding. An empty identity forces a full reload after a failed watermark refresh. */
+	private consumedIdentity: string | undefined;
 	/** Read descriptor for the file the watermark indexed. Holds that inode so a reuse cannot hide a replacement. */
 	private watermarkFd: number | undefined;
 	private bytesReadLastRefresh = 0;
 	private externalIds = new Set<string>();
 	/** Entries recorded after a compaction must not predate it (see getEntriesAfterLatestCompaction). */
 	private latestCompactionTime = 0;
-	/** @internal Fault-injection seam for continuation publication tests. */
-	continuationFileWriter: ContinuationFileWriter = writeContinuationFile;
+	/** @internal Fault-injection seam for atomic first-batch and continuation publication. */
+	continuationFileWriter: ContinuationFileWriter = (temporaryFile, destinationFile, contents) =>
+		replaceSessionFile(temporaryFile, destinationFile, (fd) => writeFileSync(fd, contents));
 	/** @internal Fault-injection seam for id allocation tests. */
 	idAllocator: (occupied: { has(id: string): boolean }) => string = generateId;
 
@@ -1238,7 +1302,7 @@ export class SessionManager {
 		sessionFile: string | undefined,
 		persist: boolean,
 		newSessionOptions?: NewSessionOptions,
-		preloadedFileEntries?: FileEntry[],
+		preloaded?: { kind: "file"; snapshot: SessionFileSnapshot } | { kind: "memory"; entries: FileEntry[] },
 	) {
 		this.cwd = resolvePath(cwd);
 		const defaultSessionDir = getDefaultSessionDirPath(this.cwd);
@@ -1251,9 +1315,9 @@ export class SessionManager {
 		this.persist = persist;
 
 		if (sessionFile) {
-			this._setSessionFile(sessionFile, preloadedFileEntries);
-		} else if (preloadedFileEntries?.length) {
-			this._loadEntries(preloadedFileEntries, newSessionOptions);
+			this._setSessionFile(sessionFile, preloaded?.kind === "file" ? preloaded.snapshot : undefined);
+		} else if (preloaded?.kind === "memory" && preloaded.entries.length) {
+			this._loadEntries(preloaded.entries, newSessionOptions);
 		} else {
 			const existing = newSessionOptions?.id
 				? SessionManager.findById(this.cwd, newSessionOptions.id, this.customSessionDir)
@@ -1268,11 +1332,12 @@ export class SessionManager {
 		this._setSessionFile(sessionFile);
 	}
 
-	private _setSessionFile(sessionFile: string, preloadedFileEntries?: FileEntry[]): void {
+	private _setSessionFile(sessionFile: string, preloaded?: SessionFileSnapshot): void {
 		this._closeWatermark();
-		this.sessionFile = resolvePath(sessionFile);
+		this.sessionFile = SessionFileLock.target(resolvePath(sessionFile));
 		if (existsSync(this.sessionFile)) {
-			const entries = preloadedFileEntries ?? loadEntriesFromFile(this.sessionFile);
+			const snapshot = preloaded ?? readSessionFile(this.sessionFile);
+			const { entries } = snapshot;
 
 			// If file was empty, initialize it with a valid session header. If it was
 			// non-empty but did not parse as a pi session, fail without modifying it.
@@ -1288,9 +1353,11 @@ export class SessionManager {
 				return;
 			}
 
-			this._loadEntries(entries);
-			this.flushed = true;
-			this._noteWatermark();
+			this._loadSavedEntries(entries);
+			// A concurrent replacement must take the locked reload path, not merge into this index as a tail.
+			this.watermarkFd = openSync(this.sessionFile, "r");
+			this.consumedIdentity = snapshot.identity;
+			this.consumedBytes = snapshot.size;
 			this._claim();
 		} else {
 			const explicitPath = this.sessionFile;
@@ -1320,6 +1387,10 @@ export class SessionManager {
 			parentSession: options?.parentSession,
 		};
 		this.fileEntries = [header];
+		this.migrationPending = false;
+		this.lastTaskId = 0;
+		this.savedTaskParent = null;
+		this.indexedMetadataCount = 0;
 		this.byId.clear();
 		this.labelsById.clear();
 		this.labelTimestampsById.clear();
@@ -1341,6 +1412,7 @@ export class SessionManager {
 	/** Take this manager's occupancy lock. A missing parent directory waits until the first write. */
 	private _claim(): void {
 		if (!this.persist || !this.sessionFile) return;
+		if (!this.flushed) this.sessionFile = SessionFileLock.target(this.sessionFile);
 		if (this.liveLock && this.claimedFile === this.sessionFile) return;
 		this.liveLock?.release();
 		this.liveLock = undefined;
@@ -1379,6 +1451,7 @@ export class SessionManager {
 	}
 
 	close(): void {
+		this.onFirstWriter = undefined;
 		this._closeWatermark();
 		cleanupBinding(this.bindingId);
 		this.liveLock?.release();
@@ -1412,9 +1485,7 @@ export class SessionManager {
 
 			// Migration stays in memory (D7). The file is rewritten on the next
 			// real write, so a plain open never changes bytes.
-			if (migrateToCurrentVersion(this.fileEntries)) {
-				this.migrationPending = true;
-			}
+			this.migrationPending = migrateToCurrentVersion(this.fileEntries);
 		} else {
 			this.newSession(options);
 			this.fileEntries = this.fileEntries.concat(entries);
@@ -1423,18 +1494,44 @@ export class SessionManager {
 		this._buildIndex();
 	}
 
+	private _loadSavedEntries(entries: FileEntry[]): void {
+		this._loadEntries(entries);
+		// A file containing only reservations has no committed branch yet. Keep its high-water
+		// mark, but don't append the saved reservations again with the first local message.
+		this.flushed = this.lastTaskId === 0 || entries.some((entry) => entry.type !== "session" && !isTaskNumber(entry));
+		if (!this.flushed) {
+			this.fileEntries = [entries[0]!];
+			this.byId.clear();
+			this.indexedMetadataCount = 0;
+			this.savedTaskParent = null;
+		}
+	}
+
+	private _indexEntry(entry: SessionEntry): void {
+		// Older Pi readers can attach a message to the last physical record, even a reservation.
+		const parent = this.lastTaskId && entry.parentId ? this.byId.get(entry.parentId) : undefined;
+		if (parent && isTaskNumber(parent)) entry.parentId = parent.parentId;
+		this.byId.set(entry.id, entry);
+		if (isTaskNumber(entry)) {
+			this.lastTaskId = Math.max(this.lastTaskId, entry.data);
+			this.indexedMetadataCount++;
+		} else if (entry.type === "run_state") this.indexedMetadataCount++;
+	}
+
 	private _buildIndex(): void {
 		this.byId.clear();
 		this.labelsById.clear();
 		this.labelTimestampsById.clear();
 		this.leafId = null;
 		this.latestCompactionTime = 0;
+		this.lastTaskId = 0;
+		this.indexedMetadataCount = 0;
 		for (const entry of this.fileEntries) {
 			// The physical index keeps every record, including run_state, so a parent
 			// walk never breaks on an internal marker. Visible projections fold them out.
 			if (entry.type === "session") continue;
-			this.byId.set(entry.id, entry);
-			if (entry.type !== "run_state") this.leafId = entry.id;
+			this._indexEntry(entry);
+			if (entry.type !== "run_state" && !isTaskNumber(entry)) this.leafId = entry.id;
 			if (entry.type === "message" && typeof entry.message === "object" && entry.message !== null) {
 				setRawInputText(entry.message, normalizeRawInputText(entry.__raw_inputText));
 			}
@@ -1456,7 +1553,7 @@ export class SessionManager {
 		const leaf = this.leafId ? this.byId.get(this.leafId) : undefined;
 		if (leaf?.type === "compaction" && this.byId.get(leaf.firstKeptEntryId)?.parentId === leaf.id) {
 			const previous = this.fileEntries.findLast(
-				(entry) => entry !== leaf && entry.type !== "session" && entry.type !== "run_state",
+				(entry) => entry !== leaf && entry.type !== "session" && entry.type !== "run_state" && !isTaskNumber(entry),
 			);
 			this.leafId = previous && previous.type !== "session" ? previous.id : null;
 		}
@@ -1466,17 +1563,33 @@ export class SessionManager {
 		return new Date(Math.max(Date.now(), this.latestCompactionTime)).toISOString();
 	}
 
-	private _rewriteFile(): void {
+	private _rewriteFile(entries = this.fileEntries): void {
 		if (!this.persist || !this.sessionFile) return;
 		mkdirSync(dirname(this.sessionFile), { recursive: true });
-		const fd = openSync(this.sessionFile, "w");
-		try {
-			for (const entry of this.fileEntries) {
-				writeFileSync(fd, `${JSON.stringify(entry)}\n`);
+		if (this.migrationPending && statSync(this.sessionFile).nlink > 1) {
+			// Rename would split the links. Only a real edit of a linked legacy file takes this
+			// in-place path, under both locks. Prepare all bytes before touching the shared inode.
+			const previous = readFileSync(this.sessionFile);
+			const migrated = Buffer.from(entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+			try {
+				writeFileSync(this.sessionFile, migrated, { flush: true });
+			} catch (error) {
+				writeFileSync(this.sessionFile, previous, { flush: true });
+				throw error;
 			}
-		} finally {
-			closeSync(fd);
+		} else {
+			const temporary = `${this.sessionFile}.rewrite-${randomUUID()}.tmp`;
+			try {
+				replaceSessionFile(temporary, this.sessionFile, (fd) => {
+					for (const entry of entries) writeFileSync(fd, `${JSON.stringify(entry)}\n`);
+				});
+			} catch (error) {
+				rmSync(temporary, { force: true });
+				throw error;
+			}
 		}
+		this.migrationPending = false;
+		this._noteWatermark();
 	}
 
 	isPersisted(): boolean {
@@ -1542,7 +1655,7 @@ export class SessionManager {
 	private _fileGeneration(file: string): { identity: string; size: number; replaced: boolean } {
 		const st = statSync(file, { bigint: true });
 		const identity = `${st.dev}:${st.ino}:${st.birthtimeNs}`;
-		let replaced = this.consumedIdentity !== "" && identity !== this.consumedIdentity;
+		let replaced = identity !== this.consumedIdentity;
 		if (this.watermarkFd !== undefined) {
 			const held = fstatSync(this.watermarkFd, { bigint: true });
 			if (held.nlink === 0n || held.dev !== st.dev || held.ino !== st.ino) replaced = true;
@@ -1551,21 +1664,28 @@ export class SessionManager {
 	}
 
 	private _closeWatermark(): void {
-		if (this.watermarkFd === undefined) return;
-		closeSync(this.watermarkFd);
+		if (this.watermarkFd !== undefined) closeAfterCommit(this.watermarkFd);
 		this.watermarkFd = undefined;
+		this.consumedIdentity = undefined;
+		this.consumedBytes = 0;
 	}
 
 	private _noteWatermark(): void {
-		if (!this.sessionFile || !existsSync(this.sessionFile)) return;
-		const marked = this._fileGeneration(this.sessionFile);
-		if (marked.replaced || this.watermarkFd === undefined) {
+		if (!this.sessionFile) return;
+		try {
+			const marked = this._fileGeneration(this.sessionFile);
+			if (marked.replaced || this.watermarkFd === undefined) {
+				this._closeWatermark();
+				this.watermarkFd = openSync(this.sessionFile, "r");
+			}
+			const held = fstatSync(this.watermarkFd, { bigint: true });
+			this.consumedIdentity = `${held.dev}:${held.ino}:${held.birthtimeNs}`;
+			this.consumedBytes = marked.size;
+		} catch {
+			// The file is already bound. Discard the cursor, not the commit or its deletion guard.
 			this._closeWatermark();
-			this.watermarkFd = openSync(this.sessionFile, "r");
+			this.consumedIdentity = "";
 		}
-		const held = fstatSync(this.watermarkFd, { bigint: true });
-		this.consumedIdentity = `${held.dev}:${held.ino}:${held.birthtimeNs}`;
-		this.consumedBytes = marked.size;
 	}
 
 	/** Index entries another writer committed. Does not move the local leaf. */
@@ -1578,27 +1698,64 @@ export class SessionManager {
 			else if (leafBefore !== null && this.byId.has(leafBefore)) this.leafId = leafBefore;
 		};
 		const { replaced, size } = this._fileGeneration(this.sessionFile);
-		if (!replaced && size === this.consumedBytes) {
+		// A peer can migrate a linked file in place, then split the links with a retry.
+		// Neither the current link count nor an unchanged size rules out a rewritten prefix.
+		const upgraded =
+			this.migrationPending &&
+			!replaced &&
+			size >= this.consumedBytes &&
+			readSessionHeader(this.sessionFile, Infinity)?.version === CURRENT_SESSION_VERSION;
+		if (!replaced && !upgraded && size === this.consumedBytes) {
 			this.bytesReadLastRefresh = 0;
 			return;
 		}
 		const remember = (id: string, known: Set<string>) => {
 			if (!known.has(id)) this.externalIds.add(id);
 		};
-		if (replaced || size < this.consumedBytes) {
-			const leaf = pending ? pending.parentId : this.leafId;
+		if (replaced || upgraded || size < this.consumedBytes) {
+			let leaf = pending ? pending.parentId : this.leafId;
+			// A peer may migrate v1 using different entry IDs. The rows keep their positions.
+			const legacy = this.migrationPending ? this.fileEntries : undefined;
+			const diskEntries = loadEntriesFromFile(this.sessionFile);
+			if (!diskEntries.length) throw new Error(`Invalid session file: ${this.sessionFile}`);
 			const known = new Set(this.byId.keys());
 			if (pending && this.byId.get(pending.id) === pending) this.byId.delete(pending.id);
 			const pendingIndex = pending ? this.fileEntries.indexOf(pending as FileEntry) : -1;
 			if (pendingIndex >= 0) this.fileEntries.splice(pendingIndex, 1);
-			this._loadEntries(loadEntriesFromFile(this.sessionFile));
+			this._loadEntries(diskEntries);
+			if (legacy && legacy[0]?.id === this.sessionId) {
+				const remap = (id: string) => {
+					if (this.byId.has(id)) return id;
+					const prior = legacy.findIndex((entry) => entry.id === id);
+					return diskEntries[prior]?.id ?? id;
+				};
+				if (leaf) leaf = remap(leaf);
+				if (pending) {
+					pending.parentId = leaf;
+					switch (pending.type) {
+						case "label":
+						case "context_edit":
+							pending.targetId = remap(pending.targetId);
+							break;
+						case "compaction":
+							pending.firstKeptEntryId = remap(pending.firstKeptEntryId);
+							break;
+						case "branch_summary":
+							pending.fromId = remap(pending.fromId);
+							break;
+						case "run_state":
+							if (pending.questionId) pending.questionId = remap(pending.questionId);
+							if (pending.baseId) pending.baseId = remap(pending.baseId);
+					}
+				}
+			}
 			this.flushed = true;
 			for (const id of this.byId.keys()) remember(id, known);
-			this.leafId = leaf !== null && leaf !== undefined && this.byId.has(leaf) ? leaf : this.leafId;
+			this.leafId = leaf === null || this.byId.has(leaf) ? leaf : this.leafId;
 			if (pending) {
 				if (this.byId.has(pending.id)) pending.id = generateId(this.byId);
 				this.fileEntries.push(pending);
-				this.byId.set(pending.id, pending);
+				this._indexEntry(pending);
 				restoreLeaf();
 			}
 			this.bytesReadLastRefresh = size;
@@ -1611,14 +1768,16 @@ export class SessionManager {
 			const buffer = Buffer.allocUnsafe(length);
 			const read = readSync(fd, buffer, 0, length, this.consumedBytes);
 			this.bytesReadLastRefresh = read;
-			const text = buffer.subarray(0, read).toString("utf8");
-			const lastNewline = text.lastIndexOf("\n");
-			if (lastNewline === -1) return;
+			if (read !== length) throw new Error(`Incomplete session read: ${this.sessionFile}`);
+			// Match loadEntriesFromFile: keep a valid final row and isolate a torn one before appending.
+			const text = buffer.toString("utf8");
+			const needsNewline = !text.endsWith("\n");
+			if (needsNewline) appendFileSync(this.sessionFile, "\n");
 			if (pending) {
 				const pendingIndex = this.fileEntries.indexOf(pending as FileEntry);
 				if (pendingIndex >= 0) this.fileEntries.splice(pendingIndex, 1);
 			}
-			for (const line of text.slice(0, lastNewline).split("\n")) {
+			for (const line of text.split("\n")) {
 				const parsed = parseSessionEntryLine(line);
 				if (!parsed || parsed.type === "session") continue;
 				if (pending && this.byId.get(parsed.id) === pending) {
@@ -1626,17 +1785,21 @@ export class SessionManager {
 					pending.id = generateId(this.byId);
 					this.byId.set(pending.id, pending);
 				}
-				if (this.byId.has(parsed.id)) continue;
+				if (this.byId.has(parsed.id)) {
+					// A v1 reader assigned its own tree IDs. Never drop a newer reservation on collision.
+					if (!isTaskNumber(parsed) || parsed.data <= this.lastTaskId) continue;
+					parsed.id = randomUUID();
+				}
 				this.fileEntries.push(parsed);
-				this.byId.set(parsed.id, parsed);
+				this._indexEntry(parsed);
 				this.externalIds.add(parsed.id);
 			}
 			if (pending) {
 				this.fileEntries.push(pending);
-				this.byId.set(pending.id, pending);
+				this._indexEntry(pending);
 				restoreLeaf();
 			}
-			this.consumedBytes += Buffer.byteLength(text.slice(0, lastNewline + 1));
+			this.consumedBytes = size + (needsNewline ? 1 : 0);
 		} finally {
 			closeSync(fd);
 		}
@@ -1647,10 +1810,9 @@ export class SessionManager {
 	}
 
 	/**
-	 * A new session file is created only once the session contains a user or assistant message.
-	 * Setup entries alone (model, thinking level, system prompt) stay in memory so opening and
-	 * closing pi without chatting leaves no file behind. Starting at the user message (not the
-	 * first assistant reply) keeps the prompt on disk if the first turn never completes (#10000).
+	 * Setup stays in memory until a user or assistant message commits the branch. An earlier
+	 * task reservation can create the file with just a header and the reserved number.
+	 * Starting at the user message keeps the prompt if the first turn never completes (#10000).
 	 */
 	private _hasConversation(): boolean {
 		return this.fileEntries.some(
@@ -1670,17 +1832,82 @@ export class SessionManager {
 		}
 	}
 
+	// Bind private runs to the saved identity without mutating the branch a failed write must retain.
+	private _stagedEntries(sessionId: string): FileEntry[] {
+		const staged = this.fileEntries.slice(1);
+		if (sessionId !== this.sessionId) {
+			for (const [index, entry] of staged.entries()) {
+				if (entry.type === "run_state") staged[index] = { ...entry, sessionId };
+			}
+		}
+		return staged;
+	}
+
+	private _firstWriterSnapshot(file: string) {
+		const saved = loadEntriesFromFile(file);
+		const header = saved[0];
+		if (header?.type !== "session") throw new Error(`Invalid session file: ${file}`);
+		const staged = this._stagedEntries(header.id);
+		if (staged.length) {
+			const occupied = new Set(saved.map((entry) => entry.id));
+			for (const entry of staged) {
+				if (occupied.has(entry.id)) throw new Error(`Session entry ID already in use: ${entry.id}`);
+			}
+		}
+		return { saved, staged, header };
+	}
+
+	private _publishBatch(file: string, additions: FileEntry[], original?: Buffer): void {
+		const rows = Buffer.from(additions.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+		const temporary = `${file}.continuation-${process.pid}-${randomUUID()}.tmp`;
+		try {
+			this.continuationFileWriter(temporary, file, original ? Buffer.concat([original, rows]) : rows);
+		} catch (error) {
+			rmSync(temporary, { force: true });
+			throw error;
+		}
+	}
+
+	// Under the commit lock, retain the local setup branch even if a peer wrote the header first.
+	private _joinFirstWriter(file: string): void {
+		const { saved, staged } = this._firstWriterSnapshot(file);
+		const provisionalId = this.sessionId;
+		const leaf = this.leafId;
+		if (staged.length) {
+			const { nlink, size } = statSync(file);
+			if (nlink === 1) this._publishBatch(file, staged, readFileSync(file));
+			else {
+				// Renaming would split hard links. Both locks protect the original length until flush or rollback.
+				const fd = openSync(file, "a");
+				try {
+					writeFileSync(fd, staged.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+					fsyncSync(fd);
+				} catch (error) {
+					ftruncateSync(fd, size);
+					fsyncSync(fd);
+					throw error;
+				} finally {
+					closeAfterCommit(fd);
+				}
+			}
+		}
+		this._loadSavedEntries(saved.concat(staged));
+		if (staged.length) this.leafId = leaf;
+		this.onFirstWriter?.(provisionalId, this.sessionId);
+		this._noteWatermark();
+	}
+
 	private _persistLocked(entry: SessionEntry | SessionRunEntry, plan?: CompactionPlan): boolean {
 		if (!this.sessionFile) return true;
 
-		if (this.migrationPending) {
-			this._rewriteFile();
-			this.migrationPending = false;
-			this.flushed = true;
-			return true;
-		}
 		if (!this.flushed) {
 			if (!this._hasConversation()) return true;
+			// A reservation can bind the file before this window sends its first message.
+			if (this.consumedIdentity !== undefined) {
+				if (!existsSync(this.sessionFile)) throw new SessionFileDeletedError(this.sessionFile);
+				this._joinFirstWriter(this.sessionFile);
+				return true;
+			}
 			mkdirSync(dirname(this.sessionFile), { recursive: true });
 			try {
 				const fd = openSync(this.sessionFile, "wx");
@@ -1693,22 +1920,7 @@ export class SessionManager {
 				}
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-				const pending = entry;
-				this._loadEntries(loadEntriesFromFile(this.sessionFile));
-				this.flushed = true;
-				if (!this.byId.has(pending.id)) {
-					this.fileEntries.push(pending);
-					this.byId.set(pending.id, pending);
-					this.leafId = pending.id;
-					const fd = openSync(this.sessionFile, "a");
-					try {
-						writeFileSync(fd, `${JSON.stringify(pending)}\n`);
-						fsyncSync(fd);
-					} finally {
-						closeSync(fd);
-					}
-				}
-				this._noteWatermark();
+				this._joinFirstWriter(this.sessionFile);
 				return true;
 			}
 			this.flushed = true;
@@ -1721,16 +1933,101 @@ export class SessionManager {
 				if (entry.type === "compaction" && entry.usage) this._appendUsageRecord(entry.parentId, entry.usage);
 				return false;
 			}
-			const fd = openSync(this.sessionFile, "a");
-			try {
-				writeFileSync(fd, `${JSON.stringify(entry)}\n`);
-				fsyncSync(fd);
-			} finally {
-				closeSync(fd);
-			}
-			this._noteWatermark();
+			if (this.migrationPending) this._rewriteFile();
+			else this._appendToFile(this.sessionFile, entry);
 		}
 		return true;
+	}
+
+	private _appendToFile(file: string, entry: SessionEntry, reservationLock?: SessionFileLock): void {
+		const fd = openSync(file, "a");
+		try {
+			writeFileSync(fd, `${JSON.stringify(entry)}\n`);
+			if (reservationLock) {
+				// The complete line now reserves the number for other writers. Flush before returning
+				// it to the caller, but don't hold up another window's append during the flush.
+				this._noteWatermark();
+				reservationLock.release();
+			}
+			fsyncSync(fd);
+		} finally {
+			closeAfterCommit(fd);
+		}
+		if (!reservationLock) this._noteWatermark();
+	}
+
+	private _taskIdEntry(data: number, parentId: string | null): CustomEntry<number> {
+		return {
+			type: "custom",
+			customType: TASK_ID_ENTRY,
+			data,
+			// Keep reservations distinct from the eight hex digits each v1 reader generates locally.
+			id: `task-${data}`,
+			parentId,
+			timestamp: this._entryTimestamp(),
+		};
+	}
+
+	// Before our first message, only the number belongs on disk. A setup-only branch would
+	// hide the other window's conversation on reopen. Keep our setup for the normal first write.
+	private _readFirstWriterNumbers(file: string): void {
+		const { size, replaced } = this._fileGeneration(file);
+		const offset = this.watermarkFd !== undefined && !replaced && size >= this.consumedBytes ? this.consumedBytes : 0;
+		if (offset && offset === size) return;
+		const { entries } = readSessionFile(file, offset);
+		if (!offset) {
+			const header = entries[0];
+			if (header?.type !== "session") throw new Error(`Invalid session file: ${file}`);
+			const provisionalId = this.sessionId;
+			this.fileEntries = [header, ...this._stagedEntries(header.id)];
+			this.sessionId = header.id;
+			this.savedTaskParent = null;
+			this.onFirstWriter?.(provisionalId, this.sessionId);
+		}
+		for (const entry of entries) {
+			if (isTaskNumber(entry)) this.lastTaskId = Math.max(this.lastTaskId, entry.data);
+			else if (entry.type !== "session" && entry.type !== "run_state") this.savedTaskParent = entry.id;
+		}
+	}
+
+	/** Reserve a number for the whole tree, not a task handle that another window can control. */
+	allocateTaskId(minimum: number): number {
+		if (this.persist && this.sessionFile && !this.flushed) {
+			mkdirSync(dirname(this.sessionFile), { recursive: true });
+			this._claim();
+		}
+		const file = this.persist ? this.sessionFile : undefined;
+		const lock = file ? acquireTaskLock(file) : undefined;
+		try {
+			const exists = file && existsSync(file);
+			if (file && !exists && (this.flushed || this.consumedIdentity !== undefined))
+				throw new SessionFileDeletedError(file);
+			if (exists) {
+				if (this.flushed) this._refreshNewEntries();
+				else if (this.consumedIdentity !== undefined || this.fileEntries.length > 1)
+					this._readFirstWriterNumbers(file);
+				else this._joinFirstWriter(file);
+			}
+			const id = Math.max(minimum, this.lastTaskId + 1);
+			if (!Number.isSafeInteger(id)) throw new Error("Managed task ID space is exhausted");
+			// A failed flush can still leave a complete reservation on disk. Never recycle it locally.
+			this.lastTaskId = id;
+			if (file && !exists) {
+				this.savedTaskParent = null;
+				this._rewriteFile([this.fileEntries[0]!, this._taskIdEntry(id, null)]);
+			} else if (file) {
+				// Numbering alone must not migrate old rows or replace a hard-linked file.
+				const entry = this._taskIdEntry(id, this.flushed ? this.leafId : this.savedTaskParent);
+				this._appendToFile(file, entry, lock);
+				if (this.flushed) {
+					this.fileEntries.push(entry);
+					this._indexEntry(entry);
+				}
+			}
+			return id;
+		} finally {
+			lock?.release();
+		}
 	}
 
 	private _dropPending(entry: SessionEntry | SessionRunEntry): void {
@@ -1753,14 +2050,7 @@ export class SessionManager {
 		this.fileEntries.push(entry);
 		this.byId.set(entry.id, entry);
 		this.leafId = entry.id;
-		const fd = openSync(this.sessionFile!, "a");
-		try {
-			writeFileSync(fd, `${JSON.stringify(entry)}\n`);
-			fsyncSync(fd);
-		} finally {
-			closeSync(fd);
-		}
-		this._noteWatermark();
+		this._appendToFile(this.sessionFile!, entry);
 		this.generation++;
 	}
 
@@ -1889,8 +2179,8 @@ export class SessionManager {
 	 * other change since the expected leaf/generation still does.
 	 */
 	private _stateAppendedSince(commit: ContinuationCommit): CustomEntry[] {
-		// Tree entries appended since the retry started: byId keeps append order and holds only tree entries.
-		const newEntries = [...this.byId.values()]
+		// A refresh can index run_state rows that were not indexed at retry start. Compare visible entries only.
+		const newEntries = this.getEntries()
 			.slice(commit.expectedEntryCount)
 			.filter((entry) => !this.externalIds.has(entry.id));
 		const appended: CustomEntry[] = [];
@@ -1936,6 +2226,17 @@ export class SessionManager {
 			mkdirSync(dirname(this.sessionFile), { recursive: true });
 			const lock = SessionFileLock.acquire(this.sessionFile);
 			try {
+				const exists = existsSync(this.sessionFile);
+				if (!exists && (this.flushed || this.consumedIdentity !== undefined))
+					throw new SessionFileDeletedError(this.sessionFile);
+				if (exists && !this.flushed) {
+					// The task cursor is not a tree snapshot. Publish the saved history and the local
+					// branch together, without exposing staged state if the atomic replacement fails.
+					const snapshot = this._firstWriterSnapshot(this.sessionFile);
+					if (snapshot.header.id !== commit.expectedSessionId)
+						throw new Error("Session changed before retry continuation could be committed");
+					return this._publishContinuation(commit, snapshot);
+				}
 				this._refreshNewEntries();
 				return this._publishContinuation(commit);
 			} finally {
@@ -1945,7 +2246,10 @@ export class SessionManager {
 		return this._publishContinuation(commit);
 	}
 
-	private _publishContinuation(commit: ContinuationCommit): string {
+	private _publishContinuation(
+		commit: ContinuationCommit,
+		snapshot?: { saved: FileEntry[]; staged: FileEntry[] },
+	): string {
 		const carriedState = this._stateAppendedSince(commit);
 		if (commit.branchFromId !== null && !this.byId.has(commit.branchFromId)) {
 			throw new Error(`Entry ${commit.branchFromId} not found`);
@@ -1953,6 +2257,9 @@ export class SessionManager {
 		const entries: Array<SessionMessageEntry | CustomEntry> = [];
 		let parentId = commit.branchFromId;
 		const reservedIds = new Map(this.byId);
+		if (snapshot) {
+			for (const entry of snapshot.saved) if (entry.type !== "session") reservedIds.set(entry.id, entry);
+		}
 		for (const state of carriedState) {
 			const entry: CustomEntry = { ...state, id: generateId(reservedIds), parentId };
 			entries.push(entry);
@@ -1981,22 +2288,10 @@ export class SessionManager {
 				: undefined;
 		const publishedEntries = cancellation ? [...entries, cancellation] : entries;
 		if (this.persist && this.sessionFile) {
-			const original = this.flushed && existsSync(this.sessionFile) ? readFileSync(this.sessionFile) : undefined;
-			const completeFile = original
-				? Buffer.concat([
-						original,
-						Buffer.from(publishedEntries.map((entry) => `${JSON.stringify(entry)}\n`).join("")),
-					])
-				: Buffer.from(
-						[...this.fileEntries, ...publishedEntries].map((entry) => `${JSON.stringify(entry)}\n`).join(""),
-					);
-			const temporaryFile = `${this.sessionFile}.continuation-${process.pid}-${randomUUID()}.tmp`;
-			try {
-				this.continuationFileWriter(temporaryFile, this.sessionFile, completeFile);
-			} catch (error) {
-				rmSync(temporaryFile, { force: true });
-				throw error;
-			}
+			const original = this.flushed || snapshot ? readFileSync(this.sessionFile) : undefined;
+			const additions = snapshot ? snapshot.staged : original ? [] : this.fileEntries;
+			this._publishBatch(this.sessionFile, [...additions, ...publishedEntries], original);
+			if (snapshot) this._loadEntries(snapshot.saved.concat(snapshot.staged));
 			// The rename unlinks the inode the watermark holds. Re-arm on the new file
 			// before the next refresh, or this publish is read as an external replacement.
 			this._noteWatermark();
@@ -2279,7 +2574,7 @@ export class SessionManager {
 		// Walk forward along direct children that are state, not new dialogue.
 		let cursor = lastDialogue;
 		for (const entry of this.fileEntries) {
-			if (entry.type === "session" || entry.type === "message") continue;
+			if (entry.type === "session" || entry.type === "message" || isTaskNumber(entry)) continue;
 			if (entry.parentId === cursor) cursor = entry.id;
 		}
 		return cursor;
@@ -2303,7 +2598,7 @@ export class SessionManager {
 	getChildren(parentId: string): SessionEntry[] {
 		const children: SessionEntry[] = [];
 		for (const entry of this.byId.values()) {
-			if (entry.parentId === parentId && entry.type !== "run_state") {
+			if (entry.parentId === parentId && entry.type !== "run_state" && !isTaskNumber(entry)) {
 				children.push(entry);
 			}
 		}
@@ -2336,11 +2631,11 @@ export class SessionManager {
 		};
 		this._appendEntry(entry);
 		if (label) {
-			this.labelsById.set(targetId, label);
-			this.labelTimestampsById.set(targetId, entry.timestamp);
+			this.labelsById.set(entry.targetId, label);
+			this.labelTimestampsById.set(entry.targetId, entry.timestamp);
 		} else {
-			this.labelsById.delete(targetId);
-			this.labelTimestampsById.delete(targetId);
+			this.labelsById.delete(entry.targetId);
+			this.labelTimestampsById.delete(entry.targetId);
 		}
 		return entry.id;
 	}
@@ -2357,7 +2652,7 @@ export class SessionManager {
 		while (current) {
 			// run_state is physical bookkeeping. The visible branch projects past it
 			// so callers see the real parent chain.
-			if (current.type !== "run_state") path.push(current);
+			if (current.type !== "run_state" && !isTaskNumber(current)) path.push(current);
 			current = current.parentId ? this.byId.get(current.parentId) : undefined;
 		}
 		path.reverse();
@@ -2393,9 +2688,9 @@ export class SessionManager {
 		return h ? (h as SessionHeader) : null;
 	}
 
-	/** Number of session entries (excludes header), without copying them like `getEntries()`. */
+	/** Number of visible entries, without allocating the array returned by `getEntries()`. */
 	getEntryCount(): number {
-		return this.byId.size;
+		return this.byId.size - this.indexedMetadataCount;
 	}
 
 	/**
@@ -2404,7 +2699,9 @@ export class SessionManager {
 	 * change the leaf pointer. Entries cannot be modified or deleted.
 	 */
 	getEntries(): SessionEntry[] {
-		return this.fileEntries.filter((e): e is SessionEntry => e.type !== "session" && e.type !== "run_state");
+		return this.fileEntries.filter(
+			(e): e is SessionEntry => e.type !== "session" && e.type !== "run_state" && !isTaskNumber(e),
+		);
 	}
 
 	/**
@@ -2541,15 +2838,21 @@ export class SessionManager {
 		return entry.id;
 	}
 
+	/** Notices can cross branches. Copy the tree's highest number, never sibling content or task handles. */
+	getTaskIdCheckpoint(parentId: string | null): CustomEntry<number> | undefined {
+		return this.lastTaskId ? this._taskIdEntry(this.lastTaskId, parentId) : undefined;
+	}
+
 	/**
 	 * Create a new session file containing only the path from root to the specified leaf.
 	 * Useful for extracting a single conversation path from a branched session.
 	 * Returns the new session file path, or undefined if not persisting.
 	 */
-	createBranchedSession(leafId: string): string | undefined {
+	createBranchedSession(leafId: string | null): string | undefined {
 		const previousSessionFile = this.sessionFile;
-		const path = this.getBranch(leafId);
-		if (path.length === 0) {
+		// Before the first message the copied path is empty, but this is still a fork, not /new.
+		const path = leafId === null ? [] : this.getBranch(leafId);
+		if (leafId !== null && path.length === 0) {
 			throw new Error(`Entry ${leafId} not found`);
 		}
 
@@ -2595,6 +2898,11 @@ export class SessionManager {
 
 		// Collect labels for entries in the path
 		const pathEntryIds = new Set(pathWithoutLabels.map((e) => e.id));
+		const reservation = this.getTaskIdCheckpoint(pathParentId);
+		if (reservation) {
+			pathWithoutLabels.push(reservation);
+			pathEntryIds.add(reservation.id);
+		}
 		const labelsToWrite: Array<{ targetId: string; label: string; timestamp: string }> = [];
 		for (const [targetId, label] of this.labelsById) {
 			if (pathEntryIds.has(targetId)) {
@@ -2604,8 +2912,7 @@ export class SessionManager {
 
 		if (this.persist) {
 			// Build label entries
-			const lastEntryId = pathWithoutLabels[pathWithoutLabels.length - 1]?.id || null;
-			let parentId = lastEntryId;
+			let parentId = pathParentId;
 			const labelEntries: LabelEntry[] = [];
 			for (const { targetId, label, timestamp: labelTimestamp } of labelsToWrite) {
 				const labelEntry: LabelEntry = {
@@ -2621,9 +2928,12 @@ export class SessionManager {
 				parentId = labelEntry.id;
 			}
 
+			this.close();
 			this.fileEntries = [header, ...pathWithoutLabels, ...labelEntries];
 			this.sessionId = newSessionId;
 			this.sessionFile = newSessionFile;
+			this.migrationPending = false;
+			this._claim();
 			this._buildIndex();
 			this.generation++;
 
@@ -2641,7 +2951,7 @@ export class SessionManager {
 
 		// In-memory mode: replace current session with the path + labels
 		const labelEntries: LabelEntry[] = [];
-		let parentId = pathWithoutLabels[pathWithoutLabels.length - 1]?.id || null;
+		let parentId = pathParentId;
 		for (const { targetId, label, timestamp: labelTimestamp } of labelsToWrite) {
 			const labelEntry: LabelEntry = {
 				type: "label",
@@ -2680,7 +2990,7 @@ export class SessionManager {
 	static open(path: string, sessionDir?: string, cwdOverride?: string): SessionManager {
 		const resolvedPath = resolvePath(path);
 		let header: SessionHeader | null = null;
-		let preloadedFileEntries: FileEntry[] | undefined;
+		let snapshot: SessionFileSnapshot | undefined;
 		if (cwdOverride === undefined && existsSync(resolvedPath)) {
 			try {
 				header = readSessionHeader(resolvedPath);
@@ -2688,13 +2998,20 @@ export class SessionManager {
 				if (!(error instanceof SessionHeaderScanLimitError)) throw error;
 				// The bounded scan is only a discovery optimization. A full load remains
 				// authoritative for legacy files with very large headers or prefixes.
-				preloadedFileEntries = loadEntriesFromFile(resolvedPath);
-				const firstEntry = preloadedFileEntries[0];
+				snapshot = readSessionFile(resolvedPath);
+				const firstEntry = snapshot.entries[0];
 				header = firstEntry?.type === "session" ? firstEntry : null;
 			}
 		}
 		const cwd = cwdOverride ?? (header ? getSessionHeaderCwd(header) : undefined) ?? process.cwd();
-		return new SessionManager(cwd, sessionDir, resolvedPath, true, undefined, preloadedFileEntries);
+		return new SessionManager(
+			cwd,
+			sessionDir,
+			resolvedPath,
+			true,
+			undefined,
+			snapshot ? { kind: "file", snapshot } : undefined,
+		);
 	}
 
 	/**
@@ -2716,7 +3033,14 @@ export class SessionManager {
 
 	/** Create an in-memory session (no file persistence), optionally from entries held outside the filesystem. */
 	static inMemory(cwd: string = process.cwd(), options?: NewSessionOptions, entries?: FileEntry[]): SessionManager {
-		return new SessionManager(cwd, undefined, undefined, false, options, entries);
+		return new SessionManager(
+			cwd,
+			undefined,
+			undefined,
+			false,
+			options,
+			entries ? { kind: "memory", entries } : undefined,
+		);
 	}
 
 	/**

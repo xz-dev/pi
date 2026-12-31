@@ -451,6 +451,12 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 	});
 	// This stream resolves auth through modelRuntime, so summaries must not pre-resolve it (#11520).
 	markRuntimeStreamFunction(agent.streamFunction, modelRuntime);
+	if (!hasExistingSession && sessionManager.isPersisted()) {
+		sessionManager.onFirstWriter = (provisionalId, savedId) => {
+			// An SDK caller can set its own provider routing ID.
+			if (agent.sessionId === provisionalId) agent.sessionId = savedId;
+		};
+	}
 
 	// Restore missing settings metadata for older sessions.
 	if (hasExistingSession) {

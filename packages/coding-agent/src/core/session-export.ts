@@ -24,6 +24,8 @@ export function serializeSessionBranch(
 		entries.push({ ...entry, parentId });
 		parentId = entry.id;
 	}
+	const reservation = sessionManager.getTaskIdCheckpoint(parentId);
+	if (reservation) entries.push(reservation);
 	entries.push(...(createTrailingEntries?.(parentId, timestamp) ?? []));
 	return `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
 }
