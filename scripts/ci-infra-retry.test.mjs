@@ -111,6 +111,11 @@ test("release performance failures veto recovered network errors in the same ste
 	].join("\n") });
 	for (const line of [
 		"Error: cold-version 83587ms exceeds 75000ms",
+		"Error: freebsd-arm64 cold-version 152000ms: extraction 114000ms, other 38000ms. Limits: extraction 120000ms, other 37500ms",
+		"##[error]Error: windows-x64-modern cold-version 300932ms: extraction 300000.8ms, other 931.2ms. Limits: extraction 300000ms, other 2500ms",
+		"Error: linux-arm64-gnu invalid cold-version timing: expected nine cold launcher events",
+		"Error: freebsd-arm64 cold-version timings differ from command evidence",
+		"Error: cold-version truncated launcher timing",
 		"##[error]Error: list-models 1234ms exceeds 999ms",
 		"Error: linux-arm64-gnu interactiveMs 7123 exceeds authoritative limit 7000",
 	]) {
@@ -118,6 +123,10 @@ test("release performance failures veto recovered network errors in the same ste
 		assert.equal(result.kind, "real", line);
 		assert.equal(result.retry, false);
 	}
+	assert.equal(guest("::warning::windows-x64-modern cold-version 49973ms: extraction 49041.8ms, other 931.2ms. Extraction exceeds 35000ms").kind, "network");
+	const diskFull = guest("Error: cold-version failed after 423ms (1): pi launcher: No space left on device (os error 28)");
+	assert.equal(diskFull.kind, "runner-lost");
+	assert.equal(diskFull.retry, true);
 	assert.equal(guest("Error: failed to download archive").kind, "network");
 });
 
