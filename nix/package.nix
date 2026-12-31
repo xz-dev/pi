@@ -13,8 +13,8 @@
 }:
 
 let
-  version = "1.12.0-xz.558.1.ga6d655b0";
-  tag = "xz-v1.12.0-xz.558.1.ga6d655b0";
+  version = "1.12.0-xz.560.1.g23af2908";
+  tag = "xz-v1.12.0-xz.560.1.g23af2908";
 
   packageJson =
     if source != null && builtins.pathExists (source + "/packages/coding-agent/package.json") then
@@ -38,14 +38,14 @@ let
 
   # Pre-built release archive checksums for each platform from xz-dev/pi
   hashes = {
-    "darwin-arm64" = "sha256-Q4UEe7tr55aFAHHj9xwe3F0N7iofsJgAcLLRJscfgD8=";
-    "darwin-x64-baseline" = "sha256-KyMYBB9Rk/JwV83YE4JuDU2hyJJtB03kT8C1PWZjaA4=";
-    "linux-arm64-gnu" = "sha256-YvRsRiL3uVL3/Nq0Kvxq4oiHad88zGSoe4LZ9KDi7fM=";
-    "linux-x64-gnu-baseline" = "sha256-PXURT3/ai8CPp6CJ4bByOusvkZG9VODzsjVL5Fk1tvk=";
-    "linux-arm64-musl" = "sha256-EfngQiVgmsct9e8tkkl05oEsee7YCWCTU6i2m8dxuJM=";
-    "linux-x64-musl-baseline" = "sha256-/7Mkq8CCJM1DcNwj0rmauJoqGXlOvG8SmOQXcUun460=";
-    "freebsd-arm64" = "sha256-DtVGcL5W24Ibv4+rlooIs52lxPZ9fVCdFqnS1BvP3+Q=";
-    "freebsd-x64" = "sha256-jnEj76WgwGHB4SDRJTQ9CLYhjcXb1h6Bfj4cyHCooLI=";
+    "darwin-arm64" = "sha256-YMrlIocNnYlaU3wOkyI+iBXnZAVXlC6AN6zR2Axu4/M=";
+    "darwin-x64-baseline" = "sha256-CwFuJUyArlGJxr6IcrPdGOXgZKt+caMYkGFhHWNd4ac=";
+    "linux-arm64-gnu" = "sha256-btzBvd1Px0lZkYN2V+U9fcjGhfgD9LF5HM+L/xFULNk=";
+    "linux-x64-gnu-baseline" = "sha256-6mSY9gpgFABdRyGM1AyAQS82M3dv3TWP2ocGLEw3NbA=";
+    "linux-arm64-musl" = "sha256-DFZs2kW9LDRwRq0mPE3LHys+K7wnwkJXLyRJ08H7jdY=";
+    "linux-x64-musl-baseline" = "sha256-P+Rq5DmX0IWqS3l+fmqYmdifBN2lpqRaWE3Z0dJwVj0=";
+    "freebsd-arm64" = "sha256-8kodCaN98R9eFsQelumnNj1YhyKJp/abV7wLNKa6jbI=";
+    "freebsd-x64" = "sha256-u7RMbFES1RDLi/OQWUkykWJVtDap0QLNxjKtdTLuh3A=";
   };
 
   tools = [ fd ripgrep ] ++ lib.optionals stdenv.hostPlatform.isLinux [ wl-clipboard xclip ];
