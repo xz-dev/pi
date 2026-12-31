@@ -1,4 +1,3 @@
-import { uuidv7 } from "@earendil-works/pi-ai";
 import type { AgentToolResult } from "./types.ts";
 
 const MAX_WAIT_SECONDS = 1800;
@@ -148,6 +147,18 @@ export class ManagedExecutionRegistry {
 	private onCompletion?: (notification: ManagedExecutionNotification) => void | Promise<void>;
 	private onLeaseExpiration?: (notification: ManagedExecutionLeaseExpiration) => void | Promise<void>;
 	private disposed = false;
+	private nextTaskId = 1;
+	private allocateTaskId?: (minimum: number) => number;
+
+	/** Reserve IDs across a stored session tree. Standalone agents own their sequence. */
+	setTaskIdAllocator(allocate: ((minimum: number) => number) | undefined): void {
+		this.allocateTaskId = allocate;
+	}
+
+	/** Include retained results, which still need tool_task even when nothing is running. */
+	hasTasks(): boolean {
+		return this.records.size !== 0;
+	}
 
 	setCompletionHandler(
 		handler: ((notification: ManagedExecutionNotification) => void | Promise<void>) | undefined,
@@ -189,7 +200,6 @@ export class ManagedExecutionRegistry {
 	/** Register a session-owned execution with a renewable running budget. */
 	registerLongTurn(registration: ManagedExecutionRegistration, seconds = DEFAULT_LEASE_SECONDS): string {
 		validateLeaseSeconds(seconds, MAX_LEASE_SECONDS);
-		if (this.disposed) throw new Error("Managed tool execution registry is disposed");
 		return this.addRecord(registration, "long_turn", seconds);
 	}
 
@@ -239,7 +249,23 @@ export class ManagedExecutionRegistry {
 		kind: ManagedExecutionKind,
 		leaseSeconds: number,
 	): string {
-		const id = uuidv7();
+		let taskNumber: number;
+		try {
+			if (this.disposed) throw new Error("Managed tool execution registry is disposed");
+			taskNumber = this.allocateTaskId?.(this.nextTaskId) ?? this.nextTaskId;
+			if (!Number.isSafeInteger(taskNumber) || taskNumber < this.nextTaskId) {
+				throw new Error("Invalid managed task ID");
+			}
+		} catch (error) {
+			// An auto-detached call is already running and no longer follows the foreground signal.
+			if (kind === "ordinary") {
+				registration.controller.abort();
+				void registration.completion.catch(() => {});
+			}
+			throw error;
+		}
+		this.nextTaskId = taskNumber + 1;
+		const id = String(taskNumber);
 		const detachedAt = Date.now();
 		const record: ManagedExecutionRecord = {
 			kind,
