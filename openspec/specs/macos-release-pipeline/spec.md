@@ -31,7 +31,7 @@ darwin 目标在 Linux 打包后 SHALL 通过结构校验，至少包括：launc
 
 ### Requirement: darwin 验收如实记录为未运行
 
-darwin 目标在 `binary-acceptance.json` 中 SHALL 记录为 `status: "not_run"`、`reason: "cross_packaged_on_linux"`，并包含 `packager`（Linux 打包机，`os: "Linux"`）和 `structuralChecks`。该记录 SHALL NOT 写成 `passed`，SHALL NOT 包含 `runner.os: "macOS"`，也 SHALL NOT 携带原生运行时证据（commands、TUI、clipboard、timings）。聚合与发布校验 SHALL 只对 darwin 目标接受这种 `not_run` 记录，并校验其结构校验结果；其余 11 个目标（linux-*、windows-*、freebsd-*）SHALL 继续要求原生验收通过，保留原有命令、TUI、剪贴板、进程所有权和时间门槛（包括 `coldVersionMs: 5000`）。`binary-acceptance.json` SHALL 继续作为签证 subject。
+darwin 目标在 `binary-acceptance.json` 中 SHALL 记录为 `status: "not_run"`、`reason: "cross_packaged_on_linux"`，并包含 `packager`（Linux 打包机，`os: "Linux"`）和 `structuralChecks`。该记录 SHALL NOT 写成 `passed`，SHALL NOT 包含 `runner.os: "macOS"`，也 SHALL NOT 携带原生运行时证据（commands、TUI、clipboard、timings）。聚合与发布校验 SHALL 只对 darwin 目标接受这种 `not_run` 记录，并校验其结构校验结果；其余 11 个目标（linux-*、windows-*、freebsd-*）SHALL 继续要求原生验收通过，保留原有命令、TUI、剪贴板、进程所有权和后续命令的时间门槛。`binary-acceptance.json` SHALL 继续作为签证 subject。
 
 #### Scenario: darwin 记录声称通过或冒充 macOS
 - **WHEN** darwin 记录的 `status` 不是 `not_run`、reason 不是 `cross_packaged_on_linux`、携带 macOS runner 信息，或结构校验结果缺失
@@ -40,6 +40,19 @@ darwin 目标在 `binary-acceptance.json` 中 SHALL 记录为 `status: "not_run"
 #### Scenario: 非 darwin 目标记录为未运行
 - **WHEN** 任一 linux、windows 或 freebsd 目标的记录为 `not_run` 或缺少原生通过证据
 - **THEN** 验收聚合失败，不发布该候选。
+
+### Requirement: 首次启动分阶段验收
+
+捆绑 Node 的原生冒烟 SHALL 在空缓存中执行首次 `--version`，记录总耗时、启动器原始计时、解压耗时和其余耗时。解压耗时 SHALL 取应用与运行时解压区间的并集，不重复计算重叠时间或 `.ready` 写入。其余耗时 SHALL 等于总耗时减去解压耗时。执行端和聚合端 SHALL 分别核验这两项，不以总耗时替代。显式 Bun 回退无 Node 启动器，仍按原冷启动总限验收。
+
+#### Scenario: 解压与其余耗时分别超限
+- **WHEN** Windows 解压超过 35 秒
+- **THEN** 发出告警。Windows 解压超过 300 秒、仿真 FreeBSD arm64 解压超过 120 秒、其他原生目标解压超过 5 秒时，验收失败。
+- **AND** 无论解压多快，其余耗时超过 2.5 秒（仿真 FreeBSD arm64 为 37.5 秒）时，验收失败。
+
+#### Scenario: 冷启动证据不完整或不一致
+- **WHEN** 启动器计时缺失、重复、损坏、命中缓存、与归档载荷不符，或聚合复算结果与记录不符
+- **THEN** 验收失败，不发布该候选。
 
 ### Requirement: 原生 macOS 验证可按需手动执行
 
