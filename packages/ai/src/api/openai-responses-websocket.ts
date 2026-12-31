@@ -727,6 +727,8 @@ export interface AcquireWebSocketOptions {
 	connectTimeoutMs: number | undefined;
 	env: ProviderEnv | undefined;
 	forceFresh: boolean;
+	/** Invoked only when a new socket connection attempt starts; cached socket reuse does not invoke it. */
+	onConnectStart?: () => void;
 }
 
 async function connectWebSocket(
@@ -735,8 +737,11 @@ async function connectWebSocket(
 	signal?: AbortSignal,
 	connectTimeoutMs = DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS,
 	env?: ProviderEnv,
+	onConnectStart?: () => void,
 ): Promise<WebSocketLike> {
 	const WebSocketCtor = await getWebSocketConstructor(env);
+	onConnectStart?.();
+	signal?.throwIfAborted();
 	if (!WebSocketCtor) {
 		// Missing WebSocket global is a runtime/environment limitation, not a
 		// socket failure — leave it unmarked so callers fall back or fail fast
@@ -842,10 +847,11 @@ export async function acquireWebSocket(options: AcquireWebSocketOptions): Promis
 		connectTimeoutMs,
 		env,
 		forceFresh,
+		onConnectStart,
 	} = options;
 	const scope = getScope(scopeName);
 	if (!sessionId) {
-		const socket = await connectWebSocket(url, headers, signal, connectTimeoutMs, env);
+		const socket = await connectWebSocket(url, headers, signal, connectTimeoutMs, env, onConnectStart);
 		return {
 			socket,
 			reused: false,
@@ -884,7 +890,7 @@ export async function acquireWebSocket(options: AcquireWebSocketOptions): Promis
 			};
 		}
 		if (cached.busy) {
-			const socket = await connectWebSocket(url, headers, signal, connectTimeoutMs, env);
+			const socket = await connectWebSocket(url, headers, signal, connectTimeoutMs, env, onConnectStart);
 			return {
 				socket,
 				reused: false,
@@ -900,7 +906,7 @@ export async function acquireWebSocket(options: AcquireWebSocketOptions): Promis
 		}
 	}
 
-	const socket = await connectWebSocket(url, headers, signal, connectTimeoutMs, env);
+	const socket = await connectWebSocket(url, headers, signal, connectTimeoutMs, env, onConnectStart);
 	const entry: CachedWebSocketConnection = { socket, busy: true, createdAt: Date.now() };
 	sessionEntries = scope.connections.get(sessionId);
 	if (!sessionEntries) {
@@ -1349,6 +1355,7 @@ export async function processResponsesWebSocket<TApi extends Api>(
 		}
 	}
 	config.onPlanned?.(fullHistory, storedReference);
+	const progress = createRequestProgress(options?.onRequestPhase, options?.signal);
 	const { socket, entry, reused, release } = await acquireWebSocket({
 		scope,
 		url,
@@ -1359,6 +1366,7 @@ export async function processResponsesWebSocket<TApi extends Api>(
 		connectTimeoutMs,
 		env: options?.env,
 		forceFresh,
+		onConnectStart: () => progress.report("connecting"),
 	});
 	let keepConnection = true;
 	let transportCleared = true;
@@ -1450,6 +1458,7 @@ export async function processResponsesWebSocket<TApi extends Api>(
 		// (BigInt, circular refs) is a local application failure, not a socket
 		// failure, and stays unmarked so it never consumes the transport budget.
 		const frame = JSON.stringify({ type: "response.create", ...requestBody });
+		options?.signal?.throwIfAborted();
 		try {
 			socket.send(frame);
 		} catch (error) {
@@ -1458,6 +1467,7 @@ export async function processResponsesWebSocket<TApi extends Api>(
 		if (config.responseAncestry !== undefined && (callerOwned || (dependent && requestBody.previous_response_id)))
 			output.responseAncestry = "server-dependent";
 		config.onSent?.(fullHistory);
+		progress.report("waiting");
 		let started = false;
 		const events = mapEvents(parseWebSocket(socket, options?.signal, idleTimeoutMs));
 		const startedEvents = (async function* (): AsyncGenerator<ResponseStreamEvent> {
