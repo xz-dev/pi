@@ -766,6 +766,9 @@ export class AgentSession {
 	constructor(config: AgentSessionConfig) {
 		this.agent = config.agent;
 		this.sessionManager = config.sessionManager;
+		// The concurrent-session patch supplies the file-backed sequence.
+		const manager: SessionManager & { allocateTaskId?(minimum: number): number } = config.sessionManager;
+		this.agent.managedExecutions.setTaskIdAllocator(manager.allocateTaskId?.bind(manager));
 		this.settingsManager = config.settingsManager;
 		this._scopedModels = config.scopedModels ?? [];
 		this._resourceLoader = config.resourceLoader;
@@ -1048,7 +1051,7 @@ export class AgentSession {
 	 * the background, so ordinary requests do not carry its schema.
 	 */
 	private _activateToolTaskForManagedExecutions(): void {
-		if (this.agent.managedExecutions.list().length === 0 || !this._toolRegistry.has("tool_task")) return;
+		if (!this.agent.managedExecutions.hasTasks() || !this._toolRegistry.has("tool_task")) return;
 		const activeToolNames = this.getActiveToolNames();
 		if (activeToolNames.includes("tool_task")) return;
 		this.setActiveToolsByName([...activeToolNames, "tool_task"]);

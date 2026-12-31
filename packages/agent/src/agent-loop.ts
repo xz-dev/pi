@@ -1082,14 +1082,24 @@ async function awaitPreparedToolExecution(
 	const completion = execution.completion.then(
 		(finalized): ManagedExecutionOutcome => createManagedExecutionOutcome(finalized.result, finalized.isError),
 	);
-	const taskId = config.managedExecutions.register({
-		toolCallId: prepared.toolCall.id,
-		toolName: prepared.toolCall.name,
-		arguments: prepared.args,
-		startedAt: execution.startedAt,
-		controller: execution.controller,
-		completion,
-	});
+	let taskId: string;
+	try {
+		taskId = config.managedExecutions.register({
+			toolCallId: prepared.toolCall.id,
+			toolName: prepared.toolCall.name,
+			arguments: prepared.args,
+			startedAt: execution.startedAt,
+			controller: execution.controller,
+			completion,
+		});
+	} catch (error) {
+		// The registry requested cancellation. Keep the other results in this tool batch.
+		return {
+			toolCall: prepared.toolCall,
+			result: createErrorToolResult(error instanceof Error ? error.message : String(error)),
+			isError: true,
+		};
+	}
 	return createSyntheticBackgroundOutcome(prepared, taskId);
 }
 
