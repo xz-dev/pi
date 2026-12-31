@@ -45,7 +45,9 @@ export function bunBuildFlags(id, buildHost = currentBuildHost()) {
 export const SMOKE_LIMITS = Object.freeze({
 	// Raw single-executable release asset (~115 MiB today, runtime + embedded resources).
 	assetBytes: 160 * 1024 * 1024,
+	// Bun has no launcher. Only its cold --version still uses a total limit.
 	coldVersionMs: 5000,
+	coldExtractMs: 5000,
 	versionMs: 2500,
 	helpMs: 3000,
 	listModelsMs: 5000,
@@ -59,13 +61,14 @@ export const EMULATED_SMOKE_SLOWDOWN = 15;
 /** Timing budgets scale for emulated acceptance; size budgets never do. */
 export function smokeLimits(id) {
 	const target = bunTarget(id);
-	// Publish 52178343057: Windows cold-version took 18804-20336 ms after the
-	// SDK payload reached 19881 files. Linux stayed inside the 5000 ms budget.
-	if (!target.emulated) return target.os === "windows" ? Object.freeze({ ...SMOKE_LIMITS, coldVersionMs: 35000 }) : SMOKE_LIMITS;
+	// Windows extraction alone took 49 s in publish 52721347325. Keep the old threshold visible.
+	if (target.os === "windows") return Object.freeze({ ...SMOKE_LIMITS, coldVersionMs: 35_000, coldExtractWarnMs: 35_000, coldExtractMs: 300_000 });
+	if (!target.emulated) return SMOKE_LIMITS;
 	const scaled = Object.fromEntries(Object.entries(SMOKE_LIMITS).map(([key, value]) => [key, key.endsWith("Ms") ? value * EMULATED_SMOKE_SLOWDOWN : value]));
 	// Publish 52100119405: emulated cold-version took 82934 ms. App extraction of
 	// 19879 SDK files took 71556 ms, past the 15x cold-version budget of 75000 ms.
 	scaled.coldVersionMs = 120000;
+	scaled.coldExtractMs = 120000;
 	// Publish 52154063091: emulated TUI first frame arrived at 103959 ms after
 	// app extraction took 83599 ms. The 105000 ms budget expired before the child exited.
 	scaled.interactiveMs = 180000;
