@@ -224,12 +224,7 @@ describe("AgentSession compaction characterization", () => {
 		const messages = harness.sessionManager.buildSessionContext().messages;
 		// Tail-append layout (D5): the system checkpoint is folded at compaction time,
 		// so retained system patches are not replayed as separate messages.
-		expect(messages.map((message) => message.role)).toEqual([
-			"system",
-			"compactionSummary",
-			"user",
-			"user",
-		]);
+		expect(messages.map((message) => message.role)).toEqual(["system", "compactionSummary", "user", "user"]);
 		// The checkpoint reflects only the summarized prefix; /tree back to a kept entry
 		// therefore never sees system state recorded after it.
 		const checkpoint = messages[0];

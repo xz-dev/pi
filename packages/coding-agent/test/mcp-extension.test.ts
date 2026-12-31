@@ -948,7 +948,9 @@ for await (const line of createInterface({ input: process.stdin })) {
 		try {
 			await expect(connection.getClient()).rejects.toThrow("MCP connection closed");
 			const lines = readFileSync(path, "utf8").replace(/^\S+ /gm, "");
-			expect(lines).toBe("[broken] error connection: failed: MCP connection closed\n    stderr-line-1\n    stderr-line-2\n");
+			expect(lines).toBe(
+				"[broken] error connection: failed: MCP connection closed\n    stderr-line-1\n    stderr-line-2\n",
+			);
 		} finally {
 			await connection.close();
 			rmSync(dir, { recursive: true, force: true });
