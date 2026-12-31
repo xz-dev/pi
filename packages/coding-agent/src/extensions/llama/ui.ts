@@ -294,20 +294,6 @@ class HuggingFaceSearch extends Container implements Focusable {
 			}
 			return;
 		}
-		const pageIndex = getSelectPageIndex(
-			this.keybindings,
-			data,
-			this.selectedIndex,
-			this.filteredResults.length,
-			SEARCH_MAX_VISIBLE,
-		);
-		if (pageIndex !== undefined) {
-			if (this.filteredResults.length > 0) {
-				this.selectedIndex = pageIndex;
-				this.updateResults();
-			}
-			return;
-		}
 		if (this.keybindings.matches(data, "tui.select.confirm")) {
 			// A typed owner/repository wins only until the user moves the selection to a result.
 			const exact =
