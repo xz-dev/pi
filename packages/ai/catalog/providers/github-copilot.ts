@@ -47,16 +47,6 @@ const MID_CONVO_SYSTEM_MESSAGE_MODEL_IDS = new Set([
 	"mai-code-2-flash",
 ]);
 
-// Copilot-served Responses models outside OpenAI's verified list that follow a developer message sent
-// mid-conversation and keep the prompt cache with it; folded into the leading prompt, the flash models
-// and gpt-5.3-codex ignored it (#12316, checked 2026-11-25).
-const MID_CONVO_SYSTEM_MESSAGE_MODEL_IDS = new Set([
-	"gpt-5.3-codex",
-	"mai-code-1.1-flash",
-	"mai-code-2",
-	"mai-code-2-flash",
-]);
-
 // Checked manually against the authenticated GitHub Copilot /models endpoint on 2026-06-15.
 // Keep this to narrow corrections over models.dev metadata instead of snapshotting Copilot's catalog.
 const THINKING_LEVEL_OVERRIDES: Record<string, ThinkingLevelMap> = {
