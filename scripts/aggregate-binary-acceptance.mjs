@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { BUN_TARGET_IDS, bunTarget, CROSS_PACKAGED_TARGETS, PROCESS_OWNER_ENABLED, smokeLimits } from "./lib/bun-targets.mjs";
+import { assertColdStart, measureColdStart } from "./lib/cold-start.mjs";
+import { readTargetArchive, releaseArchiveName } from "./lib/github-release.mjs";
 import { muslSmokeLibraries } from "./prepare-musl-smoke.mjs";
 import { assertOwnerLifecycle } from "./smoke-owner-lifecycle.mjs";
 import { assertWindowsOwnerGate } from "./smoke-windows-owner-gate.mjs";
@@ -22,7 +24,7 @@ const normalizeRunnerArch = (value) => value === "ARM64" ? "arm64" : value === "
 // check ran; it must never claim "passed" or a macOS runner, and it must carry passed structural checks.
 const assertCrossPackaged = (id, record) => {
 	if (record.status !== "not_run" || record.reason !== "cross_packaged_on_linux") throw new Error(`${id} must be recorded as not_run (cross_packaged_on_linux)`);
-	if (record.runner != null || record.executor != null || record.commands != null || record.tui != null || record.clipboard != null) throw new Error(`${id} not_run record must not carry native runtime evidence`);
+	if (record.runner != null || record.executor != null || record.commands != null || record.tui != null || record.clipboard != null || record.timingsMs != null || record.ownerLifecycle != null) throw new Error(`${id} not_run record must not carry native runtime evidence`);
 	if (record.packager?.os !== "Linux" || normalizeRunnerArch(record.packager?.arch) !== "x64") throw new Error(`${id} packager must be an x64 Linux host`);
 	if (record.nativeRuntimeChecks?.status !== "not_run" || record.nativeRuntimeChecks?.reason !== "cross_packaged_on_linux") throw new Error(`${id} native runtime checks must be recorded as not_run`);
 	const structural = record.structuralChecks;
@@ -57,7 +59,13 @@ for (const id of BUN_TARGET_IDS) {
 	if (JSON.stringify(commands.map(({ name }) => name)) !== JSON.stringify(descriptor.requiredCommands)) throw new Error(`${id} command inventory does not match authoritative descriptor`);
 	for (const command of commands) if (command.status !== 0 || !Number.isSafeInteger(command.elapsedMs) || command.elapsedMs < 0) throw new Error(`${id} invalid command evidence: ${command.name}`);
 	assertLimit(id, "assetBytes", record.asset.bytes, SMOKE_LIMITS.assetBytes);
-	assertLimit(id, "coldVersionMs", record.timingsMs?.coldVersion, SMOKE_LIMITS.coldVersionMs);
+	// A missing trace cannot turn the Node launcher into a Bun executable. Use the actual signed subject.
+	const executable = readTargetArchive(join(dirname(manifestPath), releaseArchiveName(id)), id);
+	if (executable.length !== record.asset.bytes || createHash("sha256").update(executable).digest("hex") !== record.asset.sha256) throw new Error(`${id} archived executable identity mismatch`);
+	const cold = measureColdStart(id, commands[0], executable);
+	if (PROCESS_OWNER_ENABLED && (record.ownerLifecycle.nodeDistribution === true) !== (cold.coldExtract !== undefined)) throw new Error(`${id} owner runtime differs from archived executable`);
+	if (record.timingsMs?.coldVersion !== cold.coldVersion || record.timingsMs.coldExtract !== cold.coldExtract || record.timingsMs.coldOther !== cold.coldOther) throw new Error(`${id} cold-version timings differ from command evidence`);
+	assertColdStart(id, cold, SMOKE_LIMITS);
 	assertLimit(id, "versionMs", record.timingsMs?.version, SMOKE_LIMITS.versionMs);
 	assertLimit(id, "helpMs", record.timingsMs?.help, SMOKE_LIMITS.helpMs);
 	assertLimit(id, "listModelsMs", record.timingsMs?.listModels, SMOKE_LIMITS.listModelsMs);
