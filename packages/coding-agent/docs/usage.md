@@ -91,6 +91,10 @@ Default budget, then an explicit budget:
 
 The default budget is 600 seconds. Start and renewal accept 1–3600 seconds per lease. Sleep does not consume the budget. Renewal replaces the remaining budget without restarting the tool. The target tool's own timeout, if any, remains a separate execution limit.
 
+A task ID is a short decimal string such as `"1"`. All branches and windows using the same session file share one increasing sequence. Only the window that started a task can control it. Pi does not recycle numbers when tasks finish, so an old notification cannot refer to a later task. Resuming continues the sequence without restarting tasks. Numbers can have gaps.
+
+Forks and JSONL exports keep the highest number known to the source window, then count independently. If `/retry` replaces one of two hard-linked paths, the two files likewise count independently from then on.
+
 Pi exposes `tool_task` as soon as a task starts. Example arguments (replace `<id>` with the returned task ID):
 
 | Action | Arguments |

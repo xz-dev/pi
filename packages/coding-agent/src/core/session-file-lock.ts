@@ -3,10 +3,20 @@
 // directory, and holds no session content. A second writer gets a busy error
 // instead of waiting.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	readlinkSync,
+	realpathSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { getSessionLockPath, isBunBinary } from "../config.ts";
 import { commitLock } from "./session-lock-names.ts";
 
@@ -67,6 +77,7 @@ export class SessionFileDeletedError extends Error {
 
 export class SessionFileLock {
 	private handle: unknown;
+	private aliasLock?: SessionFileLock;
 	private constructor(handle: unknown) {
 		this.handle = handle;
 	}
@@ -79,22 +90,45 @@ export class SessionFileLock {
 		return dir;
 	}
 
+	/** Resolve an alias even before the target exists. A relative link starts in its physical directory. */
+	static target(file: string): string {
+		for (let depth = 0; depth < 40; depth++) {
+			if (existsSync(file)) return realpathSync.native(file);
+			if (!lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) return file;
+			const link = readlinkSync(file);
+			const target = isAbsolute(link) ? link : `${dirname(file)}${sep}${link}`;
+			// Resolve directory symlinks before interpreting `..`, never against the spelling of the alias.
+			file = join(realpathSync.native(dirname(target)), basename(target));
+		}
+		throw new Error(`Too many session file links: ${file}`);
+	}
+
 	private static slot(sessionFile: string): string {
 		const locks = loadBinding();
-		const parent = join(sessionFile, "..");
-		const identity = locks.fileIdentity(parent);
-		const name = commitLock(String(identity.dev), String(identity.ino), sessionFile.split("/").at(-1) ?? "");
+		const file = SessionFileLock.target(sessionFile);
+		const identity = locks.fileIdentity(dirname(file));
+		const name = commitLock(String(identity.dev), String(identity.ino), basename(file));
 		return join(SessionFileLock.runtimeDir(), "files", name);
 	}
 
 	/** Lock the commit slot for a session file. Throws SessionFileBusyError when held. */
 	static acquire(sessionFile: string): SessionFileLock {
-		const locks = loadBinding();
-		const lockFile = join(SessionFileLock.slot(sessionFile), "commit.lock");
-		mkdirSync(join(lockFile, ".."), { recursive: true });
-		const result = locks.tryLock(lockFile);
-		if (result.busy || !result.handle) throw new SessionFileBusyError(sessionFile);
-		return new SessionFileLock(result.handle);
+		const lock = SessionFileLock.take(join(SessionFileLock.slot(sessionFile), "commit.lock"), sessionFile);
+		try {
+			// Keep the path lock across replacement. Only hard links need an additional shared slot.
+			const file = statSync(sessionFile, { bigint: true, throwIfNoEntry: false });
+			if (file && file.nlink > 1n) {
+				const key = commitLock("inode", String(file.dev), String(file.ino));
+				lock.aliasLock = SessionFileLock.take(
+					join(SessionFileLock.runtimeDir(), "files", key, "commit.lock"),
+					sessionFile,
+				);
+			}
+			return lock;
+		} catch (error) {
+			lock.release();
+			throw error;
+		}
 	}
 
 	/**
@@ -120,6 +154,7 @@ export class SessionFileLock {
 
 	release(): void {
 		if (!this.handle) return;
+		this.aliasLock?.release();
 		loadBinding().unlock(this.handle);
 		this.handle = undefined;
 	}
@@ -169,10 +204,12 @@ export class SessionFileLock {
 	}
 
 	static acquireLive(sessionFile: string, bindingId: string): SessionFileLock {
-		const locks = loadBinding();
-		const lockFile = join(SessionFileLock.slot(sessionFile), "live", `${bindingId}.lock`);
-		mkdirSync(join(lockFile, ".."), { recursive: true });
-		const result = locks.tryLock(lockFile);
+		return SessionFileLock.take(join(SessionFileLock.slot(sessionFile), "live", `${bindingId}.lock`), sessionFile);
+	}
+
+	private static take(lockFile: string, sessionFile: string): SessionFileLock {
+		mkdirSync(dirname(lockFile), { recursive: true });
+		const result = loadBinding().tryLock(lockFile);
 		if (result.busy || !result.handle) throw new SessionFileBusyError(sessionFile);
 		return new SessionFileLock(result.handle);
 	}
