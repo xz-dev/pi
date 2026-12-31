@@ -96,6 +96,10 @@ Default budget, then an explicit budget:
 
 The default budget is 600 seconds. `long_turn` accepts 1–3600 seconds at startup. You can renew any managed task for 1–21600 seconds (up to 6 hours) at a time. A call that moves to the background on its own gets the same 600-second budget from the moment it detaches; foreground waiting is not debited. Sleep does not consume the budget. Renewal replaces the remaining budget without restarting the tool. The target tool's own timeout, if any, remains a separate execution limit.
 
+A task ID is a short decimal string such as `"1"`. All branches and windows using the same session file share one increasing sequence. Only the window that started a task can control it. Pi does not recycle numbers when tasks finish, so an old notification cannot refer to a later task. Resuming continues the sequence without restarting tasks. Numbers can have gaps.
+
+Forks and JSONL exports keep the highest number known to the source window, then count independently. If `/retry` replaces one of two hard-linked paths, the two files likewise count independently from then on.
+
 Pi exposes `tool_task` as soon as a task starts. Example arguments (replace `<id>` with the returned task ID):
 
 | Action | Arguments |
