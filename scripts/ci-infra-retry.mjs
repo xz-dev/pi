@@ -68,6 +68,8 @@ const NETWORK = [
 // A failure that originates in the code under test. Any of these in the failing step means "do not retry".
 const REAL_FAILURE = [
 	// A recovered download can still be in the log tail when release smoke or aggregation rejects a timing.
+	/^\s*(?:##\[error\])?Error: [\w-]+ cold-version \d+ms: extraction /m,
+	/^\s*(?:##\[error\])?Error: (?:[\w-]+ (?:invalid )?cold-version timings?\b|cold-version (?:truncated|malformed) launcher timing\b)/m,
 	/^\s*(?:##\[error\])?Error: [\w-]+ \d+ms exceeds \d+ms\b/m,
 	/^\s*(?:##\[error\])?Error: [\w-]+ \w+Ms \d+ exceeds authoritative limit \d+\b/m,
 	/\bAssertionError\b|\bAssertion failed\b|Expectation failed|expect\(.*\)\.to/i,

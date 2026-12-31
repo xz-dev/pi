@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { coldTrace, nodeFixture } from "./fixtures/cold-start.mjs";
 import { passedOwnerRows } from "./fixtures/owner-lifecycle.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -7,6 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { bunTarget, PROCESS_OWNER_ENABLED, smokeLimits } from "./lib/bun-targets.mjs";
+import { measureColdStart } from "./lib/cold-start.mjs";
 import { runConcurrentSessionSmoke } from "./lib/concurrent-session-smoke.mjs";
 import { operatingSystemArchitecture } from "./lib/runtime-architecture.mjs";
 import { assertOwnerLifecycle, smokeOwnerLifecycle } from "./smoke-owner-lifecycle.mjs";
@@ -67,6 +69,48 @@ test("command kill timeout is a hang guard separate from the measured performanc
 	assert.doesNotMatch(smokeScript, /timeout: options\.timeout \?\? options\.maxMs/);
 	assert.match(smokeScript, /if \(options\.maxMs && elapsedMs > options\.maxMs\) throw/);
 	assert.match(smokeScript, /failed after \$\{elapsedMs\}ms/);
+	assert.match(smokeScript, /timeout: target\.os === "windows" \? SMOKE_LIMITS\.coldExtractMs \+ 60_000 : undefined/);
+});
+
+test("extraction counts overlapping intervals once and charges gaps and handoff to other startup", () => {
+	const measure = (trace) => measureColdStart(target, { elapsedMs: 20, launcherTiming: trace }, nodeFixture());
+	const trace = coldTrace(8);
+	assert.deepEqual(measure(trace), { coldVersion: 20, coldExtract: 8, coldOther: 12 });
+	trace[6] = trace[6].replace("=7.0ms", "=5.5ms");
+	assert.deepEqual(measure(trace), { coldVersion: 20, coldExtract: 7.5, coldOther: 12.5 });
+	trace[4] = trace[4].replace("=2.0ms (t=4.0ms)", "=9.0ms (t=11.0ms)");
+	trace.splice(3, 4, trace[5], trace[6], trace[3], trace[4]);
+	assert.deepEqual(measure(trace), { coldVersion: 20, coldExtract: 9, coldOther: 11 });
+});
+
+test("cold Node smoke requires uncached launcher evidence and preserves both phases in diagnostics", (t) => {
+	const root = mkdtempSync(join(tmpdir(), "pi-cold-timing-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const exe = join(root, `pi-${target}`);
+	const recordPath = join(root, "smoke.json");
+	const trace = coldTrace(5);
+	for (const [lines, expected] of [[[], /expected nine/], [trace.slice(1), /expected nine/], [trace, /bytecode failed/]]) {
+		// Stop at bytecode: only the first invocation can supply timing evidence.
+		writeFileSync(exe, nodeFixture(`#!/bin/sh
+[ "$PI_LAUNCHER_TIMING" = 1 ] || exit 19
+[ "$XDG_DATA_HOME" = "$HOME/.local/share" ] || exit 20
+"${process.execPath}" -e 'console.log("1.2.3")'
+printf '%s\\r\\n' '${lines.join("' '")}' >&2
+exit 0\n`), { mode: 0o755 });
+		const result = spawnSync(process.execPath, [join(import.meta.dirname, "smoke-binary-release.mjs"), exe, target, "1.2.3", recordPath], {
+			encoding: "utf8", env: { ...process.env, XDG_DATA_HOME: join(root, "existing"), PI_LAUNCHER_TIMING: "0" },
+		});
+		assert.notEqual(result.status, 0);
+		assert.match(result.stderr, expected);
+		assert.ok(!existsSync(recordPath));
+		const diagnostics = JSON.parse(readFileSync(`${recordPath}.diagnostics`, "utf8"));
+		assert.match(diagnostics.error, expected);
+		if (lines === trace) {
+			const cold = diagnostics.commands[0];
+			assert.deepEqual(cold.launcherTiming, lines);
+			assert.deepEqual(diagnostics.timingsMs, { coldVersion: cold.elapsedMs, coldExtract: 5, coldOther: cold.elapsedMs - 5 });
+		}
+	}
 });
 
 test("Windows binary smoke isolates LOCALAPPDATA under the isolated profile", () => {

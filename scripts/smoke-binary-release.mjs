@@ -5,6 +5,7 @@ import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, re
 import { cpus, platform, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { bunTarget, EMULATED_SMOKE_SLOWDOWN, PROCESS_OWNER_ENABLED, smokeLimits } from "./lib/bun-targets.mjs";
+import { assertColdStart, measureColdStart } from "./lib/cold-start.mjs";
 import { runConcurrentSessionSmoke } from "./lib/concurrent-session-smoke.mjs";
 import { cpuFeatures } from "./lib/cpu-features.mjs";
 import { collectMacosCrashReports } from "./lib/macos-crash-reports.mjs";
@@ -26,6 +27,7 @@ const tuiEvidencePath = join(work, "tui-diagnostics.json");
 const ownerEvidencePath = join(work, "owner-lifecycle.json");
 let ownerLifecycle = null;
 let concurrentSession = null;
+let coldTimings;
 // Filled in once the staged executable exists so the outer catch can record the
 // exact launch context even for failures after staging.
 let stagedExecutable = null;
@@ -62,6 +64,7 @@ function writeFailureDiagnostics(error, context) {
 			},
 			bunRevision: spawnSync("bun", ["--revision"], { encoding: "utf8" }).stdout?.trim() ?? null,
 			commands,
+			timingsMs: coldTimings,
 			ownerLifecycle: ownerLifecycle ?? (existsSync(ownerEvidencePath) ? JSON.parse(readFileSync(ownerEvidencePath, "utf8")) : null),
 			...(concurrentSession ? { concurrentSession } : {}),
 			...extra,
@@ -94,13 +97,21 @@ function run(name, command, args, options = {}) {
 	// instead of dying at the budget with SIGTERM.
 	const result = spawnSync(command, args, { encoding: "utf8", timeout: (options.timeout ?? 60_000) * hangGuardScale, cwd: options.cwd, env: options.env });
 	const elapsedMs = Math.round(performance.now() - started);
-	commands.push({ name, command: [command, ...args].join(" "), status: result.status, elapsedMs });
-	const timingLines = options.captureTiming
-		? (result.stderr ?? "").split(/\r?\n/).filter((line) => line.startsWith("pi-launcher-timing:"))
-		: [];
-	if (timingLines.length > 0) console.error(timingLines.join("\n"));
+	const evidence = { name, command: [command, ...args].join(" "), status: result.status, elapsedMs };
+	commands.push(evidence);
+	if (options.captureTiming) {
+		const lines = (result.stderr ?? "").split(/\r?\n/);
+		const tail = lines.pop();
+		if (tail.startsWith("pi-launcher-timing:")) throw new Error(`${name} truncated launcher timing`);
+		const timing = lines.filter((line) => line.startsWith("pi-launcher-timing:"));
+		if (timing.length) {
+			if (timing.length > 9 || timing.some((line) => line.length > 160 || !/^pi-launcher-timing: [a-z0-9_=. ()]+$/.test(line))) throw new Error(`${name} malformed launcher timing`);
+			evidence.launcherTiming = timing;
+			console.error(timing.join("\n"));
+		}
+	}
 	if (result.status !== 0) throw new Error(`${name} failed after ${elapsedMs}ms (${result.status ?? result.signal ?? result.error?.message ?? "unknown"}): ${result.stdout ?? ""}${result.stderr ?? ""}`);
-	if (options.maxMs && elapsedMs > options.maxMs) throw new Error(`${name} ${elapsedMs}ms exceeds ${options.maxMs}ms${timingLines.length > 0 ? `\n${timingLines.join("\n")}` : ""}`);
+	if (options.maxMs && elapsedMs > options.maxMs) throw new Error(`${name} ${elapsedMs}ms exceeds ${options.maxMs}ms`);
 	return { stdout: result.stdout ?? "", stderr: result.stderr ?? "", elapsedMs };
 }
 try {
@@ -122,6 +133,8 @@ try {
 	// so isolate it under the same profile; otherwise extraction lands in the runner's real profile
 	// and the resource-materialization check below looks in an empty isolated tree.
 	...(target.os === "windows" ? { LOCALAPPDATA: join(work, "home", "AppData", "Local"), APPDATA: join(work, "home", "AppData", "Roaming") } : {}),
+	// Unix launchers prefer XDG_DATA_HOME to HOME. Never use an existing runner cache.
+	XDG_DATA_HOME: join(work, "home", ".local", "share"),
 	TMPDIR: isolatedTmp, TEMP: isolatedTmp, TMP: isolatedTmp, TERM: "xterm-256color", PI_XZ_TUI_TIMEOUT_MS: String(SMOKE_LIMITS.interactiveMs) };
 	mkdirSync(env.PI_CODING_AGENT_DIR, { recursive: true });
 	// Start as a returning user: the first-run Radius splash owns every key, so it would swallow the ctrl-v paste
@@ -129,8 +142,16 @@ try {
 	writeFileSync(join(env.PI_CODING_AGENT_DIR, "settings.json"), JSON.stringify({ radiusIntroShown: true }));
 	mkdirSync(join(work, "home"), { recursive: true });
 	const tuiEnv = { ...env, PI_XZ_TUI_PASTE_PROBE: "1", PI_XZ_TUI_DIAGNOSTICS: tuiEvidencePath, ...(target.os === "windows" ? { PI_STARTUP_BENCHMARK: "1" } : {}) };
-	const coldVersion = run("cold-version", executable, ["--version"], { env: { ...env, PI_LAUNCHER_TIMING: "1" }, maxMs: SMOKE_LIMITS.coldVersionMs, captureTiming: true });
+	const coldVersion = run("cold-version", executable, ["--version"], {
+		env: { ...env, PI_LAUNCHER_TIMING: "1" }, captureTiming: true,
+		// Leave the default hang guard for every other command and for TCG (already scaled).
+		timeout: target.os === "windows" ? SMOKE_LIMITS.coldExtractMs + 60_000 : undefined,
+	});
 	if (coldVersion.stdout.trim() !== expectedVersion) throw new Error(`cold version mismatch: ${coldVersion.stdout.trim()}`);
+	// Inspect the staged bytes only after the cold launch, never as a warm-up.
+	coldTimings = measureColdStart(targetId, commands[0], readFileSync(executable));
+	assertColdStart(targetId, coldTimings, SMOKE_LIMITS);
+	const nodeDistribution = coldTimings.coldExtract !== undefined;
 	const bytecode = run("bytecode", executable, ["--version"], {
 		env: { ...env, NODE_OPTIONS: "--require /nonexistent/pi-isolation-probe.cjs", BUN_JSC_verboseDiskCache: "1" },
 		maxMs: SMOKE_LIMITS.versionMs,
@@ -142,7 +163,6 @@ try {
 	if (!help.stdout.includes("Usage") && !help.stdout.includes("pi")) throw new Error("help output was not recognized");
 	const listModels = run("list-models", executable, ["--list-models"], { env, maxMs: SMOKE_LIMITS.listModelsMs });
 	if (!listModels.stdout.trim()) throw new Error("list-models produced no output");
-	const nodeDistribution = readFileSync(executable).subarray(-104, -96).toString("latin1") === "PINODE01";
 	const nodeCacheRoot = join(env.PI_CODING_AGENT_DIR, "cache", "node");
 	const hasV8CompileCache =
 		existsSync(nodeCacheRoot) &&
@@ -290,7 +310,7 @@ try {
 		runner: { name: process.env.RUNNER_NAME ?? "local", os: process.env.RUNNER_OS ?? platform(), arch: process.env.RUNNER_ARCH ?? osArchitecture, osArchitecture, imageOs: process.env.ImageOS ?? null, imageVersion: process.env.ImageVersion ?? null, cpuModel: cpus()[0]?.model ?? "unknown", cpuFeatures: cpuFeatures(), libc: target.libc ?? null },
 		executor: { kind: process.env.PI_XZ_EXECUTOR ?? "native", containerDigest: process.env.PI_XZ_CONTAINER_DIGEST ?? null, libraries: muslLibraries, emulated: target.emulated, ...(process.env.PI_XZ_UNPINNED_RUST ? { unpinnedRust: process.env.PI_XZ_UNPINNED_RUST } : {}) },
 		commands, tui, clipboard, ownerLifecycle,
-		timingsMs: { coldVersion: coldVersion.elapsedMs, version: version.elapsedMs, help: help.elapsedMs, listModels: listModels.elapsedMs, interactive: commands.filter(({ name }) => name.startsWith("tui-")).reduce((sum, entry) => sum + entry.elapsedMs, 0) },
+		timingsMs: { ...coldTimings, version: version.elapsedMs, help: help.elapsedMs, listModels: listModels.elapsedMs, interactive: commands.filter(({ name }) => name.startsWith("tui-")).reduce((sum, entry) => sum + entry.elapsedMs, 0) },
 		limits: SMOKE_LIMITS,
 	};
 	if (osArchitecture !== target.arch) throw new Error(`operating-system architecture ${osArchitecture} does not match ${target.arch}`);

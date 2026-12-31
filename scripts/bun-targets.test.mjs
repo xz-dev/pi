@@ -104,7 +104,14 @@ test("release compiler settings and smoke descriptors cover every target", () =>
 	}
 	assert.equal(SMOKE_LIMITS.coldVersionMs, 5000);
 	for (const { id, emulated } of BUN_TARGETS) {
-		if (!emulated) assert.equal(smokeLimits(id).coldVersionMs, id.startsWith("windows-") ? 35000 : 5000, id);
+		const limits = smokeLimits(id);
+		if (!emulated) {
+			const windows = id.startsWith("windows-");
+			assert.equal(limits.coldVersionMs, windows ? 35000 : 5000, id);
+			assert.equal(limits.coldExtractMs, windows ? 300000 : 5000, id);
+			assert.equal(limits.coldExtractWarnMs, windows ? 35000 : undefined, id);
+			assert.equal(limits.versionMs, 2500, id);
+		}
 	}
 	assert.equal(SMOKE_LIMITS.versionMs, 2500);
 	assert.ok(BUN_TARGETS.every(({ requiredCommands }) => requiredCommands.includes("bytecode") && requiredCommands.includes("cold-version") && requiredCommands.includes("version") && requiredCommands.includes("codemode")));
@@ -129,6 +136,9 @@ test("only FreeBSD arm64 is emulated, and only its timing budgets scale", () => 
 	assert.equal(smokeLimits("freebsd-x64"), SMOKE_LIMITS);
 	const scaled = smokeLimits("freebsd-arm64");
 	assert.equal(scaled.coldVersionMs, 120000);
+	assert.equal(scaled.coldExtractMs, 120000);
+	assert.equal(scaled.versionMs, 37500);
+	assert.equal(scaled.coldExtractWarnMs, undefined);
 	assert.equal(scaled.interactiveMs, 180000);
 	assert.equal(scaled.clipboardMs, SMOKE_LIMITS.clipboardMs * EMULATED_SMOKE_SLOWDOWN);
 	assert.equal(scaled.assetBytes, SMOKE_LIMITS.assetBytes);
