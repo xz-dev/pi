@@ -1,3 +1,4 @@
+import { isProxy } from "node:util/types";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
 	type AssistantMessage,
@@ -810,6 +811,31 @@ export function loadEntriesFromFile(filePath: string): FileEntry[] {
 	if (!existsSync(resolvedFilePath)) return [];
 
 	return readSessionFile(resolvedFilePath).entries;
+}
+
+// The JSONL reader owns its containers. Give a fork the same isolation without copying
+// large immutable strings as structuredClone would. Exotic live extension data needs disk replay.
+const diskReplay = Symbol("diskReplay");
+
+function copyForkData(value: unknown, depth = 0): unknown {
+	if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+	if (typeof value === "number") return Number.isFinite(value) ? value : null;
+	if (typeof value !== "object" || depth > 128 || isProxy(value)) return diskReplay;
+	const array = Array.isArray(value);
+	const proto = Object.getPrototypeOf(value);
+	if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null) return diskReplay;
+	const result: object = array ? [] : {};
+	const keys = Object.keys(value);
+	if (array && keys.length !== value.length) return diskReplay;
+	for (const key of keys) {
+		const descriptor = Object.getOwnPropertyDescriptor(value, key);
+		if (key === "__proto__" || !descriptor || !Object.hasOwn(descriptor, "value")) return diskReplay;
+		if (!array && descriptor.value === undefined) continue;
+		const child = copyForkData(descriptor.value, depth + 1);
+		if (child === diskReplay) return diskReplay;
+		(result as Record<string, unknown>)[key] = child;
+	}
+	return result;
 }
 
 interface SessionFileSnapshot {
@@ -2944,6 +2970,26 @@ export class SessionManager {
 	 */
 	static create(cwd: string, sessionDir?: string, options?: NewSessionOptions): SessionManager {
 		return new SessionManager(cwd, sessionDir, undefined, true, options);
+	}
+
+	/** Open an independent branch source. Reuse strings only while our persisted snapshot is current. */
+	openForkSource(sessionDir?: string, cwd = this.cwd): SessionManager {
+		const file = this.sessionFile;
+		if (!file || !existsSync(file)) throw new Error("A fork requires a saved session");
+		if (this.flushed && !this.migrationPending && this.watermarkFd !== undefined) {
+			const { identity, size, replaced } = this._fileGeneration(file);
+			if (!replaced && size === this.consumedBytes) {
+				const entries = copyForkData(this.fileEntries);
+				if (entries !== diskReplay) {
+					// The copy retains the plain record shapes of fileEntries.
+					return new SessionManager(cwd, sessionDir, file, true, undefined, {
+						kind: "file",
+						snapshot: { identity, size, entries: entries as FileEntry[] },
+					});
+				}
+			}
+		}
+		return SessionManager.open(file, sessionDir, cwd);
 	}
 
 	/**
