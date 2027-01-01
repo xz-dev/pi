@@ -361,7 +361,7 @@ export class AgentSessionRuntime {
 				throw new Error("This session has not been saved yet. Send a message before cloning or forking it.");
 			}
 			// Keep the cwd the session runs in; it differs from the header's after "continue in current cwd".
-			const sessionManager = SessionManager.open(currentSessionFile, sessionDir, this.cwd);
+			const sessionManager = this.session.sessionManager.openForkSource(sessionDir, this.cwd);
 			const forkedSessionPath = sessionManager.createBranchedSession(targetLeafId);
 			if (!forkedSessionPath) {
 				throw new Error("Failed to create forked session");
