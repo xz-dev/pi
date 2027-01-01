@@ -1,7 +1,7 @@
 // Task 4.2 (openspec/changes/support-concurrent-session-branches, C1b/C1c/C1d/C3a, D2/D3):
 // a second window attaches at the persisted question, not at in-flight output.
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -48,6 +48,56 @@ describe("fork point", () => {
 		a.appendRunState("started", undefined, boundary, { baseId: boundary });
 		const b = SessionManager.open(a.getSessionFile()!, tempDir);
 		expect(b.forkPoint()).toBe(boundary);
+	});
+
+	it("isolates edits and nested tool data in simultaneous branch sources", () => {
+		tempDir = mkdtempSync(join(tmpdir(), "fork-point-"));
+		const parent = SessionManager.create(tempDir, tempDir);
+		const question = parent.appendMessage(userMsg("original"));
+		const edit = parent.appendContextEdit(question, { content: [{ type: "text", text: "edited" }] });
+		const anchor = parent.appendCustomEntry("bulk", { values: ["shared text"] });
+		const original = readFileSync(parent.getSessionFile()!);
+		const a = parent.openForkSource(tempDir);
+		const b = parent.openForkSource(tempDir);
+		try {
+			a.createBranchedSession(anchor);
+			b.createBranchedSession(edit);
+			const data = a.getEntry(anchor);
+			if (data?.type !== "custom") throw new Error("missing custom entry");
+			(data.data as { values: string[] }).values.push("private");
+			const changed = a.getEntry(edit);
+			if (changed?.type !== "context_edit" || !changed.replacement) throw new Error("missing edit");
+			changed.replacement.content = [];
+			expect(parent.getEntry(anchor)).toMatchObject({ data: { values: ["shared text"] } });
+			expect(b.getEntry(anchor)).toBeUndefined();
+			for (const manager of [parent, b]) {
+				expect(manager.getEntry(edit)).toMatchObject({ replacement: { content: [{ text: "edited" }] } });
+			}
+			a.appendMessage(userMsg("child only"));
+			expect(readFileSync(parent.getSessionFile()!)).toEqual(original);
+			expect(a.getHeader()?.parentSession).toBe(parent.getSessionFile());
+		} finally {
+			a.close();
+			b.close();
+			parent.close();
+		}
+	});
+
+	it("uses the disk snapshot when another window has appended", () => {
+		tempDir = mkdtempSync(join(tmpdir(), "fork-point-"));
+		const parent = SessionManager.create(tempDir, tempDir);
+		parent.appendMessage(userMsg("first"));
+		const peer = SessionManager.open(parent.getSessionFile()!, tempDir);
+		const id = peer.appendMessage(userMsg("other window"));
+		const child = parent.openForkSource(tempDir);
+		try {
+			expect(child.getEntry(id)).toBeDefined();
+			expect(child.createBranchedSession(id)).toBeDefined();
+		} finally {
+			child.close();
+			peer.close();
+			parent.close();
+		}
 	});
 
 	it("uses the dialogue end when the session is idle", () => {
