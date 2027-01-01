@@ -20,7 +20,7 @@ const toolTaskSchema = Type.Object({
 		Type.Literal("cancel"),
 		Type.Literal("renew"),
 	]),
-	id: Type.Optional(Type.String()),
+	id: Type.Optional(Type.String({ description: "Managed task ID as a string, not a process ID or tool call ID." })),
 	status: Type.Optional(Type.Literal("running")),
 	timeoutSeconds: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: 1800 })),
 	running_time_sec: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_RENEWAL_SECONDS })),
@@ -43,7 +43,7 @@ function requireTimeoutSeconds(input: ToolTaskInput): number {
 }
 
 export function formatManagedTask(task: ManagedExecutionInfo): string {
-	return `${task.id} ${task.kind} ${task.status} ${task.toolName} (tool call ${task.toolCallId})`;
+	return `Task ID: "${task.id}" | ${task.kind} ${task.status} ${task.toolName} (Tool Call ID: ${task.toolCallId})`;
 }
 
 export function createToolTaskTool(managedExecutions: {
@@ -77,7 +77,7 @@ export function createToolTaskTool(managedExecutions: {
 				}
 				case "info": {
 					const task = managedExecutions.info(requireId(input));
-					if (!task) throw new Error(`Unknown managed tool execution: ${input.id}`);
+					if (!task) throw new Error(`Task ID: ${JSON.stringify(input.id)}\nUnknown managed tool execution.`);
 					const lines = [formatManagedTask(task), `Started: ${new Date(task.startedAt).toISOString()}`];
 					if (task.completedAt !== undefined) lines.push(`Finished: ${new Date(task.completedAt).toISOString()}`);
 					if (task.cancelReason) lines.push(`Cancellation reason: ${task.cancelReason}`);
@@ -99,7 +99,12 @@ export function createToolTaskTool(managedExecutions: {
 					}
 					const task = managedExecutions.renew(id, input.running_time_sec);
 					return {
-						content: [{ type: "text", text: `Renewed task ${id} for ${input.running_time_sec} seconds.` }],
+						content: [
+							{
+								type: "text",
+								text: `Task ID: "${id}"\nRuntime budget renewed for ${input.running_time_sec} seconds.`,
+							},
+						],
 						details: { task },
 					};
 				}
@@ -115,22 +120,22 @@ export function createToolTaskTool(managedExecutions: {
 					let text: string;
 					switch (cancellation.disposition) {
 						case "requested":
-							text = `Cancellation requested for managed tool execution ${id}.`;
+							text = `Cancellation requested.`;
 							break;
 						case "already_requested":
-							text = `Cancellation was already requested for managed tool execution ${id}.`;
+							text = `Cancellation was already requested.`;
 							break;
 						case "already_terminal":
-							text = `Managed tool execution ${id} is already ${cancellation.status}; no cancellation request was sent.`;
+							text = `This task is already ${cancellation.status}; no cancellation request was sent.`;
 							break;
 					}
 					if (cancellation.cleanup) {
 						text = cancellation.cleanup.unconfirmed
-							? `Process-tree cleanup unconfirmed for managed tool execution ${id}.`
-							: `Process-tree cleanup confirmed (${cancellation.cleanup.scope}) for managed tool execution ${id}.`;
+							? `Process-tree cleanup unconfirmed.`
+							: `Process-tree cleanup confirmed (${cancellation.cleanup.scope}).`;
 					}
 					return {
-						content: [{ type: "text", text }],
+						content: [{ type: "text", text: `Task ID: "${id}"\n${text}` }],
 						details: { id, ...cancellation, cancellationRequested },
 					};
 				}
