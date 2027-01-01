@@ -1,3 +1,4 @@
+import { isProxy } from "node:util/types";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
 	type AssistantMessage,
@@ -812,12 +813,33 @@ export function loadEntriesFromFile(filePath: string): FileEntry[] {
 	return readSessionFile(resolvedFilePath).entries;
 }
 
-// Only called on JSON parsed from disk, never on a caller's live objects. Unlike
-// structuredClone this copies mutable containers without duplicating strings.
-function copyForkData(value: unknown): unknown {
-	if (value === null || typeof value !== "object") return value;
-	if (Array.isArray(value)) return value.map(copyForkData);
-	return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, copyForkData(item)]));
+// Copy mutable containers but share immutable strings. Live extension records may
+// have custom serialization; use the actual written JSON for those records only.
+const useWrittenRow = Symbol("useWrittenRow");
+function copyForkData(value: unknown, depth = 0): unknown {
+	if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+	if (typeof value === "number") return Number.isFinite(value) ? value : null;
+	if (typeof value !== "object" || depth > 128 || isProxy(value) || "toJSON" in value) return useWrittenRow;
+	const array = Array.isArray(value);
+	const proto = Object.getPrototypeOf(value);
+	if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null) return useWrittenRow;
+	const result: object = array ? [] : {};
+	const keys = Object.keys(value);
+	if (array && keys.length !== value.length) return useWrittenRow;
+	for (const [index, key] of keys.entries()) {
+		if (array && key !== String(index)) return useWrittenRow;
+		const descriptor = Object.getOwnPropertyDescriptor(value, key);
+		if (key === "__proto__" || !descriptor || !Object.hasOwn(descriptor, "value")) return useWrittenRow;
+		if (!array && descriptor.value === undefined) continue;
+		const child = copyForkData(descriptor.value, depth + 1);
+		if (child === useWrittenRow) return useWrittenRow;
+		(result as Record<string, unknown>)[key] = child;
+	}
+	return result;
+}
+
+function committedRow(copy: unknown, row: string): FileEntry {
+	return (copy === useWrittenRow ? JSON.parse(row) : copy) as FileEntry;
 }
 
 interface SessionFileSnapshot {
@@ -1333,12 +1355,8 @@ export class SessionManager {
 
 			if (!preloaded) {
 				// Keep the committed snapshot private. Live extension data may later be mutated.
-				try {
-					this.forkSnapshot = { ...snapshot, entries: copyForkData(entries) as FileEntry[] };
-				} catch (error) {
-					// JSON.parse can accept records deeper than the JavaScript call stack.
-					if (!(error instanceof RangeError)) throw error;
-				}
+				const copy = copyForkData(entries);
+				if (copy !== useWrittenRow) this.forkSnapshot = { ...snapshot, entries: copy as FileEntry[] };
 			}
 			this._loadSavedEntries(entries);
 			// A concurrent replacement must take the locked reload path, not merge into this index as a tail.
@@ -1897,11 +1915,15 @@ export class SessionManager {
 				return true;
 			}
 			mkdirSync(dirname(this.sessionFile), { recursive: true });
+			const saved: FileEntry[] = [];
 			try {
 				const fd = openSync(this.sessionFile, "wx");
 				try {
 					for (const e of this.fileEntries) {
-						writeFileSync(fd, `${JSON.stringify(e)}\n`);
+						const copy = copyForkData(e);
+						const row = `${JSON.stringify(e)}\n`;
+						writeFileSync(fd, row);
+						saved.push(committedRow(copy, row));
 					}
 				} finally {
 					closeSync(fd);
@@ -1913,6 +1935,14 @@ export class SessionManager {
 			}
 			this.flushed = true;
 			this._noteWatermark();
+			if (this.watermarkFd !== undefined && this.consumedIdentity) {
+				this.forkSnapshot = {
+					entries: saved,
+					identity: this.consumedIdentity,
+					size: this.consumedBytes,
+					changed: fstatSync(this.watermarkFd, { bigint: true }).ctimeNs,
+				};
+			}
 		} else {
 			if (!existsSync(this.sessionFile)) throw new SessionFileDeletedError(this.sessionFile);
 			this._refreshNewEntries(entry);
@@ -1930,8 +1960,10 @@ export class SessionManager {
 	private _appendToFile(file: string, entry: SessionEntry, reservationLock?: SessionFileLock): void {
 		const fd = openSync(file, "a");
 		try {
-			const row = `${JSON.stringify(entry)}\n`;
 			const snapshot = this.forkSnapshot;
+			// Inspect before JSON.stringify: a custom toJSON may mutate its receiver.
+			const copy = snapshot && copyForkData(entry);
+			const row = `${JSON.stringify(entry)}\n`;
 			const before = snapshot && fstatSync(fd, { bigint: true });
 			writeFileSync(fd, row);
 			if (snapshot && before) {
@@ -1941,7 +1973,7 @@ export class SessionManager {
 					Number(before.size) === snapshot.size &&
 					Number(after.size) === snapshot.size + Buffer.byteLength(row)
 				) {
-					snapshot.entries.push(JSON.parse(row) as FileEntry);
+					snapshot.entries.push(committedRow(copy, row));
 					snapshot.size = Number(after.size);
 					snapshot.changed = after.ctimeNs;
 				} else this.forkSnapshot = undefined;
@@ -2997,10 +3029,11 @@ export class SessionManager {
 				fstatSync(this.watermarkFd, { bigint: true }).ctimeNs === saved.changed
 			) {
 				// No reference to the private snapshot escapes into the child.
-				const entries = copyForkData(saved.entries) as FileEntry[];
+				const entries = copyForkData(saved.entries);
+				if (entries === useWrittenRow) return SessionManager.open(file, sessionDir, cwd);
 				return new SessionManager(cwd, sessionDir, file, true, undefined, {
 					kind: "file",
-					snapshot: { ...saved, entries },
+					snapshot: { ...saved, entries: entries as FileEntry[] },
 				});
 			}
 		}
