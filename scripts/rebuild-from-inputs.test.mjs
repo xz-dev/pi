@@ -224,7 +224,7 @@ test("complete marker and workflow declare the same common-first patch vector", 
 		assert.deepEqual(applied, ["ci", ...order, "openspec"]);
 		assert.equal(applied.filter(name => name === "session-shutdown-contract").length, 1);
 		assert.equal((marker.match(/^origin\/patch\/session-shutdown-contract /gm) ?? []).length, 1);
-		assert.equal(order.length, 83);
+		assert.equal(order.length, 84);
 		assert.equal(order[order.indexOf("cold-start-retry") + 1], "retry-startup-model");
 		assert.equal(order[order.indexOf("retry-startup-model") + 1], "compaction-boundary-insert");
 		assert.equal(order[order.indexOf("slow-hook-tui-only") + 1], "context-clone");
@@ -1301,7 +1301,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(sync.includes("refs/heads/patch/env-native-test-fixtures:refs/remotes/origin/patch/env-native-test-fixtures"));
 	assert.ok(sync.includes("            env-native-test-fixtures \\\n"));
 	const order = readFileSync(SCRIPT, "utf8").match(/^PATCH_ORDER=\(\n([\s\S]*?)^\)/m)[1].trim().split(/\s+/);
-	assert.equal(order.length, 83);
+	assert.equal(order.length, 84);
 	assert.ok(sync.includes("refs/heads/patch/session-model-overrides:refs/remotes/origin/patch/session-model-overrides"));
 	assert.ok(sync.includes("refs/heads/patch/forever-retry:refs/remotes/origin/patch/forever-retry"));
 	assert.ok(sync.includes("refs/heads/patch/request-switch-notices:refs/remotes/origin/patch/request-switch-notices"));
@@ -1328,7 +1328,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 		assert.ok(!sync.includes(`test/${file}`));
 	}
 	const downstreamChanges = readFileSync(join(ROOT, "docs/downstream-changes.md"), "utf8");
-	assert.equal(order.at(-1), "align-minimatch-pin");
+	assert.equal(order.at(-1), "xai-grok5-sse-request");
 	assert.equal(order[order.indexOf("request-compression") + 1], "shared-transport");
 	assert.equal(order[order.indexOf("shared-transport") + 1], "llama-compression-probe");
 	assert.ok(sync.includes("refs/heads/patch/shared-transport:refs/remotes/origin/patch/shared-transport"));
@@ -1362,7 +1362,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 	assert.ok(!sync.includes("refs/heads/patch/mimo-thinking-toggle-test"));
 	assert.ok(!order.includes("env-windows-http-cancel"));
 	assert.ok(!sync.includes("env-windows-http-cancel"));
-	assert.deepEqual(order.slice(-26), [
+	assert.deepEqual(order.slice(-27), [
 		"sigstore-pins",
 		"roam-terminal-archive",
 		"roam-vault-archive-boundary",
@@ -1389,6 +1389,7 @@ test("native workflow gate binds daemon metadata to build targets and keeps Darw
 		"align-ws-pin",
 		"shared-transport-subpaths",
 		"align-minimatch-pin",
+		"xai-grok5-sse-request",
 	]);
 	for (const name of ["retry-startup-model", "procward-vendor", "env-process-output-drain", "env-http-timeout-range", "chord-sync-test-timeout", "env-windows-rename-retry", "ai-gc-weakref-settle", "collapse-expanded-input", "prompt-invocation-cards", "plugin-dependency-updates", "long-turn-runner", "tui-prompt-feedback", "bun-native-sdk-import", "llama-compression-probe", "radius-intro-quit", "p4-mac-xcode-26", "extension-node-toolchain", "node-extension-runtime", "concurrent-session-branches", "tui-native-o3", "explicit-background-tool-mode", "align-ws-pin", "shared-transport-subpaths"]) {
 		assert.ok(sync.includes(`refs/heads/patch/${name}:refs/remotes/origin/patch/${name}`));
