@@ -138,7 +138,7 @@ function validateLeaseSeconds(seconds: number, maximum: number): void {
 }
 
 function renewalRequired(id: string): Error {
-	return new Error(`Managed tool execution ${id} requires immediate renewal or cancellation.`);
+	return new Error(`Task ID: "${id}"\nThis task requires immediate renewal or cancellation.`);
 }
 
 export class ManagedExecutionRegistry {
@@ -235,7 +235,7 @@ export class ManagedExecutionRegistry {
 		validateLeaseSeconds(seconds, MAX_RENEWAL_SECONDS);
 		const record = this.require(id);
 		if (record.status !== "running" && record.status !== "awaiting_renewal") {
-			throw new Error(`Managed tool execution ${id} is not a renewable task`);
+			throw new Error(`Task ID: "${id}"\nThis task is not a renewable task`);
 		}
 		this.disarmLease(record);
 		record.status = "running";
@@ -368,7 +368,7 @@ export class ManagedExecutionRegistry {
 		record.renewalWaiters ??= new Set();
 		record.renewalWaiters.add(requireRenewal);
 		const timeout = setTimeout(
-			() => reject(new Error(`Managed tool execution ${id} did not complete within ${timeoutSeconds} seconds`)),
+			() => reject(new Error(`Task ID: "${id}"\nThis task did not complete within ${timeoutSeconds} seconds`)),
 			timeoutSeconds * 1000,
 		);
 		try {
@@ -463,7 +463,7 @@ export class ManagedExecutionRegistry {
 
 	private require(id: string): ManagedExecutionRecord {
 		const record = this.records.get(id);
-		if (!record) throw new Error(`Unknown managed tool execution: ${id}`);
+		if (!record) throw new Error(`Task ID: ${JSON.stringify(id)}\nUnknown managed tool execution.`);
 		return record;
 	}
 
