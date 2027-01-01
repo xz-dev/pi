@@ -47,6 +47,15 @@ if [ -z "$node_bin" ]; then
 	echo "pi: Node.js was not found on PATH. This system-node variant of pi does not bundle Node.js; install Node.js (^22.22.2 || ^24.15.0 || >=26.0.0) and make sure 'node' is on PATH." >&2
 	exit 127
 fi
+if [ -z "\${NODE_OPTIONS:-}" ]; then
+	budget=$("$node_bin" "$dir/pi-heap.cjs" 2>/dev/null) || budget=
+	case $budget in
+		[1-9][0-9][0-9][0-9])
+			if [ "$budget" -gt 4096 ] && [ "$budget" -le 8192 ]; then
+				exec "$node_bin" "--max-old-space-size=$budget" "$dir/pi-system-node.mjs" "$@"
+			fi ;;
+	esac
+fi
 exec "$node_bin" "$dir/pi-system-node.mjs" "$@"
 `;
 
@@ -57,7 +66,10 @@ if not errorlevel 1 goto run\r
 echo pi: Node.js was not found on PATH. This system-node variant of pi does not bundle Node.js; install Node.js ^^22.22.2 ^|^| ^^24.15.0 ^|^| ^>=26.0.0 and make sure 'node' is on PATH. 1>&2\r
 exit /b 127\r
 :run\r
-node "%~dp0pi-system-node.mjs" %*\r
+setlocal\r
+set "pi_heap="\r
+if not defined NODE_OPTIONS for /f "delims=" %%M in ('node "%~dp0pi-heap.cjs" 2^>nul ^| "%SystemRoot%\\System32\\findstr.exe" /r /x "[1-9][0-9][0-9][0-9]"') do if %%M GTR 4096 if %%M LEQ 8192 set "pi_heap=--max-old-space-size=%%M"\r
+node %pi_heap% "%~dp0pi-system-node.mjs" %*\r
 exit /b %errorlevel%\r
 `;
 
@@ -81,6 +93,7 @@ export function writeSystemNodeVariant(appDir, target, outDir) {
 		const root = join(work, name);
 		mkdirSync(root, { recursive: true });
 		cpSync(appDir, join(root, "app"), { recursive: true });
+		cpSync(new URL("../../native/node-launcher/heap-budget.cjs", import.meta.url), join(root, "pi-heap.cjs"));
 		writeFileSync(join(root, "pi-system-node.mjs"), CHECK);
 		if (windows) writeFileSync(join(root, "pi.cmd"), WINDOWS);
 		else {
