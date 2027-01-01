@@ -582,6 +582,7 @@ describe("managed tool executions", () => {
 		const originalResults = toolResultMessages(agent).filter((message) => message.toolCallId === "call-hang");
 		expect(originalResults).toHaveLength(1);
 		expect(originalResults[0]?.isError).toBeFalsy();
+		expect(textOf(originalResults[0]!)).toContain(`\nTask ID: "${managed(agent).list()[0]!.id}"\n`);
 		expect(textOf(originalResults[0]!)).not.toContain("secret-output");
 		expect(originalResults[0]?.details).toEqual(
 			expect.objectContaining({
@@ -975,6 +976,8 @@ describe("managed tool executions", () => {
 		await vi.advanceTimersByTimeAsync(0);
 		expect(onCompletion).not.toHaveBeenCalled();
 		expect(managed(agent).info(taskId)).toBeUndefined();
-		await expect(managed(agent).wait(taskId, 1)).rejects.toThrow(`Unknown managed tool execution: ${taskId}`);
+		await expect(managed(agent).wait(taskId, 1)).rejects.toThrow(
+			`Task ID: "${taskId}"\nUnknown managed tool execution.`,
+		);
 	});
 });

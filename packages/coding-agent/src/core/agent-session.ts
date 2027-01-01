@@ -1007,7 +1007,7 @@ export class AgentSession {
 		if (this._isShuttingDown) return;
 		// The notice tells the model to call tool_task, so the next request must offer it.
 		this._activateToolTaskForManagedExecutions();
-		const text = `Managed tool execution ${notification.id} (${notification.toolName}) ${notification.status}. Use tool_task wait with this task ID to retrieve its result.`;
+		const text = `Background task ${notification.status}.\nTask ID: "${notification.id}"\nTool: ${notification.toolName}\nTo retrieve the result, call tool_task with ${JSON.stringify({ action: "wait", id: notification.id, timeoutSeconds: 30 })}.`;
 		await this.sendCustomMessage(
 			{
 				customType: "managed-tool-execution-completed",
@@ -1025,7 +1025,7 @@ export class AgentSession {
 		const { id } = notice;
 		const task = this.agent.managedExecutions.info(id);
 		const process = task?.kind === "background_process";
-		const label = process ? `background_process ${id} (${notice.toolName})` : `task ${id}`;
+		const label = process ? "Background process" : "Task";
 		const renew = JSON.stringify({ action: "renew", id, running_time_sec: process ? MAX_RENEWAL_SECONDS : 600 });
 		const cancel = JSON.stringify({ action: "cancel", id });
 		await this.sendCustomMessage(
@@ -1034,7 +1034,7 @@ export class AgentSession {
 				content: [
 					{
 						type: "text",
-						text: `The runtime budget for ${label} expired. You can renew for up to 6 hours (${MAX_RENEWAL_SECONDS} seconds) at a time. If the task is still needed, call tool_task immediately with ${renew}. Otherwise call tool_task immediately with ${cancel}.`,
+						text: `${label} runtime budget expired.\nTask ID: "${id}"\nTool: ${notice.toolName}\nYou can renew for up to 6 hours (${MAX_RENEWAL_SECONDS} seconds) at a time. If the task is still needed, call tool_task immediately with ${renew}. Otherwise call tool_task immediately with ${cancel}.`,
 					},
 				],
 				display: false,
