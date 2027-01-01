@@ -971,7 +971,7 @@ function createSyntheticBackgroundOutcome(prepared: PreparedToolCall, taskId: st
 			content: [
 				{
 					type: "text",
-					text: `Tool execution continues in background as task ${taskId}. Use tool_task to inspect or wait for it.`,
+					text: `Tool execution continues in background mode.\nTask ID: "${taskId}"\nUse tool_task to inspect or wait for this task.`,
 				},
 			],
 			details: { taskId },

@@ -54,7 +54,9 @@ describe("tool_task list", () => {
 
 		const result = await tool.execute("renew", { action: "renew", id: "task-1", running_time_sec: 60 });
 		expect(renew).toHaveBeenCalledWith("task-1", 60);
-		expect(result.content).toEqual([{ type: "text", text: "Renewed task task-1 for 60 seconds." }]);
+		expect(result.content).toEqual([
+			{ type: "text", text: 'Task ID: "task-1"\nRuntime budget renewed for 60 seconds.' },
+		]);
 		expect(result.details).toEqual({ task });
 	});
 });

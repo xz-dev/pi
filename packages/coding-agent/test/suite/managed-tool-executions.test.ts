@@ -280,13 +280,13 @@ describe("coding-agent managed tool executions", () => {
 			const tool = createToolTaskTool(registry);
 			registry.cancel(stoppedId, "lease_expired");
 			const stopping = await tool.execute("stopping", { action: "list", status: "running" });
-			expect(textOf(stopping)).toContain(`${stoppedId} long_turn cancel_requested bash`);
+			expect(textOf(stopping)).toContain(`Task ID: "${stoppedId}" | long_turn cancel_requested bash`);
 			stopped.resolve({ content: [], details: {}, isError: true });
 			await vi.advanceTimersByTimeAsync(1000);
 
 			const running = await tool.execute("running", { action: "list", status: "running" });
-			expect(textOf(running)).toContain(`${ordinaryId} ordinary running bash`);
-			expect(textOf(running)).toContain(`${liveId} long_turn awaiting_renewal bash`);
+			expect(textOf(running)).toContain(`Task ID: "${ordinaryId}" | ordinary running bash`);
+			expect(textOf(running)).toContain(`Task ID: "${liveId}" | long_turn awaiting_renewal bash`);
 			expect(textOf(running)).not.toContain(stoppedId);
 			expect(running.details).toMatchObject({ tasks: [{ id: ordinaryId }, { id: liveId }] });
 			const all = await tool.execute("all", { action: "list" });
@@ -458,7 +458,8 @@ describe("coding-agent managed tool executions", () => {
 			.filter((message) => message.role === "user" || message.role === "custom")
 			.map((message) => getMessageText(message))
 			.join("\n");
-		expect(noticeText).toContain(taskId);
+		expect(noticeText).toContain(`Task ID: "${taskId}"`);
+		expect(noticeText).toContain(`{"action":"wait","id":"${taskId}","timeoutSeconds":30}`);
 		expect(noticeText).not.toContain("secret-output");
 	});
 
@@ -673,8 +674,8 @@ describe("coding-agent managed tool executions", () => {
 		const { id, finish, registry } = registerLongTurnForTest(harness);
 		const checkContext = (context: TranscriptContext) => {
 			const text = context.messages.map(getMessageText).join("\n");
-			expect(text).not.toContain(`The runtime budget for task ${ordinary.id} expired.`);
-			expect(text).not.toContain(`The runtime budget for task ${id} expired.`);
+			expect(text).not.toContain(`Task runtime budget expired.\nTask ID: "${ordinary.id}"`);
+			expect(text).not.toContain(`Task runtime budget expired.\nTask ID: "${id}"`);
 			return fauxAssistantMessage("stale notice omitted");
 		};
 		harness.setResponses([
@@ -868,7 +869,7 @@ describe("coding-agent managed tool executions", () => {
 					.filter((message) => message.role === "user")
 					.map(getMessageText)
 					.join("\n");
-				expect(text).toContain(`The runtime budget for task ${taskId} expired.`);
+				expect(text).toContain(`Task runtime budget expired.\nTask ID: "${taskId}"`);
 				expect(text).toContain(`{"action":"renew","id":"${taskId}","running_time_sec":600}`);
 				expect(text).toContain(`{"action":"cancel","id":"${taskId}"}`);
 				expect(text).not.toMatch(/long-turn/i);
@@ -888,7 +889,7 @@ describe("coding-agent managed tool executions", () => {
 		await vi.waitFor(() => expect(getMessageText(harness.session.messages.at(-1))).toBe("ordinary renewal applied"));
 		const renewed = toolResults(harness.session).find((message) => message.toolCallId === "renew-ordinary");
 		expect(renewed?.isError).toBeFalsy();
-		expect(textOf(renewed)).toBe(`Renewed task ${taskId} for 60 seconds.`);
+		expect(textOf(renewed)).toBe(`Task ID: "${taskId}"\nRuntime budget renewed for 60 seconds.`);
 		expect(registry.info(taskId)).toMatchObject({
 			kind: "ordinary",
 			status: "running",
@@ -930,7 +931,7 @@ describe("coding-agent managed tool executions", () => {
 					.filter((message) => message.role === "user")
 					.map(getMessageText)
 					.join("\n");
-				expect(text).toContain(`The runtime budget for task ${taskId} expired.`);
+				expect(text).toContain(`Task runtime budget expired.\nTask ID: "${taskId}"`);
 				expect(text).not.toContain("secret-output");
 				return fauxAssistantMessage("busy reminder seen");
 			},
