@@ -87,6 +87,21 @@ describe("fork point", () => {
 		tempDir = mkdtempSync(join(tmpdir(), "fork-point-"));
 		const parent = SessionManager.create(tempDir, tempDir);
 		parent.appendMessage(userMsg("hello"));
+		const exotic = parent.appendCustomEntry("hook", {
+			text: "original",
+			toJSON(this: { text: string }) {
+				Reflect.deleteProperty(this, "toJSON");
+				this.text = "draft";
+				return { text: "saved hook" };
+			},
+		});
+		const hookFork = parent.openForkSource(tempDir);
+		try {
+			expect(hookFork.getEntry(exotic)).toMatchObject({ data: { text: "saved hook" } });
+		} finally {
+			hookFork.close();
+		}
+		const sparse = parent.appendCustomEntry("sparse", Object.assign(new Array(1), { other: "ignored" }));
 		const data = { text: "saved" };
 		const anchor = parent.appendCustomEntry("history", data);
 		data.text = "draft";
@@ -95,11 +110,11 @@ describe("fork point", () => {
 		try {
 			const first = parent.openForkSource(tempDir);
 			try {
-				expect(first.getEntry(anchor)).toEqual(restored.getEntry(anchor));
+				for (const id of [exotic, sparse, anchor]) expect(first.getEntry(id)).toEqual(restored.getEntry(id));
 			} finally {
 				first.close();
 			}
-			writeFileSync(file, readFileSync(file, "utf8").replace("saved", "clean"));
+			writeFileSync(file, readFileSync(file, "utf8").replace('"saved"', '"clean"'));
 			const second = restored.openForkSource(tempDir);
 			try {
 				expect(second.getEntry(anchor)).toMatchObject({ data: { text: "clean" } });
