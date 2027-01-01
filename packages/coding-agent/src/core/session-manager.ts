@@ -1,4 +1,3 @@
-import { isProxy } from "node:util/types";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
 	type AssistantMessage,
@@ -813,34 +812,18 @@ export function loadEntriesFromFile(filePath: string): FileEntry[] {
 	return readSessionFile(resolvedFilePath).entries;
 }
 
-// The JSONL reader owns its containers. Give a fork the same isolation without copying
-// large immutable strings as structuredClone would. Exotic live extension data needs disk replay.
-const diskReplay = Symbol("diskReplay");
-
-function copyForkData(value: unknown, depth = 0): unknown {
-	if (value === null || typeof value === "string" || typeof value === "boolean") return value;
-	if (typeof value === "number") return Number.isFinite(value) ? value : null;
-	if (typeof value !== "object" || depth > 128 || isProxy(value)) return diskReplay;
-	const array = Array.isArray(value);
-	const proto = Object.getPrototypeOf(value);
-	if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null) return diskReplay;
-	const result: object = array ? [] : {};
-	const keys = Object.keys(value);
-	if (array && keys.length !== value.length) return diskReplay;
-	for (const key of keys) {
-		const descriptor = Object.getOwnPropertyDescriptor(value, key);
-		if (key === "__proto__" || !descriptor || !Object.hasOwn(descriptor, "value")) return diskReplay;
-		if (!array && descriptor.value === undefined) continue;
-		const child = copyForkData(descriptor.value, depth + 1);
-		if (child === diskReplay) return diskReplay;
-		(result as Record<string, unknown>)[key] = child;
-	}
-	return result;
+// Only called on JSON parsed from disk, never on a caller's live objects. Unlike
+// structuredClone this copies mutable containers without duplicating strings.
+function copyForkData(value: unknown): unknown {
+	if (value === null || typeof value !== "object") return value;
+	if (Array.isArray(value)) return value.map(copyForkData);
+	return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, copyForkData(item)]));
 }
 
 interface SessionFileSnapshot {
 	entries: FileEntry[];
 	identity: string;
+	changed: bigint;
 	size: number;
 }
 
@@ -850,10 +833,12 @@ function readSessionFile(resolvedFilePath: string, offset = 0): SessionFileSnaps
 	let pending = "";
 	let size = offset;
 	let identity: string;
+	let changed: bigint;
 	const fd = openSync(resolvedFilePath, "r");
 	try {
 		const held = fstatSync(fd, { bigint: true });
 		identity = `${held.dev}:${held.ino}:${held.birthtimeNs}`;
+		changed = held.ctimeNs;
 		const decoder = new StringDecoder("utf8");
 		const buffer = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
 
@@ -886,11 +871,11 @@ function readSessionFile(resolvedFilePath: string, offset = 0): SessionFileSnaps
 	// Validate session header before repairing the file.
 	const header = entries[0];
 	if (!offset && (!header || header.type !== "session" || typeof (header as { id?: unknown }).id !== "string")) {
-		return { entries: [], size, identity };
+		return { entries: [], size, identity, changed };
 	}
 
 	if (pending) appendFileSync(resolvedFilePath, "\n");
-	return { entries, size, identity };
+	return { entries, size, identity, changed };
 }
 
 /**
@@ -1270,6 +1255,7 @@ export class SessionManager {
 	/** Navigation only. Appends do not move it. */
 	private navigationEpoch = 0;
 	private consumedBytes = 0;
+	private forkSnapshot?: SessionFileSnapshot;
 	/** Undefined before binding. An empty identity forces a full reload after a failed watermark refresh. */
 	private consumedIdentity: string | undefined;
 	/** Read descriptor for the file the watermark indexed. Holds that inode so a reuse cannot hide a replacement. */
@@ -1345,6 +1331,15 @@ export class SessionManager {
 				return;
 			}
 
+			if (!preloaded) {
+				// Keep the committed snapshot private. Live extension data may later be mutated.
+				try {
+					this.forkSnapshot = { ...snapshot, entries: copyForkData(entries) as FileEntry[] };
+				} catch (error) {
+					// JSON.parse can accept records deeper than the JavaScript call stack.
+					if (!(error instanceof RangeError)) throw error;
+				}
+			}
 			this._loadSavedEntries(entries);
 			// A concurrent replacement must take the locked reload path, not merge into this index as a tail.
 			this.watermarkFd = openSync(this.sessionFile, "r");
@@ -1656,6 +1651,7 @@ export class SessionManager {
 	}
 
 	private _closeWatermark(): void {
+		this.forkSnapshot = undefined;
 		if (this.watermarkFd !== undefined) closeAfterCommit(this.watermarkFd);
 		this.watermarkFd = undefined;
 		this.consumedIdentity = undefined;
@@ -1934,7 +1930,22 @@ export class SessionManager {
 	private _appendToFile(file: string, entry: SessionEntry, reservationLock?: SessionFileLock): void {
 		const fd = openSync(file, "a");
 		try {
-			writeFileSync(fd, `${JSON.stringify(entry)}\n`);
+			const row = `${JSON.stringify(entry)}\n`;
+			const snapshot = this.forkSnapshot;
+			const before = snapshot && fstatSync(fd, { bigint: true });
+			writeFileSync(fd, row);
+			if (snapshot && before) {
+				const after = fstatSync(fd, { bigint: true });
+				if (
+					before.ctimeNs === snapshot.changed &&
+					Number(before.size) === snapshot.size &&
+					Number(after.size) === snapshot.size + Buffer.byteLength(row)
+				) {
+					snapshot.entries.push(JSON.parse(row) as FileEntry);
+					snapshot.size = Number(after.size);
+					snapshot.changed = after.ctimeNs;
+				} else this.forkSnapshot = undefined;
+			}
 			if (reservationLock) {
 				// The complete line now reserves the number for other writers. Flush before returning
 				// it to the caller, but don't hold up another window's append during the flush.
@@ -2976,17 +2987,21 @@ export class SessionManager {
 	openForkSource(sessionDir?: string, cwd = this.cwd): SessionManager {
 		const file = this.sessionFile;
 		if (!file || !existsSync(file)) throw new Error("A fork requires a saved session");
-		if (this.flushed && !this.migrationPending && this.watermarkFd !== undefined) {
+		const saved = this.forkSnapshot;
+		if (saved && !this.migrationPending && this.watermarkFd !== undefined) {
 			const { identity, size, replaced } = this._fileGeneration(file);
-			if (!replaced && size === this.consumedBytes) {
-				const entries = copyForkData(this.fileEntries);
-				if (entries !== diskReplay) {
-					// The copy retains the plain record shapes of fileEntries.
-					return new SessionManager(cwd, sessionDir, file, true, undefined, {
-						kind: "file",
-						snapshot: { identity, size, entries: entries as FileEntry[] },
-					});
-				}
+			if (
+				!replaced &&
+				identity === saved.identity &&
+				size === saved.size &&
+				fstatSync(this.watermarkFd, { bigint: true }).ctimeNs === saved.changed
+			) {
+				// No reference to the private snapshot escapes into the child.
+				const entries = copyForkData(saved.entries) as FileEntry[];
+				return new SessionManager(cwd, sessionDir, file, true, undefined, {
+					kind: "file",
+					snapshot: { ...saved, entries },
+				});
 			}
 		}
 		return SessionManager.open(file, sessionDir, cwd);
