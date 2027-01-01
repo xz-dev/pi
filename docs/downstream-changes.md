@@ -142,6 +142,7 @@ Resume stored Responses state after a socket reconnect or session restart withou
 - Limits: No universal retention time, prompt/KV-cache hit, reduced billing, or live-service durability guarantee. Existing validation uses loopback fixtures, not every real gateway or account-isolation policy.
 - Details: [Settings](../packages/coding-agent/docs/settings.md#response-checkpoints), [endpoint capability](../packages/coding-agent/docs/models.md#response-checkpoint-capability), [SDK policy and repair boundaries](../packages/ai/README.md#response-checkpoints), and [maintenance ownership and validation record](../MAINTAIN.md#response-checkpoint-documentation).
 - [`patch/align-minimatch-pin`](https://github.com/xz-dev/pi/tree/patch/align-minimatch-pin) updates the checkpoint exclusion matcher to `minimatch` 11.0.13. The exclusion settings do not change.
+- [`patch/xai-grok5-sse-request`](https://github.com/xz-dev/pi/tree/patch/xai-grok5-sse-request) pins the Grok 5 Beta request-shape checks to SSE. Auto transport enables durable checkpoints, and the SSE fallback omits `store`; those cases assert the ordinary Responses payload.
 - Patch branch: [`patch/responses-websocket-transport`](https://github.com/xz-dev/pi/tree/patch/responses-websocket-transport)
 
 ## Request compression
