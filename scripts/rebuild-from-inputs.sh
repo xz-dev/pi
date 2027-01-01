@@ -241,6 +241,7 @@ PATCH_ORDER=(
 	shared-transport-subpaths
 	align-minimatch-pin
 	xai-grok5-sse-request
+	audit-ws-minimatch
 )
 
 # Dependent chains: the descendant patch must keep the predecessor patch tip

@@ -141,8 +141,9 @@ Resume stored Responses state after a socket reconnect or session restart withou
 - History: Full session JSONL remains canonical. Bounded assistant metadata is reused only after exact active-branch, request and credential/endpoint scope validation; invalid metadata falls back to full history. There is no side database.
 - Limits: No universal retention time, prompt/KV-cache hit, reduced billing, or live-service durability guarantee. Existing validation uses loopback fixtures, not every real gateway or account-isolation policy.
 - Details: [Settings](../packages/coding-agent/docs/settings.md#response-checkpoints), [endpoint capability](../packages/coding-agent/docs/models.md#response-checkpoint-capability), [SDK policy and repair boundaries](../packages/ai/README.md#response-checkpoints), and [maintenance ownership and validation record](../MAINTAIN.md#response-checkpoint-documentation).
-- [`patch/align-minimatch-pin`](https://github.com/xz-dev/pi/tree/patch/align-minimatch-pin) updates the checkpoint exclusion matcher to `minimatch` 11.0.13. The exclusion settings do not change.
+- [`patch/align-minimatch-pin`](https://github.com/xz-dev/pi/tree/patch/align-minimatch-pin) updates the checkpoint exclusion matcher to `minimatch` 11.0.31. The exclusion settings do not change.
 - [`patch/xai-grok5-sse-request`](https://github.com/xz-dev/pi/tree/patch/xai-grok5-sse-request) pins the Grok 5 Beta request-shape checks to SSE. Auto transport enables durable checkpoints, and the SSE fallback omits `store`; those cases assert the ordinary Responses payload.
+- [`patch/audit-ws-minimatch`](https://github.com/xz-dev/pi/tree/patch/audit-ws-minimatch) pins `packages/coding-agent` to `minimatch` 11.0.31, and pins `apps/roam` and `packages/chord` to `ws` 8.23.4. A root override applies the same `ws` version to transitive installs, including miniflare's exact `8.23.1`.
 - Patch branch: [`patch/responses-websocket-transport`](https://github.com/xz-dev/pi/tree/patch/responses-websocket-transport)
 
 ## Request compression
@@ -153,7 +154,7 @@ Losslessly reduce model-upload bytes without changing JSON or image data. HTTP s
 - Details: [Request compression](request-compression.md) — supported paths, codec levels, refusal rules and compatibility limits.
 - Companion plugin: [Host requirements and bridge integration](https://github.com/xz-dev/openai-api-pi-extension/blob/main/docs/request-compression.md).
 - Patch branch: [`patch/request-compression`](https://github.com/xz-dev/pi/tree/patch/request-compression)
-- Pin alignment: `packages/ai` pins `ws` to `8.23.2` to match `apps/roam` and `packages/chord` (resolving `GHSA-37g9-w4hg-h9qr`) via leaf branch [`patch/align-ws-pin`](https://github.com/xz-dev/pi/tree/patch/align-ws-pin).
+- Pin alignment: `packages/ai` pins `ws` to `8.23.4` to match `apps/roam` and `packages/chord` via leaf branch [`patch/align-ws-pin`](https://github.com/xz-dev/pi/tree/patch/align-ws-pin).
 - Honor environment proxy settings for built-in provider HTTP and WebSocket transfers, sharing compression and proxy policy through `@xz-dev/ai-transport` (pinned full commit). The proxy runs inside the request compressor, `ws:`/`wss:` resolve through their own aliases, and pooled WebSockets are isolated per proxy. Caller-supplied fetch keeps its contract; browsers get a browser-safe shim.
   - Use case: Reach model endpoints through HTTP(S), SOCKS or PAC proxies from the standard environment variables without a plugin.
   - Limits: Proxy variables only affect built-in provider transports; custom fetch owns its transport on the ordinary providers. Compression and proxy are process/request scoped, not a sandbox.
