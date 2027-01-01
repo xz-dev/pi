@@ -1,7 +1,7 @@
 // Task 4.2 (openspec/changes/support-concurrent-session-branches, C1b/C1c/C1d/C3a, D2/D3):
 // a second window attaches at the persisted question, not at in-flight output.
 
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -79,6 +79,35 @@ describe("fork point", () => {
 		} finally {
 			a.close();
 			b.close();
+			parent.close();
+		}
+	});
+
+	it("forks the persisted data instead of unsaved edits or a stale same-size file", () => {
+		tempDir = mkdtempSync(join(tmpdir(), "fork-point-"));
+		const parent = SessionManager.create(tempDir, tempDir);
+		parent.appendMessage(userMsg("hello"));
+		const data = { text: "saved" };
+		const anchor = parent.appendCustomEntry("history", data);
+		data.text = "draft";
+		const file = parent.getSessionFile()!;
+		const restored = SessionManager.open(file, tempDir);
+		try {
+			const first = parent.openForkSource(tempDir);
+			try {
+				expect(first.getEntry(anchor)).toEqual(restored.getEntry(anchor));
+			} finally {
+				first.close();
+			}
+			writeFileSync(file, readFileSync(file, "utf8").replace("saved", "clean"));
+			const second = restored.openForkSource(tempDir);
+			try {
+				expect(second.getEntry(anchor)).toMatchObject({ data: { text: "clean" } });
+			} finally {
+				second.close();
+			}
+		} finally {
+			restored.close();
 			parent.close();
 		}
 	});
