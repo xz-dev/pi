@@ -911,10 +911,26 @@ fn build_isolated_command(
     launcher_exe: &Path,
     runtime_dir: &Path,
 ) -> Command {
-    let mut cmd = Command::new(node_path);
+    let mut cmd = isolated_node(node_path, launcher_exe, runtime_dir);
+    // Probe with the same private runtime and isolation. Do not pass the host budget to shell tools.
+    #[cfg(target_pointer_width = "64")]
+    if let Ok(output) = isolated_node(node_path, launcher_exe, runtime_dir)
+        .args(["-e", include_str!("../heap-budget.cjs")])
+        .output()
+    {
+        if output.status.success() {
+            if let Ok(mib @ 4097..=8192) = String::from_utf8_lossy(&output.stdout).trim().parse::<u32>() {
+                cmd.arg(format!("--max-old-space-size={mib}"));
+            }
+        }
+    }
     cmd.arg(entry_path);
     cmd.args(env::args_os().skip(1));
+    cmd
+}
 
+fn isolated_node(node_path: &Path, launcher_exe: &Path, runtime_dir: &Path) -> Command {
+    let mut cmd = Command::new(node_path);
     for &key in NODE_STARTUP_KEYS {
         let saved_key = format!("PI_SHELL_NODE_{}", key);
         cmd.env_remove(&saved_key);
@@ -1170,6 +1186,27 @@ mod tests {
         let dir = env::temp_dir().join(format!("pi-launcher-test-{}-{}-{}", name, process::id(), unique_nonce()));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn heap_budget_is_scoped_to_the_host_command() {
+        let dir = temp_dir("heap-budget");
+        let probe = dir.join("heap.cjs");
+        fs::write(&probe, r#"
+            const assert = require('node:assert/strict');
+            assert.equal(process.env.NODE_OPTIONS, '--no-global-search-paths');
+            const flag = process.execArgv.find(x => x.startsWith('--max-old-space-size='));
+            if (flag) {
+                const requested = Number(flag.split('=')[1]);
+                assert.ok(requested > 4096 && requested <= 8192);
+                assert.ok(require('node:v8').getHeapStatistics().heap_size_limit >= requested * 1048576);
+            } else if (['x64', 'arm64'].includes(process.arch) && process.availableMemory() > 10 * 1024 ** 3) {
+                assert.ok(require('node:v8').getHeapStatistics().heap_size_limit > 4096 * 1048576 + 256 * 1048576);
+            }
+        "#).unwrap();
+        let status = build_isolated_command(Path::new("node"), &probe, &dir.join("pi"), &dir).status().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(status.success());
     }
 
     #[test]
