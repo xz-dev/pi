@@ -16,9 +16,6 @@ import { getPublicWorkspacePackages, LOCKSTEP_APPS } from "./release-packages.mj
 
 const GENERATED_PACKAGE_SUFFIXES = [join("coding-agent", "install-lock")];
 
-// Apps published at the packages' lockstep version.
-const LOCKSTEP_APPS = new Set(["@earendil-works/pi-roam"]);
-
 function readManifests(directories) {
 	return directories.map((directory) => {
 		const path = join(directory, "package.json");
