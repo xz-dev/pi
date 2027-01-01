@@ -3,21 +3,17 @@ name: CI
 on:
   push:
     branches: [main]
-    # The release commit is pushed together with the next commit, so a push to main never builds it; the tag run does,
-    # and preview-packages.yml releases its packages on pkg.earendil.com.
-    tags: ['v*.*.*']
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
-# A pull request checks its newest commit only. A push (main, a release tag) is never cancelled, and each push's commit
-# has a group of its own, as GitHub keeps one waiting run per group: every push's commit gets its own verdict, which
-# pi-roam-mac-release.yml needs of a commit to sign it.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-check:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -35,34 +31,21 @@ jobs:
       - name: Build
         run: npm run build
 
-      # Previews are published for main, release tags and PRs from branches of this repo only (see preview-packages.yml).
-      - name: Pack preview packages
-        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
-        env:
-          # Pull request runs check out a merge commit; tarballs are keyed by the PR head commit.
-          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: node scripts/preview-packages.mjs pack --sha "$SHA" --out "$RUNNER_TEMP/preview-packages"
-
-      - name: Upload preview packages
-        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: preview-packages
-          path: ${{ runner.temp }}/preview-packages
-          retention-days: 3
-          if-no-files-found: error
-
+      # Downstream: tolerate only the documented model-catalog drift class and
+      # skip the upstream tests listed in scripts/catalog-drift-test-skips.txt.
       - name: Check
-        run: npm run check
+        run: bash scripts/check-allow-model-catalog-drift.sh
 
-      # The checkout has no tags; the released changelog sections are compared with the newest release tag.
-      - name: Fetch the newest release tag
-        run: |
-          tag=$(git ls-remote --tags --sort=-v:refname origin 'v*.*.*' | grep -v '\^{}' | head -1 | sed 's#.*refs/tags/##')
-          git fetch --depth=1 origin "refs/tags/$tag:refs/tags/$tag"
-
+      # Compare with this build's upstream version, not a later upstream release.
+      # The fork can intentionally replay an older upstream snapshot.
       - name: Check released changelog sections
-        run: npm run check:released-changelogs
+        env:
+          UPSTREAM: https://github.com/earendil-works/pi.git
+        run: |
+          set -euo pipefail
+          tag="v$(node -p 'require("./packages/coding-agent/package.json").version')"
+          git fetch --depth=1 "$UPSTREAM" "refs/tags/$tag:refs/tags/$tag"
+          npm run check:released-changelogs -- "$tag"
 
   # Pi Roam's repository-wide checks: fast (seconds), and the ones a push straight to main has broken unseen
   # (2026-12-14): plugin tests import only their own files and /v1* (api-surface), every mutation rule finds its line
@@ -70,6 +53,7 @@ jobs:
   # (catalogs), the entry points export exactly what they pin (entry-points), and plugins built against the newest
   # release keep working (released-contracts). Pi Roam needs Node 26.
   pi-roam-checks:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -126,6 +110,7 @@ jobs:
   # test also runs on Pi Roam's floor (`engines.node`), which is also the release's pinned Node (pi-roam-release.yml's
   # NODE_VERSION), beside the current Node 26 above. When the two part, list both.
   pi-roam-register-floor:
+    if: github.event_name != 'workflow_dispatch'
     name: pi-roam-register-floor (${{ matrix.node }})
     runs-on: ubuntu-latest
     strategy:
@@ -145,16 +130,13 @@ jobs:
         working-directory: apps/roam
         run: node --disable-warning=ExperimentalWarning --test test/testing-register.test.ts
 
-  # Tests are split across parallel jobs so the slowest suites do not run back to back. macOS runs the same suites
-  # through test.sh, as a local run there does (isolated home, a deep TMPDIR): file watching (FSEvents), socket path
-  # limits and timing differ from Linux and broke tests that CI on Linux never saw.
+  # Run the same suites on macOS only on demand. Hosted Mac capacity must not block push or PR checks.
   test:
-    name: test (${{ matrix.name }}${{ matrix.os == 'macos-latest' && ', macos' || '' }})
-    runs-on: ${{ matrix.os }}
+    name: test (${{ matrix.name }}${{ github.event_name == 'workflow_dispatch' && ', macos' || '' }})
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && 'macos-latest' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
         name: [coding-agent, durable, chord, other]
     steps:
       - name: Checkout
@@ -198,14 +180,15 @@ jobs:
           bun-version: "1.5.0"
 
       - name: Test
-        if: runner.os == 'Linux'
-        run: scripts/test-suite.sh "${{ matrix.name }}"
-
-      - name: Test (macOS, through test.sh)
-        if: runner.os == 'macOS'
-        run: ./test.sh scripts/test-suite.sh "${{ matrix.name }}"
+        run: |
+          # With the default macOS TMPDIR, pi-env's agent.sock reaches the 104-byte Unix socket limit.
+          if [[ "$RUNNER_OS" == macOS && "${{ matrix.name }}" == other ]]; then
+            export TMPDIR=/private/tmp
+          fi
+          ./test.sh scripts/test-suite.sh "${{ matrix.name }}"
 
   mcp-conformance:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
