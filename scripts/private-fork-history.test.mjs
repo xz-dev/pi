@@ -11,13 +11,16 @@ import { SessionManager } from "../packages/coding-agent/dist/bundle/index.js";
 test("two large SDK forks isolate writes without reading the saved parent again", (t) => {
 	const dir = fs.mkdtempSync(join(tmpdir(), "pi-sdk-forks-"));
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-	const parent = SessionManager.create(dir, dir);
+	const writer = SessionManager.create(dir, dir);
+	writer.appendMessage({ role: "user", content: "parent", timestamp: Date.now() });
+	for (let i = 0; i < 512; i++) writer.appendCustomEntry("history", randomBytes(64 * 1024).toString("base64"));
+	const file = writer.getSessionFile();
+	writer.close();
+	const parent = SessionManager.open(file, dir);
 	const children = [];
 	try {
-		parent.appendMessage({ role: "user", content: "parent", timestamp: Date.now() });
-		for (let i = 0; i < 512; i++) parent.appendCustomEntry("history", randomBytes(64 * 1024).toString("base64"));
+		parent.appendMessage({ role: "user", content: "after resume", timestamp: Date.now() });
 		const anchor = parent.getLeafId();
-		const file = parent.getSessionFile();
 		const size = fs.statSync(file).size;
 		assert.ok(size > 40 * 1024 * 1024);
 		const read = fs.readSync;
