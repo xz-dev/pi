@@ -147,6 +147,7 @@ jobs:
             +refs/heads/patch/shared-transport-subpaths:refs/remotes/origin/patch/shared-transport-subpaths \
             +refs/heads/patch/align-minimatch-pin:refs/remotes/origin/patch/align-minimatch-pin \
             +refs/heads/patch/xai-grok5-sse-request:refs/remotes/origin/patch/xai-grok5-sse-request \
+            +refs/heads/patch/audit-ws-minimatch:refs/remotes/origin/patch/audit-ws-minimatch \
 
           # Driver source: the replay script comes
           # from the reviewed ci snapshot, never from a stale generated-main
@@ -247,6 +248,7 @@ jobs:
             shared-transport-subpaths \
             align-minimatch-pin \
             xai-grok5-sse-request \
+            audit-ws-minimatch \
           ; do
             rebuild_args+=(--patch "$ref=$(git rev-parse "origin/patch/$ref")")
           done
