@@ -224,6 +224,9 @@ describe("xAI Responses provider", () => {
 					apiKey: "xai-test-token",
 					reasoning: requested,
 					cacheRetention: "long",
+					// Auto transport enables durable checkpoints and the SSE fallback omits store.
+					// This case checks the ordinary Responses payload, same as captureRequest.
+					transport: "sse",
 					fetch: async (input, init) => {
 						const request = new Request(input, init);
 						expect(request.url).toBe("https://api.grok.com/v1/responses");
