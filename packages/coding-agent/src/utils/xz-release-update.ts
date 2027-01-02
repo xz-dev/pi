@@ -139,7 +139,10 @@ interface XzSelfUpdateOptions extends XzMirrorOptions {
  * and everything else are left alone. Undeletable candidates (Windows
  * EBUSY/EPERM) are reported, not silently dropped.
  */
-export function cleanXzBackups(executablePath = getReleaseExecutablePath(), options: XzCleanupOptions = {}): XzCleanupResult {
+export function cleanXzBackups(
+	executablePath = getReleaseExecutablePath(),
+	options: XzCleanupOptions = {},
+): XzCleanupResult {
 	const unlink = options.unlinkSync ?? unlinkSync;
 	const directory = dirname(executablePath);
 	const extension = process.platform === "win32" ? ".exe" : "";
