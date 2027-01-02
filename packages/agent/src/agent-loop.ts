@@ -216,6 +216,11 @@ async function runLoop(
 				await emit({ type: "turn_start" });
 			}
 
+			const retryingTruncatedCall =
+				lastCompletedTurn?.message.stopReason === "length" &&
+				lastCompletedTurn.toolResults.length > 0 &&
+				!pendingMessages.some((entry) => entry.role === "user");
+
 			// Process prepared and queued messages before the next assistant response.
 			for (const message of declareToolChanges(currentContext, [...preparedMessages, ...pendingMessages])) {
 				await emit({ type: "message_start", message });
@@ -278,7 +283,9 @@ async function runLoop(
 						? await failToolCallsFromTruncatedMessage(toolCalls, emit)
 						: await executeToolCalls(currentContext, message, config, signal, emit);
 				toolResults.push(...executedToolBatch.messages);
-				hasMoreToolCalls = !executedToolBatch.terminate;
+				// Allow one reissue, then leave repeated truncation to session-level recovery.
+				hasMoreToolCalls =
+					!executedToolBatch.terminate && !(retryingTruncatedCall && message.stopReason === "length");
 
 				for (const result of toolResults) {
 					currentContext.messages.push(result);

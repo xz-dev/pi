@@ -12,26 +12,26 @@ import type {
 } from "../types.ts";
 import { estimateContextTokens } from "../utils/estimate.ts";
 
-const CONTEXT_SAFETY_TOKENS = 4096;
+const WINDOW_HEADROOM = 0.01;
 // OpenRouter counts the input with its own tokenizer and rejects input + max_tokens above the
 // window before routing. It counted prose up to 12% above the provider's count (#10497).
 const CONTEXT_SAFETY_RATIO = 0.15;
 // The 15% margin is kept only while it leaves at least this much output. Otherwise (a nearly full
-// large window, or any small window such as a 32k local model) only the fixed margin is kept, and
+// large window, or any small window such as a 32k local model) only the window headroom is kept, and
 // output is capped at this size so an OpenRouter overcount still fits for a while before compaction.
 const MIN_OUTPUT_WITH_RATIO_MARGIN = 32768;
-const MIN_MAX_TOKENS = 1;
 
-/** Fit maxTokens into the context window, leaving room for the input being counted higher than estimated. */
+/** Leave room for input estimation errors without squeezing the answer below a useful budget. */
 export function clampMaxTokensToContext(model: Model<Api>, context: TranscriptContext, maxTokens: number): number {
-	if (model.contextWindow <= 0) return Math.max(MIN_MAX_TOKENS, maxTokens);
+	if (model.contextWindow <= 0) return maxTokens;
 	const input = estimateContextTokens(context).tokens;
-	const margin = Math.max(CONTEXT_SAFETY_TOKENS, Math.ceil(input * CONTEXT_SAFETY_RATIO));
+	const headroom = Math.ceil(model.contextWindow * WINDOW_HEADROOM);
+	const margin = Math.max(headroom, Math.ceil(input * CONTEXT_SAFETY_RATIO));
 	let room = model.contextWindow - input - margin;
 	if (room < MIN_OUTPUT_WITH_RATIO_MARGIN) {
-		room = Math.min(MIN_OUTPUT_WITH_RATIO_MARGIN, model.contextWindow - input - CONTEXT_SAFETY_TOKENS);
+		room = Math.min(MIN_OUTPUT_WITH_RATIO_MARGIN, model.contextWindow - input - headroom);
 	}
-	return Math.min(maxTokens, Math.max(MIN_MAX_TOKENS, room));
+	return Math.min(maxTokens, Math.max(MIN_ANSWER_TOKENS, room));
 }
 
 export function resolveSamplingParams(
@@ -53,10 +53,17 @@ export function buildBaseOptions(
 	apiKey?: string,
 ): StreamOptions {
 	const samplingParams = resolveSamplingParams(model, options?.reasoning ?? "off", options?.samplingParams);
+	// Like Codex, leave Responses output sizing to the server unless the caller sets a limit.
+	const responses =
+		model.api === "openai-responses" ||
+		model.api === "openai-codex-responses" ||
+		model.api === "azure-openai-responses";
 	return {
 		temperature: options?.temperature,
 		samplingParams,
-		maxTokens: clampMaxTokensToContext(model, context, options?.maxTokens ?? model.maxTokens),
+		maxTokens: responses
+			? options?.maxTokens
+			: clampMaxTokensToContext(model, context, options?.maxTokens ?? model.maxTokens),
 		signal: options?.signal,
 		telemetry: options?.telemetry,
 		apiKey: apiKey || options?.apiKey,

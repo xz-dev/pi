@@ -41,8 +41,10 @@ describe("clampMaxTokensToContext", () => {
 		expect(229_747 + maxTokens).toBeLessThanOrEqual(WINDOW);
 	});
 
-	it("leaves at least 4096 tokens unused for small inputs", () => {
-		expect(clampMaxTokensToContext(modelWith(WINDOW), contextWithInput(10_000), WINDOW)).toBe(WINDOW - 10_000 - 4096);
+	it("reserves one percent of the window for small inputs", () => {
+		expect(clampMaxTokensToContext(modelWith(WINDOW), contextWithInput(10_000), WINDOW)).toBe(
+			WINDOW - 10_000 - 10_486,
+		);
 	});
 
 	it("keeps the model output limit when it already fits", () => {
@@ -53,19 +55,23 @@ describe("clampMaxTokensToContext", () => {
 		expect(clampMaxTokensToContext(modelWith(943_718), contextWithInput(912_000), 943_718)).toBe(32_768);
 	});
 
-	it("uses the real room minus 4096 when less than 32768 tokens fit", () => {
+	it("keeps window headroom when the input margin no longer fits", () => {
 		expect(clampMaxTokensToContext(modelWith(943_718), contextWithInput(1_030_000), 943_718)).toBe(
-			WINDOW - 1_030_000 - 4096,
+			WINDOW - 1_030_000 - 10_486,
 		);
 	});
 
-	it("keeps only the fixed 4096 margin for small windows", () => {
+	it("scales headroom down on small windows", () => {
 		expect(clampMaxTokensToContext(modelWith(32_768, 32_768), contextWithInput(20_000), 32_768)).toBe(
-			32_768 - 20_000 - 4096,
+			32_768 - 20_000 - 328,
 		);
 	});
 
-	it("sends 1 token when the input already exceeds the window", () => {
-		expect(clampMaxTokensToContext(modelWith(943_718), contextWithInput(1_050_000), 943_718)).toBe(1);
+	it("leaves a usable answer budget near the window instead of requesting one token", () => {
+		const model = modelWith(32_768, 128_000);
+		expect(clampMaxTokensToContext(model, contextWithInput(124_000), model.maxTokens)).toBe(2720);
+		expect(clampMaxTokensToContext(model, contextWithInput(127_500), model.maxTokens)).toBe(1024);
+		expect(clampMaxTokensToContext(model, contextWithInput(130_000), model.maxTokens)).toBe(1024);
+		expect(clampMaxTokensToContext(model, contextWithInput(127_500), 128)).toBe(128);
 	});
 });
