@@ -19,7 +19,7 @@ function createAssistant(timestamp: number, totalTokens: number): AssistantMessa
 	return {
 		role: "assistant",
 		content: [{ type: "text", text: "kept" }],
-		api: "openai-responses",
+		api: "openai-completions",
 		provider: "openai",
 		model: "test-model",
 		usage: createUsage(totalTokens),
@@ -28,10 +28,10 @@ function createAssistant(timestamp: number, totalTokens: number): AssistantMessa
 	};
 }
 
-const model: Model<"openai-responses"> = {
+const model: Model<"openai-completions"> = {
 	id: "test-model",
 	name: "Test Model",
-	api: "openai-responses",
+	api: "openai-completions",
 	provider: "openai",
 	baseUrl: "https://api.openai.com/v1",
 	reasoning: false,
@@ -54,7 +54,7 @@ describe("context token estimation", () => {
 			trailingTokens: 1_000,
 			lastUsageIndex: 0,
 		});
-		expect(buildBaseOptions(model, context).maxTokens).toBe(2_904);
+		expect(buildBaseOptions(model, context).maxTokens).toBe(6_900);
 	});
 
 	it("ignores stale assistant usage after a newer message is inserted before it", () => {
@@ -73,7 +73,7 @@ describe("context token estimation", () => {
 			trailingTokens: 1_149,
 			lastUsageIndex: null,
 		});
-		expect(buildBaseOptions(model, context).maxTokens).toBe(4_755);
+		expect(buildBaseOptions(model, context).maxTokens).toBe(8_000);
 	});
 
 	it("uses assistant usage again after a response to the inserted context", () => {
