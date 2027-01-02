@@ -214,7 +214,7 @@ describe("xAI Responses provider", () => {
 		{ requested: "high", sent: "high" },
 		{ requested: "xhigh", sent: "max" },
 		{ requested: "max", sent: "max" },
-	])("sends Grok 5 Beta effort $requested as $sent with its full output budget", async ({ requested, sent }) => {
+	])("sends Grok 5 Beta effort $requested as $sent and leaves the output limit to the server", async ({ requested, sent }) => {
 		let body: Record<string, unknown> | undefined;
 		const result = await xaiProvider()
 			.streamSimple(
@@ -242,10 +242,10 @@ describe("xAI Responses provider", () => {
 			model: "grok-5-beta",
 			stream: true,
 			store: false,
-			max_output_tokens: 128000,
 			reasoning: { effort: sent },
 			include: ["reasoning.encrypted_content"],
 		});
+		expect(body).not.toHaveProperty("max_output_tokens");
 		expect(body).not.toHaveProperty("prompt_cache_retention");
 	});
 
