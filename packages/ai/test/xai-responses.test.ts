@@ -214,40 +214,43 @@ describe("xAI Responses provider", () => {
 		{ requested: "high", sent: "high" },
 		{ requested: "xhigh", sent: "max" },
 		{ requested: "max", sent: "max" },
-	])("sends Grok 5 Beta effort $requested as $sent and leaves the output limit to the server", async ({ requested, sent }) => {
-		let body: Record<string, unknown> | undefined;
-		const result = await xaiProvider()
-			.streamSimple(
-				XAI_MODELS["grok-5-beta"],
-				normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] }),
-				{
-					apiKey: "xai-test-token",
-					reasoning: requested,
-					cacheRetention: "long",
-					// Auto transport enables durable checkpoints and the SSE fallback omits store.
-					// This case checks the ordinary Responses payload, same as captureRequest.
-					transport: "sse",
-					fetch: async (input, init) => {
-						const request = new Request(input, init);
-						expect(request.url).toBe("https://api.grok.com/v1/responses");
-						expect(request.headers.get("authorization")).toBe("Bearer xai-test-token");
-						body = JSON.parse(await request.text()) as Record<string, unknown>;
-						return completedResponse();
+	])(
+		"sends Grok 5 Beta effort $requested as $sent and leaves the output limit to the server",
+		async ({ requested, sent }) => {
+			let body: Record<string, unknown> | undefined;
+			const result = await xaiProvider()
+				.streamSimple(
+					XAI_MODELS["grok-5-beta"],
+					normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] }),
+					{
+						apiKey: "xai-test-token",
+						reasoning: requested,
+						cacheRetention: "long",
+						// Auto transport enables durable checkpoints and the SSE fallback omits store.
+						// This case checks the ordinary Responses payload, same as captureRequest.
+						transport: "sse",
+						fetch: async (input, init) => {
+							const request = new Request(input, init);
+							expect(request.url).toBe("https://api.grok.com/v1/responses");
+							expect(request.headers.get("authorization")).toBe("Bearer xai-test-token");
+							body = JSON.parse(await request.text()) as Record<string, unknown>;
+							return completedResponse();
+						},
 					},
-				},
-			)
-			.result();
-		expect(result.stopReason, result.errorMessage).toBe("stop");
-		expect(body).toMatchObject({
-			model: "grok-5-beta",
-			stream: true,
-			store: false,
-			reasoning: { effort: sent },
-			include: ["reasoning.encrypted_content"],
-		});
-		expect(body).not.toHaveProperty("max_output_tokens");
-		expect(body).not.toHaveProperty("prompt_cache_retention");
-	});
+				)
+				.result();
+			expect(result.stopReason, result.errorMessage).toBe("stop");
+			expect(body).toMatchObject({
+				model: "grok-5-beta",
+				stream: true,
+				store: false,
+				reasoning: { effort: sent },
+				include: ["reasoning.encrypted_content"],
+			});
+			expect(body).not.toHaveProperty("max_output_tokens");
+			expect(body).not.toHaveProperty("prompt_cache_retention");
+		},
+	);
 
 	it("preserves Grok 5 Beta image input and leaves unspecified effort to the server", async () => {
 		const captured = await captureRequest(
