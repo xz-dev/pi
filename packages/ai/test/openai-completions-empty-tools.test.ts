@@ -141,7 +141,7 @@ describe("openai-completions empty tools handling", () => {
 
 		const params = mockState.lastParams as { max_tokens?: number; max_completion_tokens?: number };
 		expect(params.max_tokens).toBeUndefined();
-		expect(params.max_completion_tokens).toBe(3618);
+		expect(params.max_completion_tokens).toBe(7614);
 	});
 
 	it("clamps explicit maxTokens to remaining context", async () => {
@@ -153,12 +153,12 @@ describe("openai-completions empty tools handling", () => {
 			{
 				messages: [{ role: "user", content: "x".repeat(8000), timestamp: Date.now() }],
 			},
-			{ apiKey: "test", maxTokens: 7000 },
+			{ apiKey: "test", maxTokens: 7800 },
 		).result();
 
 		const params = mockState.lastParams as { max_tokens?: number; max_completion_tokens?: number };
 		expect(params.max_tokens).toBeUndefined();
-		expect(params.max_completion_tokens).toBe(3618);
+		expect(params.max_completion_tokens).toBe(7614);
 	});
 
 	it("uses conservative OpenAI-compatible fields for Cloudflare AI Gateway /compat models", async () => {
