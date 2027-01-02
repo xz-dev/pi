@@ -242,6 +242,7 @@ PATCH_ORDER=(
 	align-minimatch-pin
 	xai-grok5-sse-request
 	audit-ws-minimatch
+	output-budget
 )
 
 # Dependent chains: the descendant patch must keep the predecessor patch tip

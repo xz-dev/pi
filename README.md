@@ -80,6 +80,9 @@ Fixes:
 - [Discover slash-command arguments](docs/downstream-changes.md#tui-and-display) with Space or a second Tab, without typing a prefix
 - Esc aborts stuck hooks and streams ([#6234](https://github.com/earendil-works/pi/issues/6234)). A focused overlay, including Escape that closes it, gets the key first; extensions can watch what it did not consume
 - Ctrl-D quits during the Radius startup intro. Ctrl-C still only leaves that animation
+- OpenAI Responses (including Codex and Azure) leaves the output limit to the server by default. Pi no longer shrinks an explicit `maxTokens` limit based on estimated context usage.
+- For adapters that size output locally, Pi reserves 1% of the context window instead of 4,096 tokens. It keeps the existing input estimation margin and requests at least 1,024 output tokens unless the model or caller sets a lower limit. Automatic compaction is unchanged.
+- Pi gives the model one chance to reissue a truncated tool call before returning control to session recovery. It never executes the partial call.
 - Provider errors stay visible during retries without fake tool failures
 - Selection panels fit small screens and phone keyboards
 - No wasted summary after a finished answer
